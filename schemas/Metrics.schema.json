@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Metrics",
+  "$defs": {
+    "Metrics": {
+      "type": "object",
+      "properties": {
+        "discovery": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "ok",
+            "total"
+          ]
+        },
+        "composability": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "ok",
+            "total"
+          ]
+        },
+        "execution": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "ok",
+            "total"
+          ]
+        },
+        "acceptance": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "number"
+            },
+            "total": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "ok",
+            "total"
+          ]
+        },
+        "failures": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/FailureClass"
+          },
+          "additionalProperties": {
+            "type": "number"
+          },
+          "required": [
+            "intent_unclear",
+            "missing_resource",
+            "contract_incompatible",
+            "execution_failed",
+            "result_unacceptable"
+          ]
+        }
+      },
+      "required": [
+        "discovery",
+        "composability",
+        "execution",
+        "acceptance",
+        "failures"
+      ]
+    },
+    "FailureClass": {
+      "type": "string",
+      "enum": [
+        "intent_unclear",
+        "missing_resource",
+        "contract_incompatible",
+        "execution_failed",
+        "result_unacceptable"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/Metrics.schema.json"
+}

@@ -1,0 +1,365 @@
+{
+  "about": "Complex-task benchmark. Each case is asked through the API exactly as a user would type it. expect.goal / expect.cards (substrings of card ids) / expect.parts check discovery; a valid plan checks composability; --run adds execution and automatic acceptance.",
+  "cases": [
+    {
+      "id": "gdp-sea",
+      "ask": "GDP per capita by country in Southeast Asia",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.gdp_per_capita",
+        "cards": [
+          "ggpg.wb-gdp-per-capita"
+        ]
+      }
+    },
+    {
+      "id": "yunnan-elev",
+      "ask": "云南各州平均海拔",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "indicator.elevation",
+        "cards": [
+          "ggpg.cop-dem-90",
+          "zonal-mean"
+        ]
+      }
+    },
+    {
+      "id": "kenya-compound",
+      "ask": "Rainfall by county in Kenya in 2023; then population by county in Kenya",
+      "lang": "en",
+      "expect": {
+        "parts": 2,
+        "cards": [
+          "ggpg.chirps-monthly"
+        ]
+      }
+    },
+    {
+      "id": "japan-quakes",
+      "ask": "How many earthquakes hit Japan by prefecture since 2020?",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.earthquakes",
+        "cards": [
+          "ggpg.usgs-earthquakes"
+        ]
+      }
+    },
+    {
+      "id": "china-maize",
+      "ask": "中国 2022 年玉米产量",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "indicator.maize_production",
+        "cards": [
+          "ggpg.fao-maize"
+        ]
+      }
+    },
+    {
+      "id": "spain-temp",
+      "ask": "Average air temperature by province in Spain in 2023",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.temperature",
+        "cards": [
+          "ggpg.power-temperature"
+        ]
+      }
+    },
+    {
+      "id": "india-solar",
+      "ask": "Solar radiation by state in India",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.solar",
+        "cards": [
+          "ggpg.power-solar"
+        ]
+      }
+    },
+    {
+      "id": "vietnam-plants",
+      "ask": "Power plants by province in Vietnam",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.power_plants",
+        "cards": [
+          "ggpg.wri-power-plants"
+        ]
+      }
+    },
+    {
+      "id": "selangor-forest",
+      "ask": "Forest loss by district in Selangor",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.forest_loss",
+        "cards": [
+          "ggpg.gfc-loss"
+        ]
+      }
+    },
+    {
+      "id": "sa-logistics",
+      "ask": "Logistics performance by country in Brazil",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.logistics",
+        "cards": [
+          "ggpg.wb-lpi"
+        ]
+      }
+    },
+    {
+      "id": "nairobi-hosp",
+      "ask": "Hospitals per district in Nairobi",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.hospitals",
+        "cards": [
+          "ggpg.osm-hospitals"
+        ]
+      }
+    },
+    {
+      "id": "wuhan-followup",
+      "ask": "Population by district in Wuhan",
+      "then": "now only for 2020",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.population",
+        "followUp": true
+      }
+    },
+    {
+      "id": "rwanda-sweep",
+      "ask": "Rainfall by province in Rwanda",
+      "lang": "en",
+      "sweep": {
+        "vary": "year",
+        "values": [
+          2021,
+          2022,
+          2023
+        ]
+      },
+      "expect": {
+        "goal": "indicator.precipitation",
+        "cards": [
+          "ggpg.chirps-monthly"
+        ]
+      }
+    },
+    {
+      "id": "mcda-wuhan-transit",
+      "ask": "Which Wuhan districts have high population density but low bus coverage? Top 3",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-score",
+          "zone-select",
+          "walk-service-area",
+          "zonal-density"
+        ]
+      }
+    },
+    {
+      "id": "mcda-wuhan-transit-zh",
+      "ask": "武汉哪些区人口密度高而公交步行覆盖率低？前3",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-score",
+          "coverage-ratio"
+        ]
+      }
+    },
+    {
+      "id": "mcda-africa-health",
+      "ask": "Which African countries have low life expectancy and low GDP per capita? Top 10",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-score",
+          "ggpg.wb-life-expectancy",
+          "ggpg.wb-gdp-per-capita"
+        ]
+      }
+    },
+    {
+      "id": "rate-hospitals-wuhan",
+      "ask": "Hospitals per 100,000 people by district in Wuhan",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.ratio",
+        "cards": [
+          "zone-ratio",
+          "point-count"
+        ]
+      }
+    },
+    {
+      "id": "open-unemployment-europe",
+      "ask": "Unemployment rate by country in Europe",
+      "lang": "en",
+      "expect": {
+        "goal": "kg:economy.unemployment_rate",
+        "cards": [
+          "ggpg.wb-unemployment"
+        ]
+      }
+    },
+    {
+      "id": "open-internet-zh",
+      "ask": "南美各国互联网使用率",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "kg:infrastructure.internet_use",
+        "cards": [
+          "ggpg.wb-internet"
+        ]
+      }
+    },
+    {
+      "id": "tiled-kenya-hospitals",
+      "ask": "hospitals per 100,000 people by county in Kenya",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.ratio",
+        "cards": [
+          "zone-ratio",
+          "ggpg.osm-hospitals"
+        ]
+      }
+    },
+    {
+      "id": "change-kenya-pop",
+      "ask": "Population change by county in Kenya between 2010 and 2020",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.change",
+        "cards": [
+          "zone-change",
+          "worldpop-1km-2020@2010",
+          "worldpop-1km-2020@2020"
+        ]
+      }
+    },
+    {
+      "id": "mcda-growth-transit",
+      "ask": "Which Wuhan districts had fast population growth since 2010 and low bus coverage? Top 3",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-change",
+          "zone-score",
+          "walk-service-area"
+        ]
+      }
+    },
+    {
+      "id": "change-africa-forest",
+      "ask": "Which African countries had the largest decline in forest share since 2000?",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.change",
+        "cards": [
+          "ggpg.wb-forest-area@2000",
+          "ggpg.wb-forest-area@latest"
+        ]
+      }
+    },
+    {
+      "id": "change-zh-wuhan",
+      "ask": "武汉各区2010至2020年人口变化",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "composite.change",
+        "cards": [
+          "zone-change"
+        ]
+      }
+    },
+    {
+      "id": "gdp-year-2015",
+      "ask": "GDP per capita by country in Africa in 2015",
+      "lang": "en",
+      "expect": {
+        "goal": "indicator.gdp_per_capita",
+        "cards": [
+          "ggpg.wb-gdp-per-capita"
+        ]
+      }
+    },
+    {
+      "id": "world-default-zh",
+      "ask": "哪些国家森林覆盖率高而人均二氧化碳排放低，前5",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-score",
+          "ggpg.wb-forest-area",
+          "ggpg.wb-co2-per-capita"
+        ]
+      }
+    },
+    {
+      "id": "gap-tanzania-drc-hospitals",
+      "ask": "hospitals per 100,000 people by province in the Democratic Republic of the Congo",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.ratio",
+        "gap": "facility.hospital"
+      }
+    },
+    {
+      "id": "trend-kenya-pop",
+      "ask": "Population trend by county in Kenya 2000–2020",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.trend",
+        "cards": [
+          "zone-trend",
+          "worldpop-1km-2020@2000",
+          "worldpop-1km-2020@2010",
+          "worldpop-1km-2020@2020"
+        ],
+        "loop": 21
+      }
+    },
+    {
+      "id": "trend-zh-kenya",
+      "ask": "肯尼亚各县2000至2020年人口趋势，每5年",
+      "lang": "zh-CN",
+      "expect": {
+        "goal": "composite.trend",
+        "cards": [
+          "zone-trend",
+          "worldpop-1km-2020@2005"
+        ],
+        "loop": 5
+      }
+    },
+    {
+      "id": "fallback-wuhan",
+      "ask": "Which Wuhan districts have high population density but low bus transit coverage? Top 3",
+      "lang": "en",
+      "expect": {
+        "goal": "composite.score",
+        "cards": [
+          "zone-score",
+          "worldpop-2020",
+          "worldpop-1km-2020"
+        ],
+        "fallback": true
+      }
+    }
+  ]
+}

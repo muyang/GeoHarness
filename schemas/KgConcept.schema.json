@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/KgConcept",
+  "$defs": {
+    "KgConcept": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "broader": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "related": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alignment": {
+          "default": "aligned",
+          "type": "string",
+          "enum": [
+            "aligned",
+            "review"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "LocalizedText": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Text keyed by BCP-47 language tag, e.g. {\"en\": \"...\", \"zh-CN\": \"...\"}"
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/KgConcept.schema.json"
+}

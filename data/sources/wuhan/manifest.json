@@ -1,0 +1,112 @@
+{
+  "area": "wuhan",
+  "name": {
+    "en": "Central Wuhan",
+    "zh-CN": "武汉中心城区"
+  },
+  "bbox": [
+    114.2,
+    30.5,
+    114.4,
+    30.66
+  ],
+  "layers": {
+    "osm": {
+      "bus_stops": {
+        "count": 1343,
+        "osm_timestamp": "2026-12-04T02:06:15Z",
+        "endpoint": "https://overpass-api.de/api/interpreter",
+        "query": "[out:json][timeout:120];(node[\"highway\"=\"bus_stop\"](30.5,114.2,30.66,114.4);node[\"public_transport\"=\"platform\"][\"bus\"=\"yes\"](30.5,114.2,30.66,114.4););out body;"
+      },
+      "walk_network": {
+        "count": 20099,
+        "osm_timestamp": "2026-12-04T02:07:21Z",
+        "endpoint": "https://overpass-api.de/api/interpreter",
+        "query": "[out:json][timeout:180];way[\"highway\"~\"^(footway|pedestrian|path|steps|living_street|residential|service|unclassified|tertiary|tertiary_link|secondary|secondary_link|primary|primary_link|track|cycleway)$\"](30.5,114.2,30.66,114.4);out geom;"
+      },
+      "fetched_at": "2026-12-04T02:08:44+00:00"
+    },
+    "districts": {
+      "count": 8,
+      "source": "https://www.geoboundaries.org/data/snapshots/1c423398df24ddf6e730b116567d2181c9782778d0459c3f3b76ca2f9f12b6bc/gbOpen/CHN/ADM3/geoBoundaries-CHN-ADM3_simplified.geojson",
+      "boundaryID": "CHN-ADM3-62558664",
+      "boundarySource": "Lee Beryman, OpenStreetMap",
+      "boundaryYear": "2017",
+      "license": "Open Data Commons Open Database License 1.0",
+      "clipped_to_study_area": true,
+      "fetched_at": "2026-12-04T02:14:23+00:00"
+    },
+    "flood": {
+      "method": "median VV (RTC, linear→dB) < -17.0 dB in event window and not in reference window; JRC GSW occurrence < 50%",
+      "event_window": [
+        "2026-07-01",
+        "2026-07-31"
+      ],
+      "reference_window": [
+        "2026-01-01",
+        "2026-03-31"
+      ],
+      "event_scenes": [
+        "S1D_IW_GRDH_1SDV_20260725T102706_20260725T102731_003829_006E57_rtc",
+        "S1D_IW_GRDH_1SDV_20260713T102706_20260713T102731_003654_006858_rtc",
+        "S1D_IW_GRDH_1SDV_20260701T102705_20260701T102730_003479_006263_rtc"
+      ],
+      "reference_scenes": [
+        "S1A_IW_GRDH_1SDV_20260320T102748_20260320T102813_063710_080266_rtc",
+        "S1A_IW_GRDH_1SDV_20260308T102748_20260308T102813_063535_07FBDE_rtc",
+        "S1A_IW_GRDH_1SDV_20260212T102748_20260212T102813_063185_07EE92_rtc",
+        "S1A_IW_GRDH_1SDV_20260131T102749_20260131T102814_063010_07E80D_rtc"
+      ],
+      "event_dates": [
+        "2026-07-01",
+        "2026-07-13",
+        "2026-07-25"
+      ],
+      "jrc_item": "110E_40Nv1_3_2020",
+      "crs": "EPSG:32649",
+      "resolution_m": 10,
+      "flooded_share": 0.0029,
+      "license": "Copernicus Sentinel data (CC BY 4.0 via Planetary Computer); JRC GSW CC BY 4.0",
+      "caveat": "Threshold method on a monthly median; urban double-bounce and wet soil are not modelled.",
+      "fetched_at": "2026-12-04T02:10:59+00:00"
+    },
+    "population": {
+      "source": "https://data.worldpop.org/GIS/Population/Global_2000_2020_Constrained/2020/BSGM/CHN/chn_ppp_2020_constrained.tif",
+      "total_in_study_area": 3782906,
+      "shape": [
+        192,
+        240
+      ],
+      "resolution_deg": 0.0008333333299936017,
+      "license": "CC BY 4.0",
+      "product": "WorldPop 2020 constrained (BSGM), 100 m",
+      "fetched_at": "2026-12-04T02:13:23+00:00"
+    }
+  },
+  "files": {
+    "bus_stops.geojson": {
+      "bytes": 276021,
+      "sha256": "ddb7cb69b2147281ce25d451b1ff34511d96620a7854f2769734417ada0eb83f"
+    },
+    "districts.geojson": {
+      "bytes": 13996,
+      "sha256": "4e08f2e8dd026731a4c565aa020e7dbc0896e7f277d0addc4d07dd7626fffa47"
+    },
+    "flood_mask_s1.tif": {
+      "bytes": 20588,
+      "sha256": "5a3aadc43cee03900472960122ee6d6715e63f927551f35ce1c45414421ed336"
+    },
+    "population_2020_100m.tif": {
+      "bytes": 122542,
+      "sha256": "e1169ec7c4d977f98ec5169e19ca4e278a7bdbbdb100b9cf80e7d14854a34d4f"
+    },
+    "population_density_2020_100m.tif": {
+      "bytes": 120739,
+      "sha256": "9863102b0dd7a9f29d8b89f6eece1ae365c55db676fa86a3877824ddcccbc3ad"
+    },
+    "walk_network.geojson": {
+      "bytes": 6157408,
+      "sha256": "3743e5df051c99e9023a26c73f8a28281c4564d71a149b2cdda8a884e7e47d40"
+    }
+  }
+}

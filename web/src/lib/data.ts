@@ -1,0 +1,136 @@
+import { cardIdOf } from '../../../shared/ref.ts';
+import { useEffect, useState } from 'react';
+import type { GeoCard, KgConcept, LiveState, Plan, Run, TaskSpec } from '../../../shared/schema/index.ts';
+import { api } from './api.ts';
+import type { MapLayer } from '../components/MapView.tsx';
+
+export type CardMeta = GeoCard & { level: number; live: LiveState | null; via?: string[]; usedBy?: number;
+  /** Data only: how it may move between nodes (server/movement.ts), and whether the viewer decides it. */
+  movement?: { policy: 'open' | 'ask' | 'stay'; node: string; canSet: boolean; inWorkspace: boolean } };
+
+let cardsCache: Promise<CardMeta[]> | null = null;
+let kgCache: Promise<KgConcept[]> | null = null;
+const cardSubs = new Set<() => void>();
+/** Forget the card list; every component showing cards loads it again (a new upload, a saved solution …). */
+export const invalidateCards = () => { cardsCache = null; cardSubs.forEach((f) => f()); };
+
+export function useCards(): Map<string, CardMeta> {
+  const [m, setM] = useState<Map<string, CardMeta>>(new Map());
+  const [v, setV] = useState(0);
+  useEffect(() => { const f = () => setV((n) => n + 1); cardSubs.add(f); return () => { cardSubs.delete(f); }; }, []);
+  useEffect(() => {
+    cardsCache ??= api<{ cards: CardMeta[] }>('/cards').then((r) => r.cards);
+    cardsCache.then((cs) => setM(new Map(cs.map((c) => [c.id, c])))).catch(() => { cardsCache = null; });
+  }, [v]);
+  return m;
+}
+
+export function useKg(): Map<string, KgConcept> {
+  const [m, setM] = useState<Map<string, KgConcept>>(new Map());
+  useEffect(() => {
+    kgCache ??= api<{ concepts: KgConcept[] }>('/kg').then((r) => r.concepts);
+    kgCache.then((cs) => setM(new Map(cs.map((c) => [c.id, c])))).catch(() => { kgCache = null; });
+  }, []);
+  return m;
+}
+
+/** Map layers for a plan's data inputs and a run's vector outputs. */
+export function planLayers(plan: Plan | null, cards: Map<string, CardMeta>, pick: (t?: Record<string, string>) => { text: string }) {
+  const out: MapLayer[] = [];
+  if (!plan) return out;
+  const seen = new Set<string>();
+  for (const s of plan.steps) for (const ref of Object.values(s.inputs)) {
+    if (!ref.startsWith('card:') || seen.has(cardIdOf(ref)!)) continue;
+    seen.add(cardIdOf(ref)!);
+    const c = cards.get(cardIdOf(ref)!);
+    if (c?.preview?.raster) { out.push({ id: c.id, style: 'raster', image: c.preview.raster, color: '#2563EB', label: pick(c.discoverable.name).text }); continue; }
+    const gj = c?.preview?.geojson as { features?: { geometry: { type: string } }[] } | undefined;
+    if (!c || !gj?.features?.length) continue;
+    const g = gj.features[0].geometry.type;
+    const color = c.discoverable.concepts.includes('flood.extent') ? '#2F6FB2' : c.discoverable.concepts.includes('transit.stop') ? '#7C3AED' : '#3D4843';
+    out.push({ id: c.id, geojson: gj, style: g === 'Point' ? 'circle' : g === 'LineString' ? 'line' : c.discoverable.concepts.includes('admin.boundary') ? 'line' : c.discoverable.concepts.includes('study.region') ? 'outline' : 'fill', color, label: pick(c.discoverable.name).text });
+  }
+  return out;
+}
+
+/**
+ * The steps whose zones the plan puts on its map: what each map step (choropleth) reads. A question like "the 10
+ * African countries with …" scores every country, then selects ten, then maps the ten: the map shows the ten, not the
+ * intermediate layer of all countries. A failed step that was replaced counts as its replacement. Null when the plan
+ * has no map step (every result layer is shown, as before).
+ */
+export function mappedSteps(run: Run, plan?: Plan | null): Set<string> | null {
+  if (!plan) return null;
+  const sources = plan.steps.filter((s) => s.cardId === 'gc:operator/choropleth').flatMap((s) => Object.values(s.inputs)).filter((r) => r.startsWith('step:')).map((r) => r.slice(5).split('.')[0]);
+  if (!sources.length) return null;
+  const ids = new Set(sources.map((id) => run.evidence.find((e) => e.stepId === id)?.replacedBy ?? id));
+  // Only when those steps are in the run with map data; otherwise (loops, older runs) show everything.
+  return run.evidence.some((e) => ids.has(e.stepId) && Object.values(e.outputs).some((o) => (o.geojson as { features?: unknown[] } | undefined)?.features?.length)) ? ids : null;
+}
+
+/** Bounds of a layer's features ([w, s, e, n]), to zoom the map to a result. */
+export function layerBbox(l?: MapLayer): number[] | undefined {
+  const gj = l?.geojson as { features?: { geometry?: { coordinates?: unknown } }[] } | undefined;
+  if (!gj?.features?.length) return undefined;
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  const walk = (c: unknown): void => {
+    if (!Array.isArray(c)) return;
+    if (typeof c[0] === 'number' && typeof c[1] === 'number') { b[0] = Math.min(b[0], c[0]); b[1] = Math.min(b[1], c[1]); b[2] = Math.max(b[2], c[0]); b[3] = Math.max(b[3], c[1]); return; }
+    for (const x of c) walk(x);
+  };
+  for (const f of gj.features) walk(f.geometry?.coordinates);
+  return Number.isFinite(b[0]) ? b : undefined;
+}
+
+/** `lead`: which picture starts on top when a run made both a raster and a map by zone (the other waits in the legend). */
+export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (t?: Record<string, string>) => { text: string }, plan?: Plan | null, lead: 'zones' | 'raster' = 'zones') {
+  const out: MapLayer[] = [];
+  if (!run) return out;
+  const both = run.evidence.some((e) => e.cardId === 'gc:operator/raster-map' && Object.values(e.outputs).some((o) => o.raster));
+  const mapped = mappedSteps(run, plan);
+  for (const e of run.evidence) for (const [port, o] of Object.entries(e.outputs)) {
+    if (o.raster && e.cardId.includes('exposure-overlay')) {
+      out.push({ id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, color: '#E5834F', label: `${e.stepId} · ${pick(cards.get(e.cardId)?.discoverable.name).text}` });
+      continue;
+    }
+    if (o.raster && e.cardId === 'gc:operator/raster-map') {
+      const ramp = (o.style as { ramp?: { lo: number; hi: number; colors: string[]; unit?: string; name?: string } } | undefined)?.ramp;
+      out.push({ id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, color: ramp?.colors.at(-2) ?? '#238b45', ramp, off: lead !== 'raster',
+        label: `${e.stepId} · ${pick(cards.get(e.cardId)?.discoverable.name).text}${ramp?.name ? ` · ${ramp.name.toUpperCase()}` : ''}` });
+      continue;
+    }
+    const gj = o.geojson as { features?: { properties?: Record<string, unknown>; geometry: { type: string } }[] } | undefined;
+    if (!gj?.features?.length || e.cardId === 'gc:operator/choropleth') continue;
+    const c = cards.get(e.cardId);
+    if (!c || c.type === 'data' || e.cardId.includes('raster-align') || e.cardId.includes('exposure-overlay')) continue;
+    if (mapped && !mapped.has(e.stepId)) continue;
+    const hasValue = gj.features.some((f) => typeof f.properties?.value === 'number');
+    // Values in 0–1 are shown as percentages only when they are shares: an index or a score with a unit of its own is not.
+    const unit = String(gj.features.find((f) => f.properties?.unit !== undefined)?.properties?.unit ?? '');
+    const ratio = hasValue && /^\s*(share|ratio|fraction|proportion)?\s*$/i.test(unit) && gj.features.every((f) => typeof f.properties?.value !== 'number' || ((f.properties.value as number) >= 0 && (f.properties.value as number) <= 1));
+    out.push({ id: `${run.id}-${e.stepId}-${port}`, geojson: gj, style: hasValue ? 'choropleth' : /Point/.test(gj.features[0]?.geometry?.type ?? '') ? 'circle' : /Line/.test(gj.features[0]?.geometry?.type ?? '') ? 'line' : 'fill', color: '#0E6E63', percent: ratio, ...(both && hasValue ? { off: lead === 'raster' } : {}), label: `${e.stepId} · ${pick(c.discoverable.name).text}` });
+  }
+  return out;
+}
+
+export function bboxOf(task: TaskSpec | null): number[] | undefined {
+  return task?.area.value?.bbox ?? undefined;
+}
+export function bboxLayer(task: TaskSpec | null, label: string) {
+  const b = bboxOf(task);
+  if (!b) return [];
+  const [w, s, e, n] = b;
+  return [{ id: 'task-area', style: 'line' as const, color: '#16201B', label, geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] } }] } }];
+}
+
+export interface StudyArea { id: string; name: Record<string, string>; bbox: [number, number, number, number] }
+let areaCache: Promise<StudyArea> | null = null;
+/** The area whose real data the GeoNodes hold (from /api/health). */
+export function useStudyArea(): StudyArea | null {
+  const [a, setA] = useState<StudyArea | null>(null);
+  useEffect(() => {
+    areaCache ??= api<{ area: StudyArea }>('/health').then((r) => r.area);
+    areaCache.then(setA).catch(() => { areaCache = null; });
+  }, []);
+  return a;
+}
