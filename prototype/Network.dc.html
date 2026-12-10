@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — GeoNodes &amp; settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.45}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#56625C}
+.fld{display:flex;flex-direction:column;gap:6px}
+.fld label{font-weight:600;font-size:13px}
+.fld input,.fld select{min-height:40px;border:1px solid #C9D1CB;border-radius:8px;padding:0 12px;font:14px Inter,sans-serif;background:#FFFFFF;color:#16201B;box-sizing:border-box;width:100%}
+.tg{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 0;border-top:1px solid #EEF0ED;font-size:13px}
+.src{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid #DCE1DC;border-radius:10px}
+th{font-weight:600;text-align:left;color:#56625C;padding:8px 12px;font-size:12px}
+td{padding:10px 12px;border-top:1px solid #EEF0ED}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1680px; width: 100%">
+
+<nav aria-label="Main" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">BUILD</div>
+    <a href="Main.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Workbench</a>
+    <a href="Marketplace.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Marketplace</a>
+    <a href="Register.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Register &amp; pre-release</a>
+    <a href="Acceptance.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>Acceptance &amp; publish</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">NETWORK</div>
+    <a class="on" href="Network.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNodes &amp; settings</a>
+  </div>
+  <div class="lang" role="group" aria-label="Language" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Network.dc.html" aria-current="true">English</a><a href="Network_zh.dc.html" lang="zh-CN" hreflang="zh-CN">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>Local GeoNode online · 3 peers
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+  <div>
+    <h1 style="font-size: 28px">GeoNodes &amp; settings</h1>
+    <p style="color: #56625C; margin-top: 4px">The decentralized network that hosts and runs GeoCards, plus the foundation model and map services the workbench uses.</p>
+  </div>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center">
+      <h2 style="font-size: 18px">GeoNodes</h2>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button class="btn">Query network</button>
+        <button class="btn">Broadcast GeoCards</button>
+        <button class="btn pri">Onboard a node</button>
+      </div>
+    </div>
+    <div style="overflow-x: auto">
+      <table style="width: 100%; min-width: 720px; border-collapse: collapse; font-size: 13px">
+        <thead><tr><th>Node</th><th>Role</th><th>Status</th><th>GeoCards hosted</th><th>Compute</th><th>Broadcast</th></tr></thead>
+        <tbody>
+          <tr><td><strong>local</strong> <span class="mono" style="color: #56625C">this machine</span></td><td>Owner</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">Online</span></td><td>[COUNT]</td><td>CPU</td><td>Private drafts only</td></tr>
+          <tr><td><strong>node-eu-02</strong></td><td>Peer · institute</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">Online</span></td><td>[COUNT]</td><td>GPU</td><td>Public products</td></tr>
+          <tr><td><strong>node-ap-07</strong></td><td>Peer · community</td><td><span class="tag" style="background: #FDF0E6; color: #9A3A0A">Busy</span></td><td>[COUNT]</td><td>CPU</td><td>Public products</td></tr>
+          <tr><td><strong>node-us-11</strong></td><td>Peer · data provider</td><td><span class="tag" style="background: #EEF0ED; color: #3D4843">Pending onboarding</span></td><td>—</td><td>—</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+    <section class="card" style="flex: 1 1 380px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <h2 style="font-size: 18px">Foundation model (LLM)</h2>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+        <div class="fld"><label for="pr">Provider</label><select id="pr"><option>[PROVIDER]</option></select></div>
+        <div class="fld"><label for="md">Planner model</label><select id="md"><option>[MODEL]</option></select></div>
+        <div class="fld"><label for="ep">Endpoint</label><input id="ep" class="mono" value="https://[ENDPOINT]"></div>
+        <div class="fld"><label for="ky">API key</label><input id="ky" type="password" value="••••••••••••"></div>
+      </div>
+      <div>
+        <div class="tg"><span><strong>Constrain plans to known GeoCards</strong><br><span style="color: #56625C">Only public products and registered resources may appear in a plan</span></span><input type="checkbox" checked="checked" aria-label="Constrain plans to known GeoCards" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>Use GeoKG and knowledge bases</strong><br><span style="color: #56625C">Domain terms, methods and literature guide retrieval</span></span><input type="checkbox" checked="checked" aria-label="Use GeoKG and knowledge bases" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>Validate contracts before execution</strong><br><span style="color: #56625C">Units, CRS, semantics, permissions</span></span><input type="checkbox" checked="checked" aria-label="Validate contracts before execution" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>Ask before assuming</strong><br><span style="color: #56625C">Gaps that change the result go to the user</span></span><input type="checkbox" checked="checked" aria-label="Ask before assuming" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>Multi-agent collaboration</strong><br><span style="color: #56625C">Planner, retriever and verifier agents coordinate on one task</span></span><input type="checkbox" aria-label="Multi-agent collaboration" style="width: 20px; height: 20px"></div>
+      </div>
+    </section>
+
+    <section class="card" style="flex: 1 1 380px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <h2 style="font-size: 18px">Map &amp; GeoMCP</h2>
+      <div class="fld"><label for="mp">Map service</label><select id="mp"><option>GeoLibre (recommended)</option><option>Custom GeoMCP server</option></select></div>
+      <div class="fld"><label for="gm">GeoMCP endpoint</label><input id="gm" class="mono" value="geomcp://localhost:8765"></div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+        <div class="fld"><label for="bm">Default basemap</label><select id="bm"><option>OSM light</option><option>Satellite</option><option>Terrain</option></select></div>
+        <div class="fld"><label for="crs">Display CRS</label><select id="crs"><option>EPSG:3857</option><option>EPSG:4326</option></select></div>
+      </div>
+      <div class="tg"><span><strong>Preview products on map</strong><br><span style="color: #56625C">Query results and previews render as layers</span></span><input type="checkbox" checked="checked" aria-label="Preview products on map" style="width: 20px; height: 20px"></div>
+    </section>
+  </div>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div>
+      <h2 style="font-size: 18px">Language &amp; region</h2>
+      <p style="font-size: 13px; color: #56625C">English and 简体中文 ship first. Every string is a locale key, so more languages can be added without layout changes.</p>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+      <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+          <div class="fld"><label for="ui">Interface language</label><select id="ui"><option>English</option><option lang="zh-CN">简体中文</option></select></div>
+          <div class="fld"><label for="fmt">Number &amp; date format</label><select id="fmt"><option>Follow interface language</option><option>ISO 8601</option></select></div>
+        </div>
+        <div class="tg"><span><strong>Reply in the language I write in</strong><br><span style="color: #56625C">The planner answers and writes TaskSpecs in the user's language</span></span><input type="checkbox" checked="checked" aria-label="Reply in the language I write in" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>Cross-language retrieval</strong><br><span style="color: #56625C">A Chinese query finds GeoCards described only in English, and vice versa</span></span><input type="checkbox" checked="checked" aria-label="Cross-language retrieval" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>GeoCard metadata fallback</strong><br><span style="color: #56625C">Show the provider's original language when a translation is missing, marked as such</span></span><input type="checkbox" checked="checked" aria-label="GeoCard metadata fallback" style="width: 20px; height: 20px"></div>
+      </div>
+      <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 8px">
+        <div style="font-weight: 600; font-size: 13px">GeoKG bilingual concept alignment</div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 13px">
+          <thead><tr><th>English</th><th>中文</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr><td>bus accessibility</td><td lang="zh-CN">公交可达性</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">Aligned</span></td></tr>
+            <tr><td>service-area analysis</td><td lang="zh-CN">服务区分析</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">Aligned</span></td></tr>
+            <tr><td>zonal statistics</td><td lang="zh-CN">分区统计</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">Aligned</span></td></tr>
+            <tr><td>exposed population</td><td lang="zh-CN">暴露人口</td><td><span class="tag" style="background: #FDF0E6; color: #9A3A0A">Needs review</span></td></tr>
+          </tbody>
+        </table>
+        <p style="font-size: 12px; color: #56625C">Terms are aligned as concepts. Method equivalence is still decided by contracts, not by translation.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center">
+      <div>
+        <h2 style="font-size: 18px">Public data sources</h2>
+        <p style="font-size: 13px; color: #56625C">Catalogs that feed the marketplace. Catalog-only entries are listed; onboarding through GeoMCP makes them invocable.</p>
+      </div>
+      <button class="btn">Add source</button>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px">
+      <div class="src"><strong>GeoLibre</strong><span style="font-size: 12px; color: #56625C">Map services · onboarded</span></div>
+      <div class="src"><strong>OpenStreetMap</strong><span style="font-size: 12px; color: #56625C">Vector base data · onboarded</span></div>
+      <div class="src"><strong>QGIS processing</strong><span style="font-size: 12px; color: #56625C">Operators · onboarded</span></div>
+      <div class="src"><strong>USGS</strong><span style="font-size: 12px; color: #56625C">Landsat, DEM · catalog only</span></div>
+      <div class="src"><strong>NASA Earthdata</strong><span style="font-size: 12px; color: #56625C">Remote sensing · catalog only</span></div>
+      <div class="src"><strong>DLR</strong><span style="font-size: 12px; color: #56625C">Remote sensing · catalog only</span></div>
+      <div class="src"><strong>World Bank</strong><span style="font-size: 12px; color: #56625C">Economic &amp; social · catalog only</span></div>
+      <div class="src"><strong>WTO</strong><span style="font-size: 12px; color: #56625C">Trade statistics · catalog only</span></div>
+      <div class="src"><strong>UN agencies</strong><span style="font-size: 12px; color: #56625C">Environment, population · catalog only</span></div>
+      <div class="src"><strong>Partner datasets</strong><span class="mono" style="font-size: 12px; color: #56625C">47.107.61.86/dataset</span></div>
+      <div class="src"><strong>Partner models</strong><span class="mono" style="font-size: 12px; color: #56625C">47.107.61.86/models</span></div>
+    </div>
+  </section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1680}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

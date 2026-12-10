@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/LiveState",
+  "$defs": {
+    "LiveState": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "online",
+            "busy",
+            "offline"
+          ]
+        },
+        "permission": {
+          "type": "string",
+          "enum": [
+            "granted",
+            "request",
+            "denied"
+          ]
+        },
+        "quota": {
+          "type": "object",
+          "properties": {
+            "remaining": {
+              "type": "number"
+            },
+            "limit": {
+              "type": "number"
+            },
+            "period": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "remaining",
+            "limit",
+            "period"
+          ]
+        },
+        "queueDepth": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "latencyMsP50": {
+          "type": "number"
+        },
+        "checkedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cardId",
+        "version",
+        "nodeId",
+        "availability",
+        "permission",
+        "checkedAt"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/LiveState.schema.json"
+}

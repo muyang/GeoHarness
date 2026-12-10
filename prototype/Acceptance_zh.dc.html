@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — 验收与发布</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,'Noto Sans SC',system-ui,sans-serif;font-size:14px;line-height:1.55}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk','Noto Sans SC',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,'Noto Sans SC',sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.btn:disabled{background:#EEF0ED;color:#5F6B65;border-color:#DCE1DC;cursor:not-allowed}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;color:#56625C}
+.ev{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;padding:14px 0;border-top:1px solid #EEF0ED}
+.ev .n{width:28px;height:28px;border-radius:50%;background:#E3F1EE;color:#0A5249;display:grid;place-items:center;font-weight:700;font-size:13px}
+.chk{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1200px; width: 100%">
+
+<nav aria-label="主导航" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">构建</div>
+    <a href="Main_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>工作台</a>
+    <a href="Marketplace_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>产品市场</a>
+    <a href="Register_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>注册与预发布</a>
+    <a class="on" href="Acceptance_zh.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>验收与发布</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">网络</div>
+    <a href="Network_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNode 与设置</a>
+  </div>
+  <div class="lang" role="group" aria-label="语言" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Acceptance.dc.html" lang="en" hreflang="en">English</a><a href="Acceptance_zh.dc.html" aria-current="true">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>本地 GeoNode 在线 · 3 个对等节点
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+  <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: flex-end">
+    <div>
+      <div style="font-size: 13px; color: #56625C">2026 河畔洪水 / 任务 #14 · 第 3 次运行</div>
+      <h1 style="font-size: 28px">洪水暴露人口 — 验收</h1>
+    </div>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
+      <span class="tag" style="background: #E3F1EE; color: #0A5249; font-size: 13px; padding: 6px 12px">5 / 5 步有证据 · 4 / 4 项标准达成</span>
+      <button class="btn">驳回并分类</button>
+      <button class="btn pri">验收结果</button>
+    </div>
+  </div>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+    <section aria-label="证据链" class="card" style="flex: 3 1 520px; min-width: 0; padding: 4px 20px 8px">
+      <div style="display: flex; justify-content: space-between; align-items: center; padding: 14px 0 12px">
+        <h2 style="font-size: 16px">证据链</h2>
+        <span style="font-size: 12px; color: #56625C">每一个箭头都需要证据</span>
+      </div>
+      <div class="ev"><span class="n">1</span><div>
+        <div style="font-weight: 600">获取洪水范围</div>
+        <div style="font-size: 13px; color: #3D4843">Sentinel-1 SAR 水体掩膜，成像于洪水当周；已剔除常年水体。由用户选择。</div>
+        <div class="chk"><span class="tag" style="background: #E3F1EE; color: #0A5249">契约 ✓</span><span class="tag" style="background: #E3F1EE; color: #0A5249">时间重叠 ✓</span><span class="tag" style="background: #E8F0FB; color: #1D4F96">用户决定</span></div>
+      </div></div>
+      <div class="ev"><span class="n">2</span><div>
+        <div style="font-weight: 600">选择人口数据</div>
+        <div style="font-size: 13px; color: #3D4843">WorldPop 2020，100 m，数值为人数。与洪水年份的差距已写入不确定性说明。</div>
+        <div class="chk"><span class="tag" style="background: #E3F1EE; color: #0A5249">语义：计数 ✓</span><span class="tag" style="background: #FDF0E6; color: #9A3A0A">假设：年份差距</span></div>
+      </div></div>
+      <div class="ev"><span class="n">3</span><div>
+        <div style="font-weight: 600">空间对齐</div>
+        <div style="font-size: 13px; color: #3D4843">将掩膜汇总到人口栅格，得到每个像元的淹没面积比例；两者均使用等积投影。</div>
+        <div class="chk"><span class="tag" style="background: #E3F1EE; color: #0A5249">坐标系 ✓</span><span class="tag" style="background: #E3F1EE; color: #0A5249">分辨率规则 ✓</span><span class="tag" style="background: #E3F1EE; color: #0A5249">NoData 0.4% ✓</span></div>
+      </div></div>
+      <div class="ev"><span class="n">4</span><div>
+        <div style="font-weight: 600">暴露人口统计</div>
+        <div style="font-size: 13px; color: #3D4843">按区县进行分区统计（面积加权）。与栅格总量的质量守恒检查通过。</div>
+        <div class="chk"><span class="tag" style="background: #E3F1EE; color: #0A5249">验证器 ✓</span><span class="tag mono" style="background: #EEF0ED; color: #3D4843">zonal-stats@1.3.0 · node-eu-02</span></div>
+      </div></div>
+      <div class="ev"><span class="n">5</span><div>
+        <div style="font-weight: 600">地图与不确定性说明</div>
+        <div style="font-size: 13px; color: #3D4843">分区专题图，附书面不确定性说明。</div>
+        <div class="chk"><span class="tag" style="background: #E3F1EE; color: #0A5249">说明已提供 ✓</span></div>
+      </div></div>
+    </section>
+
+    <aside style="flex: 2 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+      <section class="card" style="overflow: hidden">
+        <svg viewBox="0 0 480 240" style="display: block; width: 100%; height: auto" role="img" aria-label="结果地图：四个区县按估计暴露人口着色，沿河的南部区县颜色最深">
+          <rect width="480" height="240" fill="#E6ECE5"/>
+          <path d="M20 20 L240 14 L232 120 L24 128Z" fill="#F6D9C2" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M240 14 L460 22 L456 116 L232 120Z" fill="#EBA97E" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M24 128 L232 120 L236 226 L28 222Z" fill="#C2410C" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M232 120 L456 116 L452 220 L236 226Z" fill="#DD7A44" stroke="#FFFFFF" stroke-width="3"/>
+          <path d="M0 120 C100 110 160 140 240 130 S380 110 480 125" stroke="#5E8DBF" stroke-width="8" fill="none"/>
+        </svg>
+        <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+          <span class="tag" style="background: #FDF0E6; color: #9A3A0A; align-self: flex-start; white-space: normal">空间暴露人口估计 — 并非经核实的受灾人数</span>
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px">
+            <thead><tr style="text-align: left; color: #56625C"><th style="padding: 4px 0; font-weight: 600">区县</th><th style="font-weight: 600; text-align: right">暴露人口（估计）</th><th style="font-weight: 600; text-align: right">有效比例</th></tr></thead>
+            <tbody>
+              <tr style="border-top: 1px solid #EEF0ED"><td style="padding: 6px 0">三区</td><td style="text-align: right">[结果]</td><td style="text-align: right">99.8%</td></tr>
+              <tr style="border-top: 1px solid #EEF0ED"><td style="padding: 6px 0">四区</td><td style="text-align: right">[结果]</td><td style="text-align: right">99.6%</td></tr>
+              <tr style="border-top: 1px solid #EEF0ED"><td style="padding: 6px 0">二区</td><td style="text-align: right">[结果]</td><td style="text-align: right">99.9%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <h2 style="font-size: 15px">验收标准（来自 TaskSpec）</h2>
+        <label style="display: flex; gap: 8px; font-size: 13px"><input type="checkbox" checked="checked">洪水范围时间与事件一致</label>
+        <label style="display: flex; gap: 8px; font-size: 13px"><input type="checkbox" checked="checked">人口数值为计数，按求和汇总</label>
+        <label style="display: flex; gap: 8px; font-size: 13px"><input type="checkbox" checked="checked">按区县给出结果并附地图</label>
+        <label style="display: flex; gap: 8px; font-size: 13px"><input type="checkbox" checked="checked">包含不确定性说明</label>
+      </section>
+
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <h2 style="font-size: 15px">如驳回，请对失败进行分类</h2>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px">
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">意图不清</span>
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">缺少资源</span>
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">契约不兼容</span>
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">执行失败</span>
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">结果不达标</span>
+        </div>
+      </section>
+
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; border-color: #0E6E63">
+        <h2 style="font-size: 15px">发布为 Workflow GeoCard</h2>
+        <p style="font-size: 13px; color: #3D4843">任务实例保留在本项目中。只发布可复用的方法：步骤、契约、参数和验收检查，便于他人复现。</p>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <label for="wn" style="font-weight: 600; font-size: 13px">工作流名称</label>
+          <input id="wn" value="洪水暴露人口估计（SAR + 格网人口）" style="min-height: 40px; border: 1px solid #C9D1CB; border-radius: 8px; padding: 0 12px; font: 14px Inter, 'Noto Sans SC', sans-serif">
+        </div>
+        <button class="btn pri" style="align-self: flex-start">提交审核</button>
+      </section>
+    </aside>
+  </div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>
