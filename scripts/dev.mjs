@@ -1,4 +1,4 @@
-// Runs the GeoNexus registry + GeoNodes (Python, GeoNexus-SDK 1.1.4), the API (restarts on change)
+// Runs the GeoNexus registry + GeoNodes (Python, GeoNexus-SDK 1.2.0), the API (restarts on change)
 // and the Vite dev server (hot module replacement) together.
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, watch } from 'node:fs';

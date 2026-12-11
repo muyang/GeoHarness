@@ -591,12 +591,20 @@ def region_join(params: dict, context) -> dict:
     rows = _load_json(_inp(params, "table")["path"])
     rows = _rows_where(rows, p.get("filter", "")) if p.get("filter") else rows
     key, field = p.get("key", "region"), p.get("field", "share")
-    by = {str(r.get(key)).strip().lower(): r for r in rows}
+    zones = _read_fc(_inp(params, "zones")["path"])["features"]
+    # A join needs the key on both sides. Without it nothing can match (and "None" must never match "None").
+    if rows and not any(r.get(key) not in (None, "") for r in rows):
+        raise ValueError(f"join.key failed: the table has no '{key}' column to join on (its columns: {', '.join(sorted(rows[0])[:12])})")
+    if zones and not any(f["properties"].get(key) not in (None, "") for f in zones):
+        raise ValueError(f"join.key failed: the polygons have no '{key}' attribute, so the table cannot be joined to them "
+                         f"(their attributes: {', '.join(sorted(zones[0]['properties'])[:12])}). The table and the zones describe different places or units.")
+    by = {str(r.get(key)).strip().lower(): r for r in rows if r.get(key) not in (None, "")}
     feats, unmatched = [], []
-    for f in _read_fc(_inp(params, "zones")["path"])["features"]:
-        r = by.pop(str(f["properties"].get(key)).strip().lower(), None)
+    for i, f in enumerate(zones):
+        k = f["properties"].get(key)
+        r = by.pop(str(k).strip().lower(), None) if k not in (None, "") else None
         if r is None:
-            unmatched.append(f["properties"].get(key))
+            unmatched.append(k if k not in (None, "") else f["properties"].get("name") or f["properties"].get("id") or f"polygon {i + 1} (no '{key}')")
             continue
         props = {**f["properties"], **{k: (_num(v) if _num(v) is not None else v) for k, v in r.items()}}
         props["value"] = _num(r.get(field))

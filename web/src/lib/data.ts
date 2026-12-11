@@ -88,15 +88,41 @@ export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (
   if (!run) return out;
   const both = run.evidence.some((e) => e.cardId === 'gc:operator/raster-map' && Object.values(e.outputs).some((o) => o.raster));
   const mapped = mappedSteps(run, plan);
-  for (const e of run.evidence) for (const [port, o] of Object.entries(e.outputs)) {
+  // A layer is named after what it shows (the data a step measured), then how: "Slope · Zonal mean (degrees)",
+  // not after the operator alone, which several layers of one run share.
+  const nameOf = (cardId: string) => pick(cards.get(cardId)?.discoverable.name).text || cardId.split('/').pop() || cardId;
+  const steps = new Map((plan?.steps ?? []).map((s) => [s.id, s]));
+  const subject = (stepId: string, depth = 0): string | undefined => {
+    const s = steps.get(stepId.replace(/r\d+$/, '')) ?? steps.get(stepId);
+    if (!s || depth > 4) return undefined;
+    const ref = s.inputs.values ?? s.inputs.raster ?? s.inputs.source ?? s.inputs.dem ?? s.inputs.features ?? s.inputs.table ?? (Object.keys(s.inputs).length === 1 ? Object.values(s.inputs)[0] : undefined);
+    if (!ref) return undefined;
+    if (ref.startsWith('card:')) return nameOf(ref.slice(5).split('@')[0]);
+    if (!ref.startsWith('step:')) return undefined;
+    const up = steps.get(ref.slice(5).split('.')[0]);
+    if (!up) return undefined;
+    // A step that derives a new quantity names it (a tool: "Slope"); one that only reshapes passes its subject on.
+    const tool = typeof up.params?.tool === 'string' ? up.params.tool : typeof up.params?.index === 'string' ? up.params.index.toUpperCase() : '';
+    if (tool) return tool;
+    const c = cards.get(up.cardId);
+    return c?.type === 'data' ? nameOf(up.cardId) : subject(up.id, depth + 1) ?? nameOf(up.cardId);
+  };
+  const title = (e: Run['evidence'][number], unit = '') => {
+    // A step replanned at run time read another source than the plan says: its own note names it.
+    const swapped = steps.has(e.stepId) ? undefined : e.assumptions.join(' ').match(/read (.+?) \((gc:[^)\s]+)\) instead of/);
+    const what = swapped ? nameOf(swapped[2]) || swapped[1] : subject(e.stepId), how = nameOf(e.cardId);
+    return `${what ? `${what} · ` : ''}${how}${unit ? ` (${unit})` : ''}`;
+  };
+  // A step that failed and was replaced has nothing to show: its replacement's result is the one drawn.
+  for (const e of run.evidence.filter((x) => !x.replacedBy && x.status === 'ok')) for (const [port, o] of Object.entries(e.outputs)) {
     if (o.raster && e.cardId.includes('exposure-overlay')) {
-      out.push({ id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, color: '#E5834F', label: `${e.stepId} · ${pick(cards.get(e.cardId)?.discoverable.name).text}` });
+      out.push({ id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, color: '#E5834F', label: title(e) });
       continue;
     }
     if (o.raster && e.cardId === 'gc:operator/raster-map') {
       const ramp = (o.style as { ramp?: { lo: number; hi: number; colors: string[]; unit?: string; name?: string } } | undefined)?.ramp;
       out.push({ id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, color: ramp?.colors.at(-2) ?? '#238b45', ramp, off: lead !== 'raster',
-        label: `${e.stepId} · ${pick(cards.get(e.cardId)?.discoverable.name).text}${ramp?.name ? ` · ${ramp.name.toUpperCase()}` : ''}` });
+        label: `${subject(e.stepId) ?? nameOf(e.cardId)}${ramp?.name && !new RegExp(ramp.name, 'i').test(subject(e.stepId) ?? '') ? ` · ${ramp.name.toUpperCase()}` : ''}${ramp?.unit ? ` (${ramp.unit})` : ''}` });
       continue;
     }
     const gj = o.geojson as { features?: { properties?: Record<string, unknown>; geometry: { type: string } }[] } | undefined;
@@ -108,7 +134,14 @@ export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (
     // Values in 0–1 are shown as percentages only when they are shares: an index or a score with a unit of its own is not.
     const unit = String(gj.features.find((f) => f.properties?.unit !== undefined)?.properties?.unit ?? '');
     const ratio = hasValue && /^\s*(share|ratio|fraction|proportion)?\s*$/i.test(unit) && gj.features.every((f) => typeof f.properties?.value !== 'number' || ((f.properties.value as number) >= 0 && (f.properties.value as number) <= 1));
-    out.push({ id: `${run.id}-${e.stepId}-${port}`, geojson: gj, style: hasValue ? 'choropleth' : /Point/.test(gj.features[0]?.geometry?.type ?? '') ? 'circle' : /Line/.test(gj.features[0]?.geometry?.type ?? '') ? 'line' : 'fill', color: '#0E6E63', percent: ratio, ...(both && hasValue ? { off: lead === 'raster' } : {}), label: `${e.stepId} · ${pick(c.discoverable.name).text}` });
+    out.push({ id: `${run.id}-${e.stepId}-${port}`, geojson: gj, style: hasValue ? 'choropleth' : /Point/.test(gj.features[0]?.geometry?.type ?? '') ? 'circle' : /Line/.test(gj.features[0]?.geometry?.type ?? '') ? 'line' : 'fill', color: '#0E6E63', percent: ratio, ...(both && hasValue ? { off: lead === 'raster' } : {}), label: title(e, hasValue && !ratio ? unit : '') });
+  }
+  // Two layers that would still read the same are told apart by their step.
+  const seen = new Map<string, number>();
+  for (const l of out) if (l.label) seen.set(l.label, (seen.get(l.label) ?? 0) + 1);
+  for (const l of out) {
+    const step = run.evidence.find((e) => l.id.startsWith(`${run.id}-${e.stepId}-`))?.stepId;
+    if (l.label && (seen.get(l.label) ?? 0) > 1 && step) l.label = `${l.label} · ${step}`;
   }
   return out;
 }

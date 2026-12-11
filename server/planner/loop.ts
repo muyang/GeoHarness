@@ -33,6 +33,8 @@ export interface PlanResult {
   notice?: string;
   /** What no known resource could provide: reported as "not found among known resources", never as "does not exist". */
   gaps?: Gap[];
+  /** Steps of the plan that already have a result from an earlier run and will be reused. */
+  reuse?: { step: string; runId: string; at: string }[];
 }
 
 export interface Gap {
@@ -55,7 +57,7 @@ export interface Gap {
  * verify, and their issues are fed back until the plan passes or attempts run out.
  * Without LLM credentials the deterministic contract planner takes the generator role.
  */
-export async function planTask(task: TaskSpec): Promise<PlanResult> {
+export async function planTask(task: TaskSpec, opts: { done?: Plan['steps'] } = {}): Promise<PlanResult> {
   const ctx = validationContext(task);
   const gaps = blockingGaps(task);
   const useLlm = llmAvailable();
@@ -101,7 +103,7 @@ export async function planTask(task: TaskSpec): Promise<PlanResult> {
   }
 
   if (useLlm) {
-    const llm = LlmPlanner(task, contract ? { missing: contract.missing, issues: contract.report.issues.filter((i) => i.severity === 'error').slice(0, 12) } : undefined);
+    const llm = LlmPlanner(task, contract || opts.done?.length ? { missing: contract?.missing ?? [], issues: contract?.report.issues.filter((i) => i.severity === 'error').slice(0, 12) ?? [], done: opts.done } : undefined);
     let feedback: { issues: ValidationReport['issues']; attempt: number } | undefined;
     try {
       for (let n = 1; n <= state.settings.llm.maxAttempts; n++) {

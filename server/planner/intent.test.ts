@@ -109,6 +109,63 @@ test('grid cells are a zone level', () => {
   assert.equal(t.outputs.value?.find((o) => o.groupBy)?.groupBy, 'zone.grid');
 });
 
+test('"no admin polygons, use the box" asks for grid zones, and a study table is not a goal', async () => {
+  for (const u of ['population density in Nairobi, 所有涉及vector边界数据不用adm polygon，使用框选范围', 'population density in Nairobi using the drawn box instead of administrative polygons', 'population density in Nairobi, do not use admin boundaries']) {
+    assert.equal(parseTaskRules(u, {}, 'en', { places: [NAIROBI] }).outputs.value?.find((o) => o.groupBy)?.groupBy, 'zone.grid', u);
+  }
+  assert.notEqual(parseTaskRules('population density by district in Nairobi', {}, 'en', { places: [NAIROBI] }).outputs.value?.find((o) => o.groupBy)?.groupBy, 'zone.grid');
+  const { openGoals } = await import('./taskparse.ts');
+  assert.equal(openGoals().some((g) => /^kg:(study|zone)\./.test(g.id)), false);
+});
+
+test('a data card written as a step of a model\'s plan is folded into a reference', async () => {
+  const { foldDataSteps } = await import('./llm.ts');
+  const cards = new Map([['gc:data/z', { type: 'data' }], ['gc:data/r', { type: 'data' }], ['gc:operator/zonal-mean', { type: 'operator' }]]);
+  const plan = { id: 'p', taskId: 't', origin: 'llm' as const, attempt: 1, assumptions: [], steps: [
+    { id: 'zones', cardId: 'gc:data/z', inputs: {}, params: {} },
+    { id: 'ndvi', cardId: 'gc:data/r', inputs: {}, params: {} },
+    { id: 'mean', cardId: 'gc:operator/zonal-mean', inputs: { values: 'step:ndvi.ndvi', zones: 'step:zones.zones' }, params: {} },
+  ] };
+  const out = foldDataSteps(plan as never, cards);
+  assert.deepEqual(out.steps.map((s) => s.id), ['mean']);
+  assert.deepEqual(out.steps[0].inputs, { values: 'card:gc:data/r', zones: 'card:gc:data/z' });
+});
+
+test('a failure the rules do not know comes back with corrections to apply in the task', async () => {
+  const { diagnose } = await import('../diagnose.ts');
+  let told = '';
+  const d = await diagnose({ stage: 'run', message: 'join.key failed: the table has no region column', lang: 'zh-CN', step: 's1', context: 'Task: golf course suitability\nPlan steps (state):\n- s1 operator/region-join → failed' },
+    async (_s, u) => { told = u; return { cause: '表与分区不匹配', suggestions: ['按任务本身的指标重新规划'], boxHelps: false, fixes: [{ label: '改用格网', message: '不使用该表，按坡度和NDVI评估，分区用格网' }, { label: ' ', message: '' }] }; });
+  assert.match(told, /Plan steps \(state\)/);
+  assert.equal(d.by, 'llm');
+  assert.deepEqual(d.actions.map((a) => a.action.kind), ['ask', 'retry']);
+  assert.deepEqual(d.actions[0], { label: '改用格网', action: { kind: 'ask', text: '不使用该表，按坡度和NDVI评估，分区用格网' } });
+});
+
+test('zones without data: explained in plain words with ways to go on, no model needed', async () => {
+  const { diagnose } = await import('../diagnose.ts');
+  const d = await diagnose({ stage: 'run', message: 'coverage.complete: no valid cells in Cell 9-1, Cell 9-2, Cell 9-3', lang: 'zh-CN', step: 's3', cardName: 'Zonal mean', groupBy: 'zone.grid' }, null);
+  assert.equal(d.by, 'rules');
+  assert.match(d.cause, /没有可用数据/);
+  assert.ok(d.suggestions.length >= 2);
+  assert.deepEqual(d.actions.map((a) => a.action.kind), ['draw_box', 'ask', 'retry']);
+});
+
+test('a stored task whose goal was withdrawn is rebuilt from its own criteria, or the user is asked', async () => {
+  const { healTask, staleGoals } = await import('./heal.ts');
+  const ok = parseTaskRules('population density by district in Nairobi', {}, 'en', { places: [NAIROBI] });
+  assert.deepEqual(healTask(ok).dropped, []);
+  const gone = { ...ok, goal: { ...ok.goal, value: 'kg:study.table' } };
+  assert.deepEqual(staleGoals(gone), ['kg:study.table']);
+  assert.equal(healTask(gone).task, null);
+  const multi = parseTaskRules('Which districts in Nairobi have high population density and low NDVI?', {}, 'en', { places: [NAIROBI] });
+  const crit = multi.composite!.value!.criteria;
+  const mixed = { ...multi, composite: { ...multi.composite!, value: { ...multi.composite!.value!, criteria: [{ ...crit[0], id: 'c0', goal: 'kg:study.table', semantic: 'study.table' }, ...crit] } } };
+  const h = healTask(mixed);
+  assert.deepEqual(h.task?.composite?.value?.criteria.map((c) => c.goal), crit.map((c) => c.goal));
+  assert.equal(h.task?.id, mixed.id);
+});
+
 test('failures are explained with a cause, suggestions and actions', async () => {
   const cap = await diagnose({ stage: 'run', message: 'area spans 31 countries; admin level 2 is served for at most 8 at a time', groupBy: 'admin.boundary.l2', lang: 'en' }, null);
   assert.equal(cap.by, 'rules');

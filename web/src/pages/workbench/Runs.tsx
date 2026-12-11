@@ -1,4 +1,5 @@
 /** Runs in the conversation: the result card with its acceptance, the runs list, job progress. */
+import { StepNotes } from '../../components/StepNotes.tsx';
 import { useEffect, useState } from 'react';
 import type { FailureClass, Run, TaskSpec } from '../../../../shared/schema/index.ts';
 import { useI18n } from '../../i18n/index.ts';
@@ -14,52 +15,6 @@ import { relTime } from './Sessions.tsx';
  * is a mean flood depth of 0.16 m.
  */
 export const isShare = (unit: string, values: number[]) => values.length > 0 && values.every((v) => v >= 0 && v <= 1) && /^\s*(share|ratio|fraction|proportion)?\s*$/i.test(unit);
-
-/**
- * The result, summarised in the conversation: status, checks, the top zones, and its acceptance (criteria from the
- * TaskSpec, accept, or reject with a reason). The full evidence chain stays one link away.
- */
-export function ResultCard({ run, task, shown, onDetails, onReviewed }: { run: Run; task: TaskSpec | null; shown: boolean; onDetails: () => void; onReviewed: () => void }) {
-  const { t, num, lang } = useI18n();
-  const checks = run.evidence.flatMap((e) => e.checks).filter((c) => !c.name.startsWith('warning:'));
-  const warnings = run.evidence.flatMap((e) => e.checks).filter((c) => c.name.startsWith('warning:') && c.detail && !/every zone|≥ 80%|at least 4/.test(c.detail));
-  // A fallback that was not needed is not a problem; a step a fallback replaced is reported as a substitution.
-  const failed = run.evidence.find((e) => e.status === 'failed' && !e.replacedBy) ?? run.evidence.find((e) => e.status === 'skipped' && !e.standby);
-  const replaced = run.evidence.find((e) => e.replacedBy);
-  const zoneFeats = [...run.evidence].reverse().flatMap((e) => Object.values(e.outputs)).map((o) => (o.geojson as { features?: { properties?: Record<string, any> }[] } | undefined)?.features ?? []).find((f) => f.some((x) => typeof x.properties?.value === 'number')) ?? [];
-  const zones = zoneFeats.filter((f) => typeof f.properties?.value === 'number').map((f) => ({ name: String((lang.startsWith('zh') ? f.properties!.name_zh : undefined) ?? f.properties!.name_en ?? f.properties!.name ?? f.properties!.region ?? f.properties!.id ?? '—'), value: f.properties!.value as number })).sort((a, b) => b.value - a.value);
-  const raster = run.evidence.flatMap((e) => (e.status === 'ok' ? Object.values(e.outputs) : [])).filter((o) => o.raster).at(-1)?.summary
-    ?? run.evidence.find((e) => e.status === 'ok' && e.cardId === 'gc:operator/feature-map')?.outputs.features?.summary;
-  const unit = String((zoneFeats[0]?.properties as Record<string, unknown> | undefined)?.unit ?? '');
-  // A 0–1 score is not a share: never show it as a percentage.
-  const ratio = isShare(unit, zones.map((z) => z.value));
-  const fmt = (v: number) => (ratio ? num(v, { style: 'percent', maximumFractionDigits: 1 }) : num(v, { maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0 }));
-  const accepted = task ? task.acceptance.filter((c) => run.acceptance[c.id]).length : 0;
-  return (
-    <div className="card pad stack-s resc">
-      <div className="row between">
-        <span className="row" style={{ gap: 6 }}><Icon name="runs" size={14} /><b className="small">{t('wb.results')}</b><span className={`tag ${run.status === 'succeeded' || run.status === 'accepted' ? 'ok' : 'bad'}`}>{t(`ac.status.${run.status}`)}</span></span>
-        <span className="xs muted">{t('wb.k.checks')} {checks.filter((c) => c.ok).length}/{checks.length}{task?.acceptance.length ? ` · ${t('ac.criteria')} ${accepted}/${task.acceptance.length}` : ''}</span>
-      </div>
-      {failed && <div className="notice bad small">{failed.stepId}: {failed.error}</div>}
-      {replaced && <div className="notice warn small">{t('rn.replacedNote', { step: replaced.stepId, use: replaced.replacedBy!, error: replaced.error ?? '' })}</div>}
-      {zones.length > 0 && (
-        <div className="zones">
-          {zones.slice(0, 3).map((z, i) => <div key={i} className="zone"><span>{z.name}</span><b>{fmt(z.value)}{!ratio && unit ? <span className="xs muted"> {unit}</span> : null}</b></div>)}
-          {zones.length > 3 && <span className="xs muted">{t('wb.moreZones', { n: zones.length - 3 })}</span>}
-        </div>
-      )}
-      {!zones.length && raster && !shown && <span className="small">{raster}</span>}
-      {warnings.length > 0 && <button className="linkbtn xs" onClick={onDetails}>{t('wb.cautions', { n: warnings.length })}</button>}
-      {run.status === 'succeeded' && <Acceptance key={run.id} run={run} task={task} onDone={onReviewed} />}
-      {run.status === 'rejected' && run.failure && <span className="xs muted">{t('wb.rejectedAs', { why: t(`fail.${run.failure}`) })}</span>}
-      <div className="row" style={{ gap: 12 }}>
-        {!shown && <button className="linkbtn xs" onClick={onDetails}>{t('wb.showResults')} →</button>}
-        <a className="linkbtn xs" href={href('runs', run.id)}>{t('wb.evidence')} →</a>
-      </div>
-    </div>
-  );
-}
 
 export const FAILURES: FailureClass[] = ['intent_unclear', 'missing_resource', 'contract_incompatible', 'execution_failed', 'result_unacceptable'];
 

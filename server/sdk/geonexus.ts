@@ -1,3 +1,4 @@
+import { versionFor } from './cardversion.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -45,7 +46,9 @@ export const GUEST_NODES = new Map<string, { url: string; key?: string; projectI
 function keyForUrl(url: string): string | undefined {
   const peer = PEERS.find((p) => p.url === url);
   if (peer) return nodeKey(peer.id);
-  for (const n of PRIVATE_NODES.values()) if (n.url === url) return n.key;
+  // Two workspaces can have used the same address at different times: the one seen last is the one there now.
+  const mine = [...PRIVATE_NODES.values()].filter((n) => n.url === url).sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0))[0];
+  if (mine) return mine.key;
   for (const n of GUEST_NODES.values()) if (n.url === url) return n.key;
   return undefined;
 }
@@ -58,7 +61,7 @@ function nodeKey(id: string): string | undefined {
 }
 
 /**
- * Adapter boundary to GeoNexus-SDK v1.1.4 (github.com/muyang/GeoNexus-SDK).
+ * Adapter boundary to GeoNexus-SDK v1.2.0 (github.com/muyang/GeoNexus-SDK).
  *
  * GeoHarness talks to a GeoNexus **registry** (cards, skills, node health, review queue) and to
  * **GeoNodes** over GeoMCP JSON-RPC 2.0 (`POST /geomcp`: geo.execute, geo.describe; `GET /health`).
@@ -206,6 +209,15 @@ class SdkGeonexus implements GeonexusClient {
       const r = await this.http(`${this.registryUrl}/nodes`, { timeoutMs: 3000 });
       const next = new Map<string, { url: string; reg: RegistryNode }>();
       for (const [url, reg] of Object.entries(r.nodes as Record<string, RegistryNode>)) next.set(await this.nameOf(url), { url, reg });
+      // The registry keeps a failed check in force until its next one is due: 12 to 18 s after one failure, longer
+      // after each further one (SDK 1.2.0). One slow answer must not take a node's cards offline for that long, so
+      // a node the registry calls unavailable is asked directly; if it answers, it is treated as not yet verified.
+      await Promise.all([...next.values()].filter((n) => n.reg.observation?.status === 'unavailable').map(async (n) => {
+        try {
+          await this.http(`${n.url}/health`, { timeoutMs: 1500 });
+          n.reg = { ...n.reg, healthy: null, observation: { ...n.reg.observation!, status: 'unverified', layers: { ...n.reg.observation?.layers, transport: true } } };
+        } catch { /* it does not answer us either: offline */ }
+      }));
       this.nodes = next;
       this.status = { reachable: true, checkedAt: new Date().toISOString() };
       for (const p of PEERS) if (!next.has(p.id) && !this.importing.has(p.id) && !nodeAdmin(p.id)?.removed) void this.importPeer(p);
@@ -479,7 +491,8 @@ class SdkGeonexus implements GeonexusClient {
     const t = bindingTarget(card);
     const nodeUrl = (t && this.nodeUrl(t.node)) || 'unknown';
     const sdk = {
-      geocard_version: '1.0',
+      // The version the registry accepts (asked at its /health; 1.0 when it does not say).
+      geocard_version: await versionFor(this.registryUrl, this.key ? { 'X-API-Key': this.key } : {}),
       id: sdkId(card.id),
       type: ({ operator: 'skill', data: 'data', model: 'model', skill: 'skill', agent: 'agent', workflow: 'workflow', knowledge: 'knowledge' } as Record<string, string>)[card.type] ?? 'skill',
       name: card.discoverable.name.en ?? Object.values(card.discoverable.name)[0],

@@ -1,3 +1,4 @@
+import { readable } from './sdk/cardversion.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -245,7 +246,7 @@ export function removeWorkspace(ws: Workspace) {
 }
 
 // ── The node's files as private cards ───────────────────────────────────────────────────────────────────────────────
-interface SdkCard { id: string; type: string; name: string; description?: string; license?: string | { name?: string }; provenance?: { provider?: string; source?: string }; knowledge_refs?: string[]; 'x-geonexus'?: { artifact_sha256?: string; profile?: string; columns?: string[] } }
+interface SdkCard { spatial?: { vertical?: { min?: number; max?: number; unit?: string; crs?: string } }; id: string; type: string; name: string; description?: string; license?: string | { name?: string }; provenance?: { provider?: string; source?: string }; knowledge_refs?: string[]; 'x-geonexus'?: { artifact_sha256?: string; profile?: string; columns?: string[] } }
 export interface WsRef { id: string; owner: string; project: string; node: string; resource: string; tool: string; sha256?: string; path?: string; adapter: string; kind: 'vector' | 'table'; lon?: string; lat?: string }
 export const workspaceOf = (c?: GeoCard): WsRef | undefined => (c?.extensions as { workspace?: WsRef } | undefined)?.workspace;
 function dropCard(id: string) {
@@ -287,7 +288,7 @@ function suggest(name: string): string[] {
 async function loadCards(ws: Workspace) {
   const node = ws.node!.id;
   const url = PRIVATE_NODES.get(node)!.url;
-  const desc = await geonexusRpc(url, 'geo.describe') as { geocards?: SdkCard[]; skills?: { name: string; geocard_id?: string }[] };
+  const desc = await geonexusRpc(url, 'geo.describe', PRIVATE_NODES.get(node)!.key) as { geocards?: SdkCard[]; skills?: { name: string; geocard_id?: string }[] };
   const owner = state.users.find((u) => u.id === ws.ownerId);
   const out: WsResource[] = [];
   const keep = new Set<string>();
@@ -304,6 +305,9 @@ async function loadCards(ws: Workspace) {
     const profile = sc['x-geonexus']?.profile;
     const r: WsResource = { id: sc.id, name: sc.name, path: sc.description?.match(/^(\S+\.(?:geojson|csv))/i)?.[1], adapter: profile === 'table/1' ? 'csv' : 'geojson', kind: 'vector', sha256: sc['x-geonexus']?.artifact_sha256, license: typeof sc.license === 'string' ? sc.license : sc.license?.name };
     out.push(r);
+    // Any GeoCard 1.x is read (members this platform does not know are ignored); another major version is not guessed at.
+    const rd = readable(sc as { geocard_version?: unknown });
+    if (!rd.ok) { r.problem = rd.note; continue; }
     let feats: Feature[] | null = null;
     let lonlat: { lon?: string; lat?: string } = {};
     const pf = profiles?.[sc.id];
@@ -343,9 +347,10 @@ async function loadCards(ws: Workspace) {
   ws.resources = out;
   save();
 }
-async function geonexusRpc(url: string, method: string) {
-  // geo.describe on a private node needs its key: go through the SDK client, which sends it by URL.
-  const res = await fetch(`${url}/geomcp`, { method: 'POST', headers: { 'content-type': 'application/json', 'X-API-Key': [...PRIVATE_NODES.values()].find((n) => n.url === url)?.key ?? '' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }), signal: AbortSignal.timeout(10_000) });
+async function geonexusRpc(url: string, method: string, key?: string) {
+  // geo.describe on a private node needs its key: the key of that node, not of whichever node was last seen at the
+  // same address (a folder reconnected on a port another workspace once used).
+  const res = await fetch(`${url}/geomcp`, { method: 'POST', headers: { 'content-type': 'application/json', 'X-API-Key': key ?? [...PRIVATE_NODES.values()].find((n) => n.url === url)?.key ?? '' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }), signal: AbortSignal.timeout(10_000) });
   const body = await res.json().catch(() => ({}));
   if (body.error || !res.ok) throw new Error(`${method} on ${url}: ${body.error?.message ?? res.status}`);
   return body.result;
@@ -365,7 +370,8 @@ function workspaceCard(ws: Workspace, sc: SdkCard, r: WsResource, tool: string, 
       name: { en: `${sc.name} (my workspace)`, 'zh-CN': `${sc.name}（我的工作区）` },
       summary: { en: `${r.path ?? sc.name} in ${who}'s local workspace "${ws.name}": ${what} of ${label.en}. Private: only ${who} sees and runs it.`, 'zh-CN': `${who} 的本地工作区「${ws.name}」中的 ${r.path ?? sc.name}：${what}，${label['zh-CN'] ?? label.en}。私有：仅 ${who} 可见、可运行。` },
       topics: ['workspace'], concepts: [r.concept!], keywords: ['workspace', 'local', '工作区', label.en, label['zh-CN'] ?? ''].filter(Boolean),
-      ...(r.bbox ? { coverage: { bbox: r.bbox, description: { en: "The file's extent", 'zh-CN': '文件范围' } } } : { coverage: {} }),
+      // The vertical extent a GeoCard 1.1 states (spatial.vertical) is kept with the file's own extent.
+      ...(r.bbox ? { coverage: { bbox: r.bbox, description: { en: "The file's extent", 'zh-CN': '文件范围' }, ...(sc.spatial?.vertical ? { vertical: sc.spatial.vertical } : {}) } } : { coverage: {} }),
       provider: { id: ws.ownerId, name: who, node: ws.node!.id },
       license: r.license ?? 'Private (not stated)',
     },

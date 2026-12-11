@@ -131,6 +131,12 @@ export const TaskSpec = z
      */
     assets: z.array(z.string()).optional(),
     /**
+     * The fields of GIS application the task belongs to (ids of expert skills, e.g. "disaster-emergency"): chosen
+     * by the model or from the task's words and goals. The planner and the diagnosis read the task with that
+     * field's methods, defaults and cautions.
+     */
+    expertise: z.array(z.string()).optional(),
+    /**
      * How the question was understood: by the language model (with the conversation, the goal catalogue, the GeoKG
      * and the gazetteer as context) or by the rules alone, the question restated in full, and what the rules checked.
      */

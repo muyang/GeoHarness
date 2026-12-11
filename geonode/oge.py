@@ -259,6 +259,14 @@ def product_card(p: dict) -> dict:
                                                  f"{p.get('area') or '见覆盖范围'}{'；' + p['timeFrame'] if p.get('timeFrame') else ''}")}
     if span:
         cov["temporal"] = span
+    # Elevation products have a vertical extent (GeoCard 1.1 spatial.vertical). OGE does not publish each product's
+    # range, so these are bounds that contain the land surface (Dead Sea shore to Everest), with the vertical
+    # reference of the source DEM: ASTER GDEM is orthometric on EGM96; the ALOS PALSAR 12.5 m DEM (ASF terrain-
+    # corrected product) is in WGS 84 ellipsoidal heights, which differ from EGM96 by up to about ±105 m.
+    if m.get("semantic") == "terrain.elevation":
+        ellipsoidal = "PALSAR" in p["name"].upper() or "ALOS" in p["name"].upper()
+        cov["vertical"] = ({"min": -550, "max": 8950, "unit": "m", "crs": "WGS 84 ellipsoidal height (EPSG:4979)"} if ellipsoidal
+                           else {"min": -450, "max": 8850, "unit": "m", "crs": "EPSG:5773"})
     return {
         "id": f"gc:data/oge.{short}", "version": "1.0.0", "type": "data", "source": "third_party", "status": "public",
         "discoverable": {

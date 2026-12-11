@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { Plan, Run, TaskSpec, ValidationReport } from '../../../shared/schema/index.ts';
 
 export interface Attempt { n: number; origin: Plan['origin']; plan: Plan | null; report: ValidationReport | null; questions: string[]; repaired: string[]; note?: string }
-export interface PlanResult { /** The task's size, judged with the plan in hand. */ scope?: TaskSpec['scope']; status: 'ok' | 'needs_input' | 'failed'; planner: 'llm' | 'template' | 'manual'; plan: Plan | null; report: ValidationReport | null; attempts: Attempt[]; questions: string[]; notice?: string; gaps?: Gap[]; method?: PlanMethodView }
+export interface PlanResult { /** Steps that already have a result from an earlier run and will be reused. */ reuse?: { step: string; runId: string; at: string }[]; /** The task as rebuilt by the server, when its stored goal no longer exists. */ task?: TaskSpec; /** The task's size, judged with the plan in hand. */ scope?: TaskSpec['scope']; status: 'ok' | 'needs_input' | 'failed'; planner: 'llm' | 'template' | 'manual'; plan: Plan | null; report: ValidationReport | null; attempts: Attempt[]; questions: string[]; notice?: string; gaps?: Gap[]; method?: PlanMethodView }
 /** What no known resource could provide ("not found among known resources", never "does not exist"). */
 export interface Gap {
   semantic: string; label?: Record<string, string>; catalogOnly: { id: string; name: string }[]; elsewhere: { id: string; name: string; coverage?: string; maxAreaDeg2?: number }[]; related: { id: string; name: string; semantic: string }[];

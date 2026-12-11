@@ -28,7 +28,7 @@ import { type Acquired } from './workbench/Gaps.tsx';
 import { ChatBar, Grip, useWorkspace } from './workbench/Layout.tsx';
 import { MapPane } from './workbench/MapPane.tsx';
 import { ReportDetails, ReportNodeBody, type ReportView } from './workbench/Report.tsx';
-import { JobBadge, JobProgress, moveDecision, MovePrompt, NewTaskPrompt, ResultCard, ResultSwitch, RunsRail, StoppedJob, WorkGuide, type MoveCheck, type MoveNeed, type SessionResult } from './workbench/Runs.tsx';
+import { JobBadge, JobProgress, moveDecision, MovePrompt, NewTaskPrompt, ResultSwitch, RunsRail, StoppedJob, WorkGuide, type MoveCheck, type MoveNeed, type SessionResult } from './workbench/Runs.tsx';
 import { SessionsRail } from './workbench/Sessions.tsx';
 import { type GoalChoice, ReadAs, SubTasks, TaskCard, TaskChips, TaskDetails, TaskNodeBody, describeChange } from './workbench/Task.tsx';
 
@@ -241,7 +241,11 @@ export function Workbench() {
     setFocus(null);
     try {
       const r = await api<PlanResult>('/plan', { task: withAssets(spec), sessionId: session?.id });
-      update({ planResult: r, lastRun: null });
+      // The server rebuilt a task whose goal no longer exists: that task is the session's task from here on.
+      if (r.task) spec = r.task;
+      // Review of a re-planned task: say how much of it is already computed and will not run again.
+      const reused = r.plan && r.reuse?.length ? t('wb.reuse', { n: r.reuse.length, total: r.plan.steps.length, run: r.plan.steps.length - r.reuse.length }) : null;
+      update((s) => ({ ...(r.task ? { task: r.task } : {}), planResult: r, lastRun: null, ...(reused ? { chat: [...s.chat, { role: 'system' as const, text: reused }] } : {}) }));
       // A task that has grown into work is not run on the spot: the user decides first whether to split it.
       if (auto && r.status === 'ok' && r.plan && r.report?.ok !== false && !blockingGaps(spec).length && r.scope?.level !== 'work') ready = r.plan;
       // A plan that failed its checks for another reason than missing data (gaps have their own card): explain it.
@@ -664,6 +668,7 @@ export function Workbench() {
           {split && <Grip side="right" onDrag={(dx) => ws.set({ splitW: ws.splitW - dx })} onReset={() => ws.set({ splitW: 460 })} />}
           <ResultsBoard run={lastRun} task={task} model={model} story={story} fmt={fmt} frame={frame} onFrame={(i) => { setPlaying(false); setFrame(i); }}
             link={{ selected, hovered, onHover: setHovered, onPick: (id) => pickZone(id) }} onClearSel={() => setSelected([])} onStory={tell} compare={compare ?? null} lead={resultsLead}
+            onReviewed={() => reviewed(lastRun.id)}
             actions={<ResultActions run={lastRun} task={task} plan={planResult?.plan ?? null} boardTask={boardTask} />} />
           </div>
         )}
@@ -731,7 +736,6 @@ export function Workbench() {
               {task && scope?.level === 'work' && !asChat.includes(task.id) && !boardTask && <WorkGuide scope={scope} canMake={!!planResult?.plan} busy={!!busy} onMake={() => void toWork()} onDismiss={() => setAsChat((a) => [...a, task.id])} />}
               {job && (job.status === 'running' || job.status === 'queued') && <div className="card"><JobProgress job={job} onCancel={cancelJob} /></div>}
               {stopped && !(job && (job.status === 'running' || job.status === 'queued')) && <div className="card"><StoppedJob job={stopped} onResume={resumeJob} onDismiss={() => setStopped(null)} /></div>}
-              {lastRun && <ResultCard run={lastRun} task={task} shown={pane === 'results'} onDetails={showResults} onReviewed={() => reviewed(lastRun.id)} />}
             </div>
           </div>
           <div className="convo-foot">

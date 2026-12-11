@@ -1,4 +1,4 @@
-"""Run the GeoHarness federation locally on GeoNexus-SDK 1.1.4.
+"""Run the GeoHarness federation locally on GeoNexus-SDK 1.2.0.
 
     .venv/bin/python -m geonode.main            # registry :8790, gh-data-01 :8791, gh-compute-01 :8792
 
@@ -177,11 +177,30 @@ def serve(app, port: int, name: str) -> uvicorn.Server:
     return server
 
 
+def recheck_nodes(registry) -> None:
+    """Have the registry look at every node again now.
+
+    The registry starts first and remembers the nodes from its last run (data/registry.json), so it checks them
+    before they listen. Since SDK 1.2.0 a failed check stays in force until the next one is due: 12 to 18 s after
+    the first failure, twice as long after each further one (up to 5 min). Without this, the nodes read as
+    offline for that long after every restart although they answer.
+    """
+    probes = registry.probes
+    with probes.lock:
+        for url in [u for u, (_, o) in probes.entries.items() if o.status != "available"]:
+            probes.entries.pop(url, None)
+            probes.next_at.pop(url, None)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     key = os.environ.get("GH_REGISTRY_KEY")  # writes (submit, review) need this key; reads stay open
     registry = RegistryServer(name="geoharness-registry", persist_path=str(ROOT / "data" / "registry.json"),
                               health_probe=True, health_cache_ttl=5.0, api_keys={key} if key else None)
+    # The registry checks each node about every 4 s (three quarters of the 5 s validity). Its default allowance of
+    # 60 checks a minute is spent before the minute is over once five nodes are listed, and every node then reads
+    # as "unverified" until the next minute starts. Room for about twenty nodes.
+    registry.probes.audit_budget = 300
     servers = [serve(registry.create_app(), REGISTRY_PORT, "registry")]
     reg_url = f"http://{HOST}:{REGISTRY_PORT}"
 
@@ -223,6 +242,7 @@ def main() -> None:
         servers.append(start_oge())
     except Exception as e:
         log.warning("OGE bridge not started: %s", e)
+    recheck_nodes(registry)
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())

@@ -204,10 +204,12 @@ export function ReadAs({ task, open }: { task: TaskSpec; open?: boolean }) {
   const assumed = [...(i?.assumptions ?? []), ...TASK_FIELDS.filter((f) => task[f].status === 'assumption' && task[f].note).map((f) => `${t(`field.${f}`)}: ${pick(task[f].note).text}`)];
   const checks = i?.checks ?? [];
   const kind = task.intent ? `${t(`wb.ask.${task.intent.ask}`)} · ${t(`wb.phase.${task.intent.phase}`)}` : null;
-  if (!canonical && !assumed.length && !checks.length && !kind) return null;
+  const fields = (task.expertise ?? []).map((id) => t(`xs.${id}`)).filter((n) => !n.startsWith('xs.'));
+  if (!canonical && !assumed.length && !checks.length && !kind && !fields.length) return null;
   const body = (
     <div className="stack-s readas-body">
       {kind && <p className="xs"><b>{t('wb.askKind')}</b> {kind}</p>}
+      {fields.length > 0 && <p className="xs" title={t('wb.fieldHint')}><b>{t('wb.field')}</b> {fields.join(' · ')}</p>}
       {canonical && <p className="xs"><b>{t('wb.readAsQ')}</b> {canonical}</p>}
       {assumed.length > 0 && <div className="xs"><b>{t('wb.assumptions')}</b><ul>{assumed.map((x, k) => <li key={k}>{x}</li>)}</ul></div>}
       {checks.length > 0 && <div className="xs"><b>{t('wb.checked')}</b><ul>{checks.map((x, k) => <li key={k}>{x}</li>)}</ul></div>}

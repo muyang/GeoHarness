@@ -1,3 +1,5 @@
+import { expertSkills } from './expert/index.ts';
+import { cardSupport } from './sdk/cardversion.ts';
 import { cardIdOf } from '../shared/ref.ts';
 import { serveBlob } from './blob.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -12,7 +14,7 @@ import { Plan, TaskSpec, descriptionLevel, type GeoCard, type FailureClass, type
 import { semanticRelation, validatePlan } from '../shared/validator/contract.ts';
 import { checkCard } from './cardcheck.ts';
 import { z } from 'zod';
-import { executePlan } from './executor.ts';
+import { executePlan, reusePreview } from './executor.ts';
 import { restoreGuests } from './guests.ts';
 import { cancelJob, getJob, listJobs, pickUp, resumable, resumeJob, runningJobs, startJob, sweepItems, type Job, type JobItem } from './jobs.ts';
 import { createHash } from 'node:crypto';
@@ -23,7 +25,7 @@ import { allCards, allConcepts, canSee, getCard, getConcept, newId, privateOwner
 import { currentProvider, llmAvailable, llmJson, refineTaskWithLlm } from './planner/llm.ts';
 import { provider, providerConfigured, providerModel, providerStatus, PROVIDERS, testProvider, listModels, chatModels } from './planner/providers.ts';
 import { projectKeyHints, setProjectKey, setSavedKey } from './planner/secrets.ts';
-import { reqCtx } from './context.ts';
+import { ctxProject, ctxSession, reqCtx } from './context.ts';
 import { runManifest } from './report.ts';
 import { registerCollabRoutes } from './routes-collab.ts';
 import { understand } from './planner/understand.ts';
@@ -32,6 +34,8 @@ import { checkCompute, limitsOf, PLANS, planOf } from './plans.ts';
 import { homeOf, policyOf, policyOwner } from './movement.ts';
 import { checkStorage, connectCommand, createWorkspace, projectWorkspace, publicWorkspace, writeCloudInventory } from './workspaces.ts';
 import { normalize as normalizePlan, planTask } from './planner/loop.ts';
+import { healTask } from './planner/heal.ts';
+import { diagnoseContext } from './diagnose-context.ts';
 import { compositeFromCriteria, goalById, goalChoices, parseTaskRules, type MapContext } from './planner/taskparse.ts';
 import { aboutResult, BACK as BACK_REF, supplementTask, type FollowUp } from './planner/followup.ts';
 import { findResources, RESOURCES } from './resources.ts';
@@ -602,6 +606,11 @@ async function placesFor(utterance: string) {
   } catch { return []; }
 }
 route('GET', '/api/goals', (req) => { requireUser(req); return { goals: goalChoices() }; });
+// The fields of GIS application the agent has expert skills for (names for the task card; the full text for the handbook).
+route('GET', '/api/expert-skills', (req) => {
+  requireUser(req);
+  return { skills: expertSkills().map((s) => ({ id: s.id, name: s.name, goals: s.goals.filter((g) => goalById(g)), operators: s.operators.filter((o) => getCard(o)), body: s.body })) };
+});
 // Follow-ups ("now do 2023", "only Chaoyang", "换成 2020 年") edit the open task instead of starting a new one.
 const FOLLOW_UP = /^\s*(now|then|and|also|same|what about|how about|instead|only|just|but|change|switch|redo|again|use|with|for)\b|^\s*(现在|那|再|换成|改为|改成|只看|只要|仅|同样|还是|那么|如果|用|按)/i;
 // Separators of a compound question. Each part becomes its own sub-task (own area, period, data, checks).
@@ -773,9 +782,10 @@ route('POST', '/api/diagnose', async (req, _p, body: { stage?: Stage; message?: 
     if (!failed) return { diagnosis: null };
     const task2 = t ?? state.tasks.find((x) => x.id === run.taskId) ?? null;
     input = { stage: 'run', message: failed.error ?? 'failed', lang: body.lang ?? task2?.lang, card: failed.cardId, cardName: getCard(failed.cardId)?.discoverable.name.en, step: failed.stepId,
-      groupBy: task2?.outputs.value?.find((o) => o.groupBy)?.groupBy, area: task2?.area.value?.name };
+      groupBy: task2?.outputs.value?.find((o) => o.groupBy)?.groupBy, area: task2?.area.value?.name,
+      context: diagnoseContext(task2, state.plans.find((p) => p.id === run.planId) ?? null, run, failed.stepId) };
   } else if (t) {
-    input = { ...input, lang: input.lang ?? t.lang, groupBy: t.outputs.value?.find((o) => o.groupBy)?.groupBy, area: t.area.value?.name };
+    input = { ...input, lang: input.lang ?? t.lang, groupBy: t.outputs.value?.find((o) => o.groupBy)?.groupBy, area: t.area.value?.name, context: diagnoseContext(t, null, null) };
   }
   if (!input.message.trim()) throw new HttpError(400, 'message or runId is required');
   return { diagnosis: await diagnose(input, llmAvailable() ? (s, u) => llmJson(s, u, LlmDiagnosis) : null) };
@@ -794,9 +804,39 @@ route('POST', '/api/tasks/regoal', async (req, _p, body: { task: TaskSpec; goal:
 });
 route('POST', '/api/plan', async (req, _p, body) => {
   requireUser(req);
-  const task = TaskSpec.parse(body.task);
+  const asked = TaskSpec.parse(body.task);
   await fresh();
-  const r = await planTask(task);
+  // A stored task whose goal the catalogue no longer has is rebuilt from the session, or the user is asked.
+  // The session is the caller's own (checked with the request), never one merely named in the body.
+  const sid = ctxSession() ?? '';
+  const healed = healTask(asked, sid || undefined);
+  if (!healed.task) {
+    const zh = asked.lang === 'zh-CN';
+    return { status: 'needs_input', planner: 'template', plan: null, report: null, attempts: [], questions: [zh
+      ? `这个任务的目标（${healed.dropped.join('、')}）已不是可用目标，按它规划会得到不相关的结果。请说明要评估什么，例如“按坡度、NDVI、人口密度评估框选范围”。`
+      : `This task's goal (${healed.dropped.join(', ')}) is no longer available, and planning it would give an unrelated result. Say what to assess, e.g. "assess the box by slope, NDVI and population density".`] };
+  }
+  let task = healed.dropped.length ? understand(healed.task, { relation: asked.relation, iso3: null }) : asked;
+  // Re-planning reviews what the session already computed: steps of its last plan that have results are kept
+  // where they still fit (the model is told; the contract planner is deterministic), and reused when run.
+  const lastRun = sid ? [...state.runs].reverse().find((x) => x.sessionId === sid && x.evidence.some((e) => e.status === 'ok')) : undefined;
+  const okSteps = new Set(lastRun?.evidence.filter((e) => e.status === 'ok').map((e) => e.stepId));
+  const done = lastRun ? state.plans.find((p) => p.id === lastRun.planId)?.steps.filter((s) => okSteps.has(s.id)).slice(0, 30) : undefined;
+  let r0 = await planTask(task, { done });
+  // A rebuilt task keeps every criterion the session had; one whose data holds no number per zone (a layer of
+  // lake outlines) cannot be scored: leave it out, say so, and plan the rest.
+  if (healed.dropped.length && r0.status === 'failed') {
+    const crit = task.composite?.value?.criteria ?? [];
+    const bad = (r0.report?.issues ?? []).filter((i) => i.code === 'VALUE_NOT_NUMERIC' && /^c\d$/.test(i.input ?? '')).map((i) => crit[Number(i.input!.slice(1)) - 1]?.goal).filter((g): g is string => !!g);
+    const again = bad.length ? healTask(asked, sid || undefined, bad) : null;
+    if (again?.task) {
+      const t2 = understand(again.task, { relation: asked.relation, iso3: null });
+      const r2 = await planTask(t2, { done });
+      if (r2.status === 'ok') { task = t2; r0 = r2; }
+    }
+  }
+  const reuse = r0.plan && r0.status === 'ok' ? reusePreview(r0.plan, task, { projectId: ctxProject() ?? undefined }) : [];
+  const r = { ...r0, ...(healed.dropped.length ? { task } : {}), ...(reuse.length ? { reuse } : {}) };
   // The published method a plan follows (GeoKG case study, with its papers), shown on the plan card.
   let method: ReturnType<typeof methodFor>;
   try { method = methodFor(task.outputs.value?.[0]?.semantic, String(task.goal.value ?? '')); } catch { /* no citation */ }
@@ -1311,7 +1351,7 @@ route('POST', '/api/cases/:id/task', (req, p, body) => {
   if (Object.keys(given).length) task.params = { value: { ...(task.params.value as object), ...given } as Record<string, string | number>, status: 'explicit', source: 'user', blocking: false };
   return { task };
 });
-route('GET', '/api/health', () => ({ ok: true, adapter: geonexus.kind, registry: geonexus.registryStatus(), llm: llmAvailable(), area: STUDY_AREA }));
+route('GET', '/api/health', () => ({ ok: true, geocard: cardSupport(), adapter: geonexus.kind, registry: geonexus.registryStatus(), llm: llmAvailable(), area: STUDY_AREA }));
 
 // ── Static: the original clickable prototype stays available under /prototype/ ──
 const PROTO = new URL('../prototype/', import.meta.url).pathname;
