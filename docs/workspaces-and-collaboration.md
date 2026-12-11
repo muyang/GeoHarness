@@ -35,7 +35,7 @@ data/                     GeoJSON and CSV files (cloud: uploads land here)
 node/inventory.json       node-inventory/1.0, built by geonexus.node_factory.scan_files
 node/readiness-gaps.json  what a reviewer would still need before this data could be published
 node/README.md
-cards/                    GeoCard 1.1 JSON of results you published
+cards/                    GeoCard JSON (1.1 with SDK 1.2.0) of results you published
 tasks/<task>/             task.json, plan.json, runs/<run>/{manifest.json, report.md, result.geojson}
 reports/<board-task>/     merged versions of shared tasks: v<n>.geojson, v<n>.md
 .geonexus/                (local only) node.key, geoharness.json: mode 0600, git-ignored
@@ -229,7 +229,18 @@ In the workbench, use *Publish as data* on a succeeded run. This calls `POST /ap
 4. submits the card for review. It becomes public only after a reviewer other than the author approves it;
 5. copies the SDK form (`cards/<id>.geocard.json`) into the author's workspaces.
 
-`GET /api/cards/:id/geocard` returns the card as a **GeoNexus-SDK GeoCard 1.1**: `knowledge_refs`, spatial and temporal extent, outputs, access, licence, `compliance.sensitivity`, provenance lineage, and a `citation` (identifiers, edition, dates, responsible parties, references). Node contributions go under `extensions["x-geoharness"]`. A unit test validates this output against `GeoNexus-SDK/schemas/geocard.schema.json`.
+`GET /api/cards/:id/geocard` returns the card as a **GeoNexus-SDK GeoCard** (version rules below): `knowledge_refs`, spatial and temporal extent, outputs, access, licence, `compliance.sensitivity`, provenance lineage, and a `citation` (identifiers, edition, dates, responsible parties, references). Node contributions go under `extensions["x-geoharness"]`.
+
+### GeoCard versions
+
+GeoHarness and the GeoNexus-SDK are released separately, so the card version is negotiated and pinned, never taken from whatever SDK happens to be installed or checked out (`server/sdk/cardversion.ts`).
+
+- **Written at home as the version the installed SDK knows.** With GeoNexus-SDK 1.2.0 installed that is **GeoCard 1.1**: the ISO 19115 blocks (`citation`, `metadata`, `topic_categories`, `size`), what each port and band means (`inputs[].semantics`, `outputs[].semantics`, `bands[].semantics`: GeoKG concept, unit, CRS), the best resolution in metres and the vertical extent (`spatial.vertical`). The version is read from the Python environment's package metadata, so with an older SDK installed cards are written as 1.0 again without any change here (`GH_GEOCARD_VERSION` forces one).
+- **GeoCard 1.0 for older readers.** A registry or node that says what it accepts gets the highest version both sides know: `geocard_versions: ["1.0", "1.1"]` (or `geocard.versions`) in its `/health`, or its `sdk_version` (1.2.0 and later read 1.1). A remote receiver that says nothing gets 1.0, which every 1.x reader accepts; a service on this machine runs the installed SDK. `GET /api/cards/:id/geocard?version=1.0` asks by hand. In a 1.0 card the optional 1.1 blocks stay (the 1.0 schema lets them through); the members 1.0 refuses inside older objects (a port's `format` and `semantics`, band `semantics`/`scale`/`offset`/`wavelength`, `spatial.vertical`) are kept under `extensions["x-geoharness"]`, so nothing is lost.
+- **ISO 19115.** `GET /api/cards/:id/iso19115` returns the card as an ISO 19115-3 `mdb:MD_Metadata` XML record, made by the SDK's own crosswalk (`geonexus.geocard.iso19115`).
+- **Read tolerantly.** Any GeoCard 1.x (and 0.1) is read and members this platform does not know are ignored; another major version is refused with a message, not guessed at.
+- **What GeoHarness says about itself:** `GET /api/health` → `geocard: { versions, writes, fallback, reads, sdk_baseline, sdk_installed }`.
+- **Pinned schemas.** `server/sdk/geocard-1.0.schema.json` (SDK tag v1.1.4) and `geocard-1.1.schema.json` (SDK release 1.2.0). A unit test validates each written version against its own schema, loads both with the installed SDK and runs the 1.1 card through the ISO crosswalk. Supporting a new version is a deliberate change: add its schema, add it to `CARD_VERSIONS`, teach `asVersion` what it adds, run the tests.
 
 ## 5. Collaboration
 
@@ -298,7 +309,8 @@ Each team task shows where it stands as six steps, **Plan → Split (optional) �
 | POST | `/api/workspaces/:id/connect`, `/heartbeat`; GET `/file?path=` | connector only (Bearer token) |
 | GET | `/api/runs/:id/report?format=&lang=` | report |
 | POST | `/api/runs/:id/publish-result` | publish a result as a data card (review) |
-| GET | `/api/cards/:id/geocard` | SDK GeoCard 1.1 |
+| GET | `/api/cards/:id/geocard` | SDK GeoCard; 1.1 with SDK 1.2.0, `?version=1.0` on request |
+| GET | `/api/cards/:id/iso19115` | The card as an ISO 19115-3 XML record |
 | GET/POST | `/api/board` | tasks, events, members, node choices / create |
 | GET/PATCH | `/api/board/:id` | detail with plan and task / title, brief, status, dependsOn |
 | POST | `/api/board/:id/{claim,split,nodes,run,accept,plan,merge,messages}` | |

@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { CARD_VERSIONS, homeVersion, type CardVersion } from './sdk/cardversion.ts';
 import type { IncomingMessage } from 'node:http';
 import type { Plan, Run, TaskSpec } from '../shared/schema/index.ts';
 import { Plan as PlanSchema, TaskSpec as TaskSpecSchema } from '../shared/schema/index.ts';
@@ -249,11 +251,30 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
     const { u, run } = deps.runAccess(req, p.id, 'editor');
     return publishResult(run, u, body ?? {});
   }));
-  route('GET', '/api/cards/:id/geocard', (req, p) => {
+  // The card as an ISO 19115-3 metadata record (mdb:MD_Metadata XML), made by the SDK's own crosswalk
+  // (geonexus.geocard.iso19115, SDK 1.2.0) from the GeoCard 1.1 form.
+  route('GET', '/api/cards/:id/iso19115', (req, p) => {
     const c = getCard(decodeURIComponent(p.id));
     if (!c || !canSee(c, requireUser(req))) throw new HttpError(404, 'unknown card');
     const run = state.runs.find((r) => r.id === (c.extensions as { provenance?: { run?: string } } | undefined)?.provenance?.run);
-    return toSdkGeoCard(c, run ? buildReport([{ run }]) : undefined);
+    const card = toSdkGeoCard(c, run ? buildReport([{ run }]) : undefined, '1.1');
+    const py = new URL('../.venv/bin/python', import.meta.url).pathname;
+    let xml: string;
+    try {
+      xml = execFileSync(py, ['-I', '-c', 'import sys,json\nfrom geonexus.geocard.iso19115 import to_iso19115_xml\nsys.stdout.write(to_iso19115_xml(json.load(sys.stdin)))'], { input: JSON.stringify(card), encoding: 'utf8', timeout: 20_000, maxBuffer: 8 << 20 });
+    } catch (e) {
+      throw new HttpError(501, `ISO 19115 export needs GeoNexus-SDK 1.2.0 or later in this platform's Python environment (${String((e as { stderr?: string }).stderr ?? (e as Error).message).trim().split('\n').pop()?.slice(0, 200)})`);
+    }
+    return { __raw: { type: 'application/xml; charset=utf-8', body: xml, filename: `${String(card.id)}.iso19115.xml` } };
+  });
+  // ?version=1.0 (or an Accept-GeoCard header) asks for another version than the one written at home; unknown ones are refused.
+  route('GET', '/api/cards/:id/geocard', (req, p, _b, url) => {
+    const c = getCard(decodeURIComponent(p.id));
+    if (!c || !canSee(c, requireUser(req))) throw new HttpError(404, 'unknown card');
+    const want = url?.searchParams.get('version') ?? String(req.headers['accept-geocard'] ?? '');
+    if (want && !(CARD_VERSIONS as readonly string[]).includes(want)) throw new HttpError(400, `GeoCard ${want} is not written here; available: ${CARD_VERSIONS.join(', ')}`);
+    const run = state.runs.find((r) => r.id === (c.extensions as { provenance?: { run?: string } } | undefined)?.provenance?.run);
+    return toSdkGeoCard(c, run ? buildReport([{ run }]) : undefined, (want || homeVersion()) as CardVersion);
   });
 
   // ── The task board ──────────────────────────────────────────────────────────────────────────────────────────────

@@ -87,7 +87,7 @@ export function App() {
         <div className="spacer" />
         <div className="foot">
           <a href="/prototype/" target="_blank" rel="noreferrer"><Icon name="external" size={13} />{t('nav.prototype')}</a>
-          <span className="sdk"><i aria-hidden="true" />GeoNexus SDK 1.1.4</span>
+          <span className="sdk"><i aria-hidden="true" />GeoNexus SDK 1.2.0</span>
         </div>
       </nav>
 

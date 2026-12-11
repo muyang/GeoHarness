@@ -1,3 +1,5 @@
+import { StepNotes } from './StepNotes.tsx';
+import { Acceptance } from '../pages/workbench/Runs.tsx';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Evidence, Run, TaskSpec } from '../../../shared/schema/index.ts';
 import { useI18n } from '../i18n/index.ts';
@@ -31,13 +33,15 @@ export function useFormats(m: ResultModel | null): Formats {
  * linked to the map: pointing at a zone highlights it everywhere, a click selects it, and the period on the map's
  * time bar scopes the figures, the ranking and the table.
  */
-export function ResultsBoard({ run, task, model, story, fmt, frame, onFrame, link, onClearSel, onStory, compare, lead, actions }: {
+export function ResultsBoard({ run, task, model, story, fmt, frame, onFrame, link, onClearSel, onStory, compare, lead, actions, onReviewed }: {
   run: Run; task: TaskSpec | null; model: ResultModel; story: StoryPoint[]; fmt: Formats;
   frame: number | null; onFrame: (i: number | null) => void;
   link: Linked; onClearSel: () => void; onStory: (p: StoryPoint) => void;
   compare: Compare | null; lead: ReactNode;
   /** Report, publish, share: what the result can become. */
   actions?: ReactNode;
+  /** The result was accepted or rejected here (the one place a result is reviewed). */
+  onReviewed?: () => void;
 }) {
   const { t, num, pick } = useI18n();
   const cards = useCards();
@@ -102,9 +106,9 @@ export function ResultsBoard({ run, task, model, story, fmt, frame, onFrame, lin
             {point !== null && story[point] && <p className="story-cap" role="status">{t(`st.cap.${story[point].key}`, story[point].vars)}</p>}
           </nav>
         )}
-
-        {failed && <div className="notice bad small">{failed.stepId}: {failed.error}</div>}
-        {replaced && <div className="notice warn small">{t('rn.replacedNote', { step: replaced.stepId, use: replaced.replacedBy!, error: replaced.error ?? '' })}</div>}
+        <StepNotes run={run} />
+        {run.status === 'succeeded' && onReviewed && <div className="card pad"><Acceptance key={run.id} run={run} task={task} onDone={onReviewed} /></div>}
+        {run.status === 'rejected' && run.failure && <span className="xs muted">{t('wb.rejectedAs', { why: t(`fail.${run.failure}`) })}</span>}
 
         {ranked.length > 0 && (
           <div className="tiles">

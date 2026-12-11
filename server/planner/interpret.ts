@@ -17,6 +17,8 @@ import { visibleCards, allConcepts, getConcept, newId } from '../store.ts';
 import { STUDY_AREA } from '../seed.ts';
 import type { Place, PlaceGroup } from '../peers.ts';
 import { retrieve } from '../kg/graph.ts';
+import { expertSkill } from '../expert/index.ts';
+import { interpreterSkills } from '../expert/prompt.ts';
 import { compositeFromCriteria, goalById, goalChoices, namedArea, parseTaskRules, placeArea, regionNames, type MapContext } from './taskparse.ts';
 
 export interface Turn { role: 'user' | 'agent'; text: string }
@@ -36,8 +38,9 @@ export const Interpretation = z.object({
     name: z.string().describe('The place, region or group as named, in English or the user\'s language; empty for none'),
     countries: z.array(z.string()).describe('ISO 3166-1 alpha-3 codes: for kind "countries", or for a group that is not in the gazetteer list (from your own knowledge, which the user will be told). Otherwise empty.'),
   }),
-  level: z.enum(['auto', 'country', 'province', 'district']).describe('The zones results are given for'),
+  level: z.enum(['auto', 'country', 'province', 'district', 'grid']).describe('The zones results are given for. grid: regular cells over the area, when the user asks for a grid, for the box they drew as the frame, or for no administrative boundaries'),
   select: z.object({ rule: z.enum(['none', 'top_n', 'bottom_n', 'top_share']), value: z.number() }).describe('How many zones the answer keeps: top 10 / the 10 best-ranked → top_n 10; the 10 lowest values of a single indicator → bottom_n 10; none when all zones are wanted'),
+  field: z.string().describe('The field of GIS application the task belongs to: one id from the list of expert skills (e.g. "disaster-emergency"), or "none" when no field fits.').optional(),
   question: z.string().describe('For clarify: the one question to ask the user, in the user\'s language. Otherwise empty.'),
   assumptions: z.array(z.string()).describe('What you assumed that the user did not say, in the user\'s language, short'),
 });
@@ -87,6 +90,7 @@ Read the user's latest message in the context of the conversation. First decide 
 - A computation about what an earlier answer listed ("their GDP per capita" after the Belt and Road countries were listed) uses that list as its area (kind group with the same name).
 - "These / those / 这些 / 这10个" refer to the zones the previous answer selected (area kind previous_selection).
 - "Only show these on the map" and similar requests change the view only (view_only).
+- When expert skills are given, read the message as a specialist of that field: resolve its vague words the way the skill says ("suitable", "coverage", "risk", "enough"), take the skill's defaults as assumptions and list them, and ask only what the skill says must be asked. A skill never adds goals: if what it calls for is not in the catalogue, keep what is and say in an assumption what could not be measured.
 - Use goal ids from the catalogue only. If no goal fits, say "unknown"; never pick the nearest-sounding one.
 - Name areas as the user did; the gazetteer resolves them. For a group of countries use kind "group"; if it is not in the gazetteer list, give its members as ISO3 codes from your knowledge and add an assumption saying so.
 - Check the data coverage list: if the data a goal needs does not cover the area, still return the task (the planner reports what is missing); add an assumption that says so.
@@ -121,6 +125,7 @@ export function prompt(o: { utterance: string; history: Turn[]; prev?: TaskSpec 
     o.assets?.length ? `## Assets the user selected for this session (prefer goals, areas and data these serve; the planner uses them where their contract fits)\n${o.assets.map((a) => `${a.id} [${a.type}] ${a.name}; provides ${a.provides.join(', ') || '?'}${a.coverage ? `; covers ${a.coverage}` : ''}`).join('\n')}` : '',
     rules ? `## What keyword rules read in the latest message alone (often wrong for follow-ups)\n${JSON.stringify(rules)}` : '',
     kgCases(o.utterance),
+    interpreterSkills(o.utterance, [o.prev?.utterance ?? '', ...o.history.slice(-4).map((t) => t.text.slice(0, 300))].join(' ')),
     `## Latest message\n${o.utterance}`,
   ].filter(Boolean).join('\n\n');
   return { system: `${SYSTEM}\n\n${knowledge(o.groups)}`, user };
@@ -155,7 +160,7 @@ export type Built =
   | { kind: 'clarify'; question: string }
   | { kind: 'answer'; intent: 'query' | 'retrieval'; topic: string };
 
-const LEVEL: Record<string, string> = { country: 'admin.boundary.l0', province: 'admin.boundary.l1' };
+const LEVEL: Record<string, string> = { country: 'admin.boundary.l0', province: 'admin.boundary.l1', grid: 'zone.grid' };
 const TOP = /\btop\s*(\d{1,3})\b|前\s*(\d{1,3})\s*(?:个|名|位)?/i;
 const YEAR = /\b(19[89]\d|20\d{2})\b|(19[89]\d|20\d{2})\s*年/;
 
@@ -214,6 +219,16 @@ export async function build(o: Interpretation, ctx: { utterance: string; prev?: 
   const places = place ? [place] : await deps.findPlaces(o.canonical);
   let task: TaskSpec | null = criteria.length >= 2 ? compositeFromCriteria(o.canonical, map, lang, places, criteria) : null;
   task ??= parseTaskRules(o.canonical, map, lang, { places, ...(goal && criteria.length < 2 ? { goal } : {}) });
+  // A correction that names no indicator ("use the box, not the districts") changes how the previous task is done,
+  // not what it measures: the previous goal (or its criteria) stands.
+  if (o.kind === 'follow_up' && ctx.prev && !task.goal.value && ctx.prev.goal.value) {
+    const before = (ctx.prev.composite?.value?.criteria ?? []).flatMap((c) => (c.goal && goalById(c.goal) ? [{ goal: c.goal, direction: c.direction }] : []));
+    const kept = before.length >= 2 ? compositeFromCriteria(o.canonical, map, lang, places, before) : goalById(ctx.prev.goal.value) ? parseTaskRules(o.canonical, map, lang, { places, goal: ctx.prev.goal.value }) : null;
+    if (kept?.goal.value) {
+      checks.push(zh ? '这条消息没有给出新的指标，沿用上一任务的目标' : 'the message names no new indicator; the previous task\'s goal is kept');
+      task = kept;
+    }
+  }
   if (!task.goal.value && ctx.rules?.goal.value) {
     checks.push(zh ? '模型未给出可用目标，沿用规则的理解' : 'the model named no usable goal; the rules\' reading is used');
     task = ctx.rules;
@@ -264,7 +279,8 @@ export async function build(o: Interpretation, ctx: { utterance: string; prev?: 
 }
 
 function withMeta(task: TaskSpec, canonical: string, o: Interpretation, checks: string[]): TaskSpec {
-  return { ...task, interpretation: { by: 'llm', canonical, assumptions: o.assumptions.filter((a) => a.trim()).slice(0, 8), checks } };
+  const named = o.field && expertSkill(o.field) ? [o.field] : undefined;
+  return { ...task, ...(named ? { expertise: named } : {}), interpretation: { by: 'llm', canonical, assumptions: o.assumptions.filter((a) => a.trim()).slice(0, 8), checks } };
 }
 
 /**

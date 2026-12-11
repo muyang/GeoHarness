@@ -130,27 +130,100 @@ test('node kinds: platform, third party, local workspace, GeoHarness', () => {
   assert.equal(nodeKind('geoharness'), 'geoharness');
 });
 
-test('a published result is a valid GeoNexus-SDK GeoCard 1.1', (t) => {
+test('a published result is a valid GeoNexus-SDK GeoCard (1.1 with SDK 1.2.0, 1.0 for older readers)', async (t) => {
   const card = {
     id: 'gc:data/result.test-abc123', version: '1.0.0', type: 'data', source: 'local', status: 'review',
     extensions: { published: { file: 'x.geojson', run: run.id, at: iso(0) }, provenance: { run: run.id, plan: 'plan_t', report: `/api/runs/${run.id}/report?format=html`, data: [{ id: data.id, version: data.version }], steps: [{ step: 's1', card: `${op.id}@${op.version}`, node: 'gh-compute-01' }] } },
-    discoverable: { name: { en: 'Test result' }, summary: { en: 'A result.' }, topics: [], concepts: ['indicator.value'], keywords: ['result'], coverage: { bbox: [1, 2, 3, 4] }, provider: { id: 'u', name: 'Tester', node: 'geoharness' }, license: 'CC-BY-4.0' },
+    discoverable: { name: { en: 'Test result' }, summary: { en: 'A result.' }, topics: [], concepts: ['indicator.value'], keywords: ['result'], coverage: { bbox: [1, 2, 3, 4], vertical: { min: 2, max: 310, unit: 'm' } }, provider: { id: 'u', name: 'Tester', node: 'geoharness' }, license: 'CC-BY-4.0' },
     invocable: { binding: { protocol: 'local', uri: 'result:x.geojson' }, auth: 'public', inputs: [], params: [], outputs: [{ required: true, name: 'features', kind: 'vector', geometry: 'polygon', crs: 'EPSG:4326', semantic: 'indicator.value' }] },
     verifiable: { reports: [{ title: 'report', uri: '/api/runs/run_test1/report' }] },
   } as unknown as GeoCard;
-  const sdk = toSdkGeoCard(card, buildReport([{ run }], { plans }));
-  assert.equal(sdk.geocard_version, '1.1');
-  assert.equal(sdk.id, 'gh.data.result.test-abc123');
-  assert.equal(sdk.license, 'CC-BY-4.0');
-  assert.ok((sdk.citation as { references: string[] }).references.some((r) => r.startsWith('[1]')));
-  // Validate with the SDK's own JSON Schema when the SDK and jsonschema are installed.
-  const schema = join(process.env.HOME ?? '', 'Repos/GeoNexus-SDK/schemas/geocard.schema.json');
+  const report = buildReport([{ run }], { plans });
+  const { homeVersion, installedSdk } = await import('./sdk/cardversion.ts');
+  // At home the card is written as the highest version the installed SDK knows: GeoCard 1.1 with SDK 1.2.0.
+  const own = toSdkGeoCard(card, report);
+  assert.equal(own.geocard_version, homeVersion());
+  if (installedSdk()?.startsWith('1.2')) assert.equal(homeVersion(), '1.1');
+  const v11 = toSdkGeoCard(card, report, '1.1');
+  assert.equal(v11.geocard_version, '1.1');
+  assert.equal(v11.id, 'gh.data.result.test-abc123');
+  assert.equal(v11.license, 'CC-BY-4.0');
+  assert.ok((v11.citation as { references: string[] }).references.some((r) => r.startsWith('[1]')));
+  // GeoCard 1.1: what a port means (concept, CRS), and the vertical extent.
+  const port = (v11.outputs as { format?: string; semantics?: { concept?: string; crs?: string } }[])[0];
+  assert.equal(port.format, 'application/geo+json');
+  assert.deepEqual(port.semantics, { concept: 'geokg:indicator.value', crs: 'EPSG:4326' });
+  assert.deepEqual((v11.spatial as { vertical?: unknown }).vertical, { min: 2, max: 310, unit: 'm' });
+  // GeoCard 1.0 for an older reader (SDK 1.1.4): the optional 1.1 blocks stay; what 1.0 refuses moves, nothing is lost.
+  const sdk = toSdkGeoCard(card, report, '1.0');
+  assert.equal(sdk.geocard_version, '1.0');
+  assert.ok(sdk.citation);
+  assert.deepEqual((sdk.outputs as Record<string, unknown>[])[0], { name: 'features', type: 'vector', description: 'indicator.value (polygon)' });
+  assert.equal((sdk.spatial as { vertical?: unknown }).vertical, undefined);
+  const kept = (sdk.extensions as Record<string, { output_formats?: unknown; geocard_1_1?: { vertical?: unknown; outputs?: Record<string, { semantics?: unknown }> } }>)['x-geoharness'];
+  assert.deepEqual(kept.output_formats, { features: 'application/geo+json' });
+  assert.deepEqual(kept.geocard_1_1?.vertical, { min: 2, max: 310, unit: 'm' });
+  assert.deepEqual(kept.geocard_1_1?.outputs?.features.semantics, { concept: 'geokg:indicator.value', crs: 'EPSG:4326' });
+  // Each version against its own schema, pinned in this repository (server/sdk/geocard-<version>.schema.json, copied
+  // from GeoNexus-SDK: 1.0 from tag v1.1.4, 1.1 from release 1.2.0). Not the SDK checkout next door, whose branch
+  // must not decide whether this passes. Both cards are also loaded by the installed SDK itself, and the 1.1 card
+  // goes through its ISO 19115 crosswalk.
   const py = new URL('../.venv/bin/python', import.meta.url).pathname;
-  if (!existsSync(schema) || !existsSync(py)) return t.skip('GeoNexus-SDK schema or venv not found');
+  if (!existsSync(py)) return t.skip('Python venv with jsonschema not found');
   const dir = mkdtempSync(join(tmpdir(), 'gc-'));
-  writeFileSync(join(dir, 'card.json'), JSON.stringify(sdk));
-  const out = execFileSync(py, ['-I', '-c', 'import json,sys,jsonschema; s=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2])); errs=[e.message for e in jsonschema.Draft202012Validator(s).iter_errors(c)]; print(json.dumps(errs))', schema, join(dir, 'card.json')], { encoding: 'utf8' });
-  assert.deepEqual(JSON.parse(out), []);
+  const code = `import json,sys,jsonschema
+s=json.load(open(sys.argv[1])); c=json.load(open(sys.argv[2]))
+errs=[e.message for e in jsonschema.Draft202012Validator(s).iter_errors(c)]
+if sys.argv[3]=='sdk':
+    try:
+        import geonexus
+        from geonexus.geocard.model import GeoCard
+        from geonexus.geocard.validator import validate_card_schema
+        rep=validate_card_schema(c)
+        errs+=['sdk schema: '+x for x in getattr(rep,'errors',[])]
+        GeoCard.from_dict(c)
+        if c['geocard_version']=='1.1':
+            from geonexus.geocard.iso19115 import to_iso19115_xml
+            x=to_iso19115_xml(c)
+            if 'MD_Metadata' not in x or 'gh.data.result.test-abc123' not in x: errs.append('iso19115: record lacks the card')
+    except ImportError:
+        pass
+    except Exception as e:
+        errs.append('sdk model: '+str(e)[:300])
+print(json.dumps(errs))`;
+  for (const [v, c, sdkToo] of [['1.0', sdk, 'sdk'], ['1.1', v11, installedSdk()?.startsWith('1.1.') ? 'no' : 'sdk']] as const) {
+    writeFileSync(join(dir, `card-${v}.json`), JSON.stringify(c));
+    const out = execFileSync(py, ['-I', '-c', code, new URL(`./sdk/geocard-${v}.schema.json`, import.meta.url).pathname, join(dir, `card-${v}.json`), sdkToo], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(out), [], `GeoCard ${v}`);
+  }
+});
+
+test('GeoCard versions: negotiated per receiver, read tolerantly', async () => {
+  const { negotiate, readable, asVersion, BASE_VERSION } = await import('./sdk/cardversion.ts');
+  assert.equal(BASE_VERSION, '1.0');
+  assert.equal(negotiate(null), '1.0');
+  assert.equal(negotiate({}), '1.0');
+  assert.equal(negotiate({ geocard_versions: ['0.1', '1.0', '1.1', '1.2'] }), '1.1');
+  assert.equal(negotiate({ geocard_versions: ['0.1', '1.0'] }), '1.0');
+  assert.equal(negotiate({ geocard: { versions: ['1.1'] } }), '1.1');
+  assert.equal(negotiate({ sdk_version: '1.1.4' }), '1.0');
+  assert.equal(negotiate({ sdk_version: '1.2.0' }), '1.1');
+  assert.equal(negotiate({ sdk: { version: '2.0.1rc1' } }), '1.1');
+  assert.equal(negotiate({ geocard_versions: ['3.0'] }), '1.0');
+  assert.deepEqual(readable({ geocard_version: '1.0' }), { ok: true, version: '1.0' });
+  assert.equal(readable({}).ok, true);
+  assert.equal(readable({ geocard_version: '0.1' }).ok, true);
+  const newer = readable({ geocard_version: '1.7' });
+  assert.equal(newer.ok, true);
+  assert.match(newer.note ?? '', /ignored/);
+  assert.equal(readable({ geocard_version: '2.0' }).ok, false);
+  assert.equal(readable({ geocard_version: 'x' }).ok, false);
+  // Down-converting loses nothing: what 1.0 refuses is kept under the platform's extension.
+  const back = asVersion({ geocard_version: '1.1', id: 'a', outputs: [{ name: 'features', type: 'vector', format: 'application/geo+json' }], bands: [{ name: 'b1', units: 'm', scale: 0.1, semantics: { unit: 'm' } }], citation: { edition: '1' } }, '1.0');
+  assert.deepEqual(back.bands, [{ name: 'b1', units: 'm' }]);
+  assert.deepEqual(back.outputs, [{ name: 'features', type: 'vector' }]);
+  assert.deepEqual(back.citation, { edition: '1' });
+  assert.deepEqual((back.extensions as Record<string, Record<string, unknown>>)['x-geoharness'].output_formats, { features: 'application/geo+json' });
 });
 
 

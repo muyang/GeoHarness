@@ -7,6 +7,7 @@ import { GOALS, goalById, openGoals } from './taskparse.ts';
 import { semanticRelation } from '../../shared/validator/contract.ts';
 import { validationContext } from '../retrieval.ts';
 import { retrieve } from '../kg/graph.ts';
+import { plannerSkills } from '../expert/prompt.ts';
 import { activeProviderId, anthropicClient, chatJson, provider, providerConfigured, providerModel, schemaText, type ProviderDef } from './providers.ts';
 
 /** The planner LLM selected in settings, if its credential is present on the server. */
@@ -105,6 +106,8 @@ Rules:
 - Contracts decide compatibility, not names: data kind, geometry, semantic concept, valueKind, CRS and resolution must fit. A concept satisfies a port when it is the same concept or narrower (see "broader"). Related concepts are NOT equivalent: a straight-line buffer is not a walking service area; a density is not a count.
 - Ports with semantic "*" accept any concept. An output with "inherit" takes that property from the named input (or the CRS from "param:<name>").
 - When rasters on different grids meet, insert gc:operator/raster-align with an explicit method. When CRSs differ for a fixed-CRS input, insert gc:operator/reproject.
+- A data card is never a step: it has no skill to call. Read it by reference, "card:<dataCardId>", on the input that needs it.
+- The zone layer is the one the TaskSpec's outputs name in "groupBy". "zone.grid" means regular cells over the request area (the card that produces zone.grid), not administrative units: use it when the user asks for the drawn box, a grid, or no administrative boundaries.
 - Catalog-only cards cannot run.
 - If the TaskSpec has a blocking gap, return no steps and ask in "questions". Otherwise record each assumption you make.
 - Produce every output the TaskSpec asks for. Parameter values are strings; numbers as plain digits.
@@ -129,7 +132,8 @@ export interface Planner {
 }
 
 /** The planner for the selected provider. */
-export interface PlannerHints { missing: string[]; issues: Issue[] }
+/** done: steps of the session's last plan that already have results (kept unchanged, they are not run again). */
+export interface PlannerHints { missing: string[]; issues: Issue[]; done?: Plan['steps'] }
 export function LlmPlanner(task: TaskSpec, hints?: PlannerHints): Planner {
   return currentProvider().id === 'anthropic' ? new ClaudePlanner(task, hints) : new ChatPlanner(task, currentProvider(), hints);
 }
@@ -145,9 +149,12 @@ function kgText(task: TaskSpec): string {
   } catch { return ''; }
 }
 const taskText = (task: TaskSpec, hints?: PlannerHints) =>
-  `TaskSpec:\n${JSON.stringify(task, null, 1)}\n\n` + kgText(task) +
+  `TaskSpec:\n${JSON.stringify(task, null, 1)}\n\n` + kgText(task) + plannerSkills(task) +
   (hints && (hints.missing.length || hints.issues.length)
     ? `The deterministic contract planner could not finish this task.${hints.missing.length ? ` No card it knows produces: ${hints.missing.join(', ')}.` : ''}${hints.issues.length ? ` Its plan failed on: ${hints.issues.map((i) => `${i.code}${i.stepId ? ` at ${i.stepId}` : ''}`).join('; ')}.` : ''} Use only what the catalog really offers.\n\n`
+    : '') +
+  (hints?.done?.length
+    ? `This task was planned before, and these steps of that plan already have results:\n${JSON.stringify(hints.done.map((s) => ({ id: s.id, cardId: s.cardId, inputs: s.inputs, params: s.params })))}\nReview them one by one before writing the plan: where a step is still right for the task as it now stands, copy it exactly (same id, cardId, inputs and parameter values, and the same data cards read the same way) so its result is reused and not computed again; change or drop only what the task no longer needs or what was wrong, and build new steps on the kept ones. Do not swap a kept step for an equivalent card.\n\n`
     : '') +
   `Reply in ${task.lang.startsWith('zh') ? 'Chinese' : 'English'} for questions, assumptions and rationales.`;
 
@@ -207,8 +214,21 @@ class ClaudePlanner implements Planner {
   }
 }
 
+/**
+ * A data card written as a step of its own ("zones: gc:data/x", then "step:zones.zones" downstream) is a plan a person
+ * would read the same way as one that references the card; only the second can run. Fold such steps into references.
+ */
+export function foldDataSteps(plan: Plan, cards: Map<string, { type: string }>): Plan {
+  const data = new Map(plan.steps.filter((s) => cards.get(s.cardId)?.type === 'data' && !Object.keys(s.inputs).length).map((s) => [s.id, s.cardId]));
+  if (!data.size) return plan;
+  const fix = (r: string) => { const m = r.match(/^step:([^.]+)\./); return m && data.has(m[1]) ? `card:${data.get(m[1])}` : r; };
+  return { ...plan, steps: plan.steps.filter((s) => !data.has(s.id)).map((s) => ({ ...s, inputs: Object.fromEntries(Object.entries(s.inputs).map(([k, v]) => [k, fix(v)])) })) };
+}
 function toPlan(out: LlmPlan, task: TaskSpec, attempt: number): Plan {
   const cards = new Map(visibleCards().map((c) => [c.id, c]));
+  return foldDataSteps(toPlanRaw(out, task, attempt, cards), cards);
+}
+function toPlanRaw(out: LlmPlan, task: TaskSpec, attempt: number, cards: Map<string, ReturnType<typeof visibleCards>[number]>): Plan {
   return {
     id: newId('plan'),
     taskId: task.id,

@@ -1,3 +1,4 @@
+import { installedSdk, SDK_BASELINE } from './sdk/cardversion.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { cardIdOf } from '../shared/ref.ts';
@@ -38,7 +39,7 @@ export function runManifest(run: Run) {
   return {
     manifest: 'geoharness.run/1',
     run: { id: run.id, status: run.status, createdAt: run.createdAt, rerunOf: run.rerunOf, batch: run.batch, label: run.label },
-    software: { geoharness: APP_VERSION, sdk: '1.1.4', node: process.version },
+    software: { geoharness: APP_VERSION, sdk: installedSdk() ?? SDK_BASELINE, node: process.version },
     task, plan: plan ? { ...plan, steps: plan.steps.map((s) => ({ ...s, version: run.evidence.find((e) => e.stepId === s.id)?.version ?? s.version })) } : null,
     cards,
     reads: run.evidence.flatMap((e) => e.checks.filter((c) => c.name.startsWith('read:')).map((c) => ({ step: e.stepId, card: c.name.slice(5), detail: c.detail, at: e.startedAt }))),

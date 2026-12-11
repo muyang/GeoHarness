@@ -6,6 +6,7 @@
  */
 import type { Plan, TaskSpec } from '../../shared/schema/index.ts';
 import { blockingGaps } from '../../shared/schema/taskspec.ts';
+import { expertiseFor } from '../expert/prompt.ts';
 
 type Intent = NonNullable<TaskSpec['intent']>;
 type Scope = NonNullable<TaskSpec['scope']>;
@@ -106,8 +107,10 @@ export function understand(task: TaskSpec, opts: { relation?: Relation; plan?: P
   const had = task.interpretation?.checks ?? [];
   const checks = [...had, ...found.filter((c) => !had.includes(c))];
   const iso = task.area.value && !task.area.value.iso3 ? task.area.value.place?.match(ISO)?.[1] ?? (task.area.source === 'map' ? opts.iso3 ?? undefined : undefined) : undefined;
+  const expertise = expertiseFor(task);
   return {
     ...task,
+    ...(expertise.length ? { expertise } : {}),
     ...(iso ? { area: { ...task.area, value: { ...task.area.value!, iso3: iso } } } : {}),
     intent: intentOf(task),
     relation: opts.relation ?? task.relation ?? { kind: 'new' },

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useI18n } from '../i18n/index.ts';
 import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource, ImageSource, LngLatBoundsLike } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -22,10 +23,14 @@ export interface MapLayer {
   pickable?: boolean;
   /** Raster: the colour scale of the picture (values at its ends, colours light to dark, unit). */
   ramp?: { lo: number; hi: number; colors: string[]; unit?: string };
-  /** Starts hidden; a click on its legend entry shows it (and hides it again). */
+  /** Starts hidden; "Show on map" puts it on the map. */
   off?: boolean;
   /** Circle: size by this numeric property (square-root scale, e.g. population), else a fixed small dot. */
   sizeBy?: string;
+  /** Choropleth: one colour per class (five classes, a fifth of the zones in each) instead of a smooth scale. */
+  classes?: boolean;
+  /** Raster and choropleth: how solid the picture is drawn (0–1), else the default of its style. */
+  opacity?: number;
 }
 
 /** What the pointer is over: a zone of a choropleth, by its `id` property. */
@@ -43,11 +48,29 @@ const range = (l: MapLayer): [number, number] => {
   const vals = ((l.geojson as { features?: { properties?: Record<string, unknown> }[] })?.features ?? []).map((f) => f.properties?.[k]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   return vals.length ? [Math.min(...vals), Math.max(...vals)] : [0, 1];
 };
+/**
+ * Where the classes of a choropleth start (four values between its five colours): a fifth of the zones in each
+ * class. Over a fixed scale (every period shares it), or when too many zones share a value for that, classes of
+ * equal width instead.
+ */
+export const classBreaks = (l: MapLayer): number[] => {
+  const [lo, hi] = range(l);
+  const even = [1, 2, 3, 4].map((i) => lo + ((hi - lo) * i) / 5);
+  if (l.domain) return even;
+  const k = l.valueKey ?? 'value';
+  const vals = ((l.geojson as { features?: { properties?: Record<string, unknown> }[] })?.features ?? []).map((f) => f.properties?.[k]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
+  const q = [1, 2, 3, 4].map((i) => vals[Math.min(vals.length - 1, Math.floor((vals.length * i) / 5))]);
+  return vals.length >= 5 && q.every((v, i) => v > (i ? q[i - 1] : lo)) ? q : even;
+};
 /** Fill colour of a choropleth: the ramp over its domain; zones without a value (in this period) stay grey. */
 const choroplethPaint = (l: MapLayer) => {
   const [lo, hi0] = range(l);
   const hi = Math.max(hi0, lo + 1e-9);
   const k = l.valueKey ?? 'value';
+  if (l.classes && hi0 > lo) {
+    const b = classBreaks(l);
+    return ['case', ['==', ['typeof', ['get', k]], 'number'], ['step', ['get', k], RAMP[0], ...b.flatMap((v, i) => [v, RAMP[i + 1]])], '#dfe3e1'];
+  }
   const stops = RAMP.flatMap((c, i) => [lo + ((hi - lo) * i) / (RAMP.length - 1), c]);
   return ['case', ['==', ['typeof', ['get', k]], 'number'], ['interpolate', ['linear'], ['get', k], ...stops], '#dfe3e1'];
 };
@@ -62,13 +85,22 @@ const FIT_PAD = { top: 52, bottom: 30, left: 28, right: 28 };
  * `describe` as a tooltip, clicking calls `onPick` (null on empty map). `children` float over the map (a time bar).
  */
 export function MapView({ layers, bbox, onMove, height = 360, legend = true, cooperative = false, drawBox = false, onBox, selected, hovered, onHover, onPick, describe, children }: { layers: MapLayer[]; bbox?: number[]; onMove?: (bbox: [number, number, number, number]) => void; height?: number | string; legend?: boolean; cooperative?: boolean; drawBox?: boolean; onBox?: (bbox: [number, number, number, number]) => void; selected?: string[]; hovered?: string | null; onHover?: (id: string | null) => void; onPick?: (id: string | null) => void; describe?: (props: Record<string, unknown>, layer: MapLayer) => MapTip | null; children?: ReactNode }) {
+  const { t } = useI18n();
   const el = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<(MapTip & { x: number; y: number }) | null>(null);
-  // Layers the reader switched from their starting state (see `off`), by a click on the legend.
+  // Layers the reader switched from their starting state (see `off`) with "Show on map".
   const [flipped, setFlipped] = useState<Set<string>>(new Set());
   const isOff = (l: MapLayer) => !!l.off !== flipped.has(l.id);
   const all = layers;
-  layers = useMemo(() => (all.some(isOff) ? all.filter((l) => !isOff(l)) : all), [all, flipped]);
+  // How the reader asked the result to be drawn (the "Show on map" control): colour classes and how solid.
+  const [classes, setClasses] = useState(false);
+  const [alpha, setAlpha] = useState<number | null>(null);
+  const [vizOpen, setVizOpen] = useState(false);
+  layers = useMemo(() => {
+    const on = all.some(isOff) ? all.filter((l) => !isOff(l)) : all;
+    if (!classes && alpha === null) return on;
+    return on.map((l) => (l.style === 'choropleth' ? { ...l, classes, opacity: alpha ?? undefined } : l.style === 'raster' ? { ...l, opacity: alpha ?? undefined } : l));
+  }, [all, flipped, classes, alpha]);
   const live = useRef({ layers, onHover, onPick, describe, drawBox, selected, hovered });
   live.current = { layers, onHover, onPick, describe, drawBox, selected, hovered };
   const map = useRef<maplibregl.Map | null>(null);
@@ -202,25 +234,18 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
     highlight(m, layers, selected ?? [], hovered ?? null);
   }, [selKey, hovered, layers]);
 
-  const shown = all.filter((l) => l.label);
-  const canToggle = all.some((l) => l.off !== undefined);
-  // A raster and a map by zone of the same result cover the same ground: showing one puts the other away, so the
-  // picture on the map is always one that can be read. Either can still be switched off on its own.
-  const pictures = all.filter((l) => l.off !== undefined && (l.style === 'raster' || l.style === 'choropleth'));
-  const flip = (id: string) => setFlipped((f) => {
+  // The legend explains what is on the map now: a picture put away with "Show on map" leaves it too.
+  const shown = all.filter((l) => l.label && !isOff(l));
+  // Every picture of the result (a raster, or a map by zone) that can be put on the map, and the one that is.
+  const views = all.filter((l) => l.label && (l.style === 'raster' || l.style === 'choropleth'));
+  const onNow = views.filter((l) => !isOff(l));
+  /** Put one picture on the map and the others away (null: none of them). */
+  const showOnly = (id: string | null) => setFlipped((f) => {
     const n = new Set(f);
-    const off = (l: MapLayer) => !!l.off !== n.has(l.id);
-    const set = (l: MapLayer, want: boolean) => { if (off(l) !== want) { if (n.has(l.id)) n.delete(l.id); else n.add(l.id); } };
-    const me = pictures.find((l) => l.id === id);
-    if (!me) return n;
-    const turnOn = off(me);
-    set(me, !turnOn);
-    if (turnOn) for (const l of pictures) if (l.id !== id && l.style !== me.style) set(l, true);
+    for (const l of views) { const want = l.id !== id; if ((!!l.off !== n.has(l.id)) !== want) { if (n.has(l.id)) n.delete(l.id); else n.add(l.id); } }
     return n;
   });
-  const lgProps = (l: MapLayer) => (canToggle && (l.style === 'raster' || l.style === 'choropleth')
-    ? { role: 'button', tabIndex: 0, 'aria-pressed': !isOff(l), title: l.label, className: `lg-toggle${isOff(l) ? ' off' : ''}`, onClick: () => flip(l.id), onKeyDown: (e: { key: string }) => { if (e.key === 'Enter' || e.key === ' ') flip(l.id); } }
-    : {});
+  const zoneView = onNow.find((l) => l.style === 'choropleth');
   return (
     <div className={`mapbox${children ? ' with-bar' : ''}`} style={{ height }}>
       <div ref={el} className="map" style={{ height: '100%' }} role="region" aria-label="Map" />
@@ -232,22 +257,57 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
         </div>
       )}
       {children}
+      {legend && views.length > 0 && (
+        <div className={`mapviz${vizOpen ? ' open' : ''}`}>
+          <button className="btn sm" aria-expanded={vizOpen} onClick={() => setVizOpen((o) => !o)} title={t('map.showHint')}>{t('map.show')}{onNow.length === 1 ? <span className="muted ellip">{onNow[0].label}</span> : null}<span aria-hidden="true">▾</span></button>
+          {vizOpen && (
+            <div className="mapviz-pop" role="group" aria-label={t('map.show')}>
+              <div className="stack-s" role="radiogroup" aria-label={t('map.show')}>
+                {views.map((l) => (
+                  <label key={l.id} className="mapviz-opt" title={l.label}>
+                    <input type="radio" name="mapviz" checked={onNow.length === 1 && onNow[0].id === l.id} onChange={() => showOnly(l.id)} />
+                    <span className="ellip">{l.label}</span>
+                    <span className="xs muted">{t(l.style === 'raster' ? 'map.asRaster' : 'map.asZones')}</span>
+                  </label>
+                ))}
+                <label className="mapviz-opt"><input type="radio" name="mapviz" checked={onNow.length === 0} onChange={() => showOnly(null)} /><span>{t('map.none')}</span></label>
+              </div>
+              {zoneView && (
+                <div className="row between" style={{ gap: 8 }}>
+                  <span className="xs muted">{t('map.colours')}</span>
+                  <div className="seg">
+                    <button aria-pressed={!classes} onClick={() => setClasses(false)}>{t('map.smooth')}</button>
+                    <button aria-pressed={classes} onClick={() => setClasses(true)}>{t('map.classes')}</button>
+                  </div>
+                </div>
+              )}
+              {onNow.length > 0 && (
+                <label className="row between" style={{ gap: 8 }}>
+                  <span className="xs muted">{t('map.opacity')}</span>
+                  <input type="range" min={20} max={100} step={5} value={Math.round((alpha ?? (zoneView ? 0.72 : 0.85)) * 100)} onChange={(e) => setAlpha(Number(e.target.value) / 100)} aria-label={t('map.opacity')} />
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {legend && shown.length > 0 && (
         <div className="legend" aria-label="Legend">
           {shown.map((l) => {
             if (l.style === 'choropleth') {
               const [lo, hi] = range(l);
               return (
-                <span key={l.id} {...lgProps(l)} className={`stack-s ${lgProps(l).className ?? ''}`} style={{ gap: 3 }}>
-                  <span className="lg-t" title={l.label}>{canToggle && <i className="lg-box" aria-hidden="true">{isOff(l) ? '' : '✓'}</i>}{l.label}</span>
-                  <span className="ramp"><span className="tnum">{fmt(lo, l.percent)}</span>{RAMP.map((c) => <i key={c} style={{ background: c }} />)}<span className="tnum">{fmt(hi, l.percent)}</span></span>
+                <span key={l.id} className="stack-s" style={{ gap: 3 }}>
+                  <span className="lg-t" title={l.label}>{l.label}</span>
+                  <span className={`ramp${classes ? ' cls' : ''}`} title={classes ? [lo, ...classBreaks({ ...l, classes: true }), hi].map((v) => fmt(v, l.percent)).join(' · ') : undefined}><span className="tnum">{fmt(lo, l.percent)}</span>{RAMP.map((c) => <i key={c} style={{ background: c }} />)}<span className="tnum">{fmt(hi, l.percent)}</span></span>
+                  {classes && <span className="xs muted tnum">{classBreaks({ ...l, classes: true }).map((v) => fmt(v, l.percent)).join(' · ')}</span>}
                 </span>
               );
             }
             if (l.style === 'raster' && l.ramp) {
               return (
-                <span key={l.id} {...lgProps(l)} className={`stack-s ${lgProps(l).className ?? ''}`} style={{ gap: 3 }}>
-                  <span className="lg-t" title={l.label}>{canToggle && <i className="lg-box" aria-hidden="true">{isOff(l) ? '' : '✓'}</i>}{l.label}</span>
+                <span key={l.id} className="stack-s" style={{ gap: 3 }}>
+                  <span className="lg-t" title={l.label}>{l.label}</span>
                   <span className="ramp"><span className="tnum">{fmt(l.ramp.lo)}</span>{l.ramp.colors.map((c) => <i key={c} style={{ background: c }} />)}<span className="tnum">{fmt(l.ramp.hi)}</span>{l.ramp.unit && <span className="muted">{l.ramp.unit}</span>}</span>
                 </span>
               );
@@ -293,11 +353,15 @@ function sync(m: maplibregl.Map, layers: MapLayer[]) {
     if (l.style === 'raster') {
       if (!l.image) continue;
       const img = m.getSource(sid) as ImageSource | undefined;
-      if (img) { img.updateImage({ url: l.image.url, coordinates: l.image.coordinates as never }); continue; }
+      if (img) {
+        img.updateImage({ url: l.image.url, coordinates: l.image.coordinates as never });
+        if (m.getLayer(`${sid}-r`)) m.setPaintProperty(`${sid}-r`, 'raster-opacity', l.opacity ?? 0.85);
+        continue;
+      }
       m.addSource(sid, { type: 'image', url: l.image.url, coordinates: l.image.coordinates as never });
       // Under the outlines and points already drawn, so the area's edge and the features stay readable on the image.
       const above = (m.getStyle().layers ?? []).find((x) => x.id.startsWith('gh-') && x.type !== 'raster')?.id;
-      m.addLayer({ id: `${sid}-r`, type: 'raster', source: sid, paint: { 'raster-opacity': 0.85, 'raster-resampling': 'nearest' } }, above);
+      m.addLayer({ id: `${sid}-r`, type: 'raster', source: sid, paint: { 'raster-opacity': l.opacity ?? 0.85, 'raster-resampling': 'nearest' } }, above);
       continue;
     }
     const src = m.getSource(sid) as GeoJSONSource | undefined;
@@ -307,6 +371,7 @@ function sync(m: maplibregl.Map, layers: MapLayer[]) {
       if (l.style === 'choropleth') {
         const paint = JSON.stringify(choroplethPaint(l));
         if (prev?.paint !== paint && m.getLayer(`${sid}-f`)) m.setPaintProperty(`${sid}-f`, 'fill-color', JSON.parse(paint));
+        if (m.getLayer(`${sid}-f`)) m.setPaintProperty(`${sid}-f`, 'fill-opacity', l.opacity ?? 0.72);
         seen.set(sid, { data: l.geojson, paint });
       } else seen.set(sid, { data: l.geojson, paint: '' });
       continue;
@@ -329,7 +394,7 @@ function sync(m: maplibregl.Map, layers: MapLayer[]) {
       if (l.pickable) m.addLayer({ id: `${sid}-sel`, type: 'circle', source: sid, filter: ['in', ['to-string', ['get', 'id']], ['literal', []]] as never, paint: { 'circle-radius': radius as never, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': HL, 'circle-stroke-width': 2.5 } });
     } else {
       const paint = choroplethPaint(l);
-      m.addLayer({ id: `${sid}-f`, type: 'fill', source: sid, paint: { 'fill-color': paint as never, 'fill-opacity': 0.72 } });
+      m.addLayer({ id: `${sid}-f`, type: 'fill', source: sid, paint: { 'fill-color': paint as never, 'fill-opacity': l.opacity ?? 0.72 } });
       m.addLayer({ id: `${sid}-l`, type: 'line', source: sid, paint: { 'line-color': '#ffffff', 'line-width': 1.5 } });
       m.addLayer({ id: `${sid}-hov`, type: 'line', source: sid, filter: ['==', ['get', 'id'], '\u0000'] as never, paint: { 'line-color': '#16201B', 'line-width': 2 } });
       m.addLayer({ id: `${sid}-sel`, type: 'line', source: sid, filter: ['in', ['get', 'id'], ['literal', []]] as never, paint: { 'line-color': HL, 'line-width': 3 } });

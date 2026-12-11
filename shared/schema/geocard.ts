@@ -88,7 +88,9 @@ export const Discoverable = z
     /** GeoKG concepts this card is about (used for retrieval, never as proof of equivalence). */
     concepts: z.array(z.string()).default([]),
     coverage: z
-      .object({ bbox: Bbox.optional(), description: LocalizedText.optional(), temporal: TimeRange.optional() })
+      .object({ bbox: Bbox.optional(), description: LocalizedText.optional(), temporal: TimeRange.optional(),
+        /** Vertical extent (GeoCard 1.1 spatial.vertical, ISO EX_VerticalExtent): elevations or depths the data spans. */
+        vertical: z.object({ min: z.number().optional(), max: z.number().optional(), unit: z.string().optional(), crs: z.string().optional() }).optional() })
       .default({}),
     provider: z.object({ id: z.string(), name: z.string(), node: z.string().optional() }),
     license: z.string().optional(),

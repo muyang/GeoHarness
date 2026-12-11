@@ -33,7 +33,7 @@ export function SignIn({ firstRun }: { firstRun: boolean }) {
             <li><span><Icon name="board" size={16} /></span>{t('auth.f3')}</li>
           </ul>
         </div>
-        <span className="si-foot">GeoNexus SDK 1.1.4</span>
+        <span className="si-foot">GeoNexus SDK 1.2.0</span>
       </aside>
       <div className="si-main">
       <form className="card pad-l stack" onSubmit={submit} aria-labelledby="si-title">

@@ -199,11 +199,14 @@ const ZONE_WORDS = /\bby\s+(?!sentinel|landsat|modis|satellite|the\s+(?:sensor|s
 const COUNT_WORDS = /\bhow many\b|\bnumber of\b|\bcount\b|\bdensity\b|多少|数量|个数|密度/i;
 /** Which admin level the result is grouped by: asked for explicitly, else the place's own level. */
 const COUNTY_L1 = new Set(['KEN', 'LBR', 'NOR', 'HUN', 'ROU', 'HRV', 'SWE', 'EST', 'LTU', 'TWN']);
+export const NO_ADMIN = /\b(?:no|not|without|instead of|don'?t use|do not use|rather than)\s+(?:any\s+|the\s+)?(?:adm\w*|admin\w*|district|county|boundar\w+)(?:\s+(?:polygons?|boundar\w+|units?|areas?|zones?))?\b|\buse\s+(?:only\s+)?(?:the\s+|my\s+)?(?:drawn\s+|selected\s+)?(?:box|bbox|rectangle|selection)\s+(?:as|for|instead)\b|(?:不用|不要|不使用|别用|不采用|不按|而不是)\s*(?:任何\s*)?(?:adm\w*|admin\w*|行政区划?|行政边界|行政单元|区县)\s*(?:polygons?|边界|面|数据)?|(?:使用|改用|采用|就用|只用|以|按)\s*框选(?:的)?(?:范围|区域|矩形)?(?:作为|为)?(?:边界|分区|范围)?/i;
 function zoneLevel(u: string, place?: Place, mapIso?: string | null): { concept: string; asked: boolean } {
   // An area drawn on the map has no named place: its country still decides what "district" means.
   const iso = place?.iso3 ?? mapIso;
   // Regular grid cells: zones where boundaries are missing, or when asked for ("by grid", "按网格").
   if (/\b(?:by|per|in|on|as|using)\s+(?:a\s+)?(?:regular\s+)?grid(?:\s+cells?)?\b|\bgrid cells?\b|网格|格网/i.test(u)) return { concept: 'zone.grid', asked: true };
+  // "No administrative boundaries, use the box I drew": the area itself is the frame, cut into grid cells.
+  if (NO_ADMIN.test(u)) return { concept: 'zone.grid', asked: true };
   if (/by country|per country|each country|countries|各国|每个国家|分国家|哪些国家|这些国家|各个国家/i.test(u)) return { concept: 'admin.boundary.l0', asked: true };
   if (/canton/i.test(u)) return { concept: 'admin.boundary.l1', asked: true };
   // Counties are first-level units in some countries (Kenya's 47 counties, Norway's fylker, Romania's județe …).
@@ -642,7 +645,8 @@ export const goalChoices = () => [
 
 // ── Open goals: any indicator a runnable data card produces, named by its GeoKG concept ─────────
 // The task space grows with the catalogue: a new public data card makes its quantity askable without new rules.
-const NOT_GOAL = /^(area\.|admin\.|cartography\.|report\.|stats\.|crs\.|network\.|geometry\.|imagery\.|analysis\.|ninocrop\.|enso\.)/;
+// `study.`: a recorded table of some study is a container, not a quantity anyone asks for ("study table by area").
+const NOT_GOAL = /^(area\.|admin\.|zone\.|study\.|cartography\.|report\.|stats\.|crs\.|network\.|geometry\.|imagery\.|analysis\.|ninocrop\.|enso\.)/;
 const MEASURE_WORD = /^(?:density|densities|count|counts|number|share|rate|ratio|index|total|amount|level|value|values|data|per km2|密度|数量|个数|占比|比例|比率|指数|总量|数值|数据)$/;
 interface OpenGoal { id: string; semantic: string; shape: 'country' | 'grid' | 'points' | 'zones'; temporal: boolean; terms: string[] }
 let openCache: { n: number; goals: OpenGoal[] } | null = null;

@@ -79,6 +79,45 @@ function cachePut(key: string, e: CacheEntry) {
   try { mkdirSync(CACHE_DIR, { recursive: true }); writeFileSync(`${CACHE_DIR}/${key}.json`, JSON.stringify(e)); } catch { /* cache is best effort */ }
 }
 
+/** The identity of a step's result: same card version, parameters, inputs (recursively), area, period and placement. */
+function stepKey(a: { card: GeoCard; step: Plan['steps'][number]; bbox: number[]; time: unknown; place: unknown; stepKeys: Map<string, string>; skill?: string; plan: Plan; task: TaskSpec }): string {
+  const { card, step } = a;
+  return hash({
+    // CHECKS_VERSION: cached evidence recorded before a check existed must not be replayed as if it had passed.
+    card: card.id, v: card.version, params: step.params, bbox: a.bbox, time: a.time, place: a.place, checks: CHECKS_VERSION,
+    in: Object.fromEntries(Object.entries(step.inputs).map(([port, ref]) => [port, ref.startsWith('step:') ? `${a.stepKeys.get(ref.slice(5).split('.')[0])}.${ref.split('.').pop()}` : ref.startsWith('card:') ? `${ref}#${getCard(cardIdOf(ref)!)?.version}` : ref])),
+    // The uncertainty note carries the run's assumptions; they are part of its identity.
+    extra: a.skill === 'uncertainty-note' ? [a.plan.assumptions, a.task.area.status, a.task.params.value] : undefined,
+  });
+}
+
+/**
+ * Review of a plan before it runs: which of its steps already have a result from an earlier run (same card, inputs,
+ * area and period) and will be reused, so a re-planned task does not start from the beginning.
+ */
+export function reusePreview(plan: Plan, task: TaskSpec, meta: { projectId?: string } = {}): { step: string; runId: string; at: string }[] {
+  try {
+    const { report, flat } = validateDetailed(plan, validationContext(task));
+    const order = report.ok ? topoOrder(flat) : null;
+    if (!order) return [];
+    const mover = createMover({ projectId: meta.projectId });
+    const bbox = (task.area.value?.bbox as number[] | undefined) ?? STUDY_AREA.bbox;
+    const stepKeys = new Map<string, string>();
+    const out: { step: string; runId: string; at: string }[] = [];
+    for (const step of order) {
+      const card = getCard(step.cardId);
+      if (!card) continue;
+      const { place } = mover.place(step, order.filter((o) => Object.values(o.inputs).some((x) => x.startsWith(`step:${step.id}.`))).length);
+      const bound = bindingTarget(card);
+      const key = stepKey({ card, step, bbox, time: task.time.value, place, stepKeys, skill: bound?.skill, plan, task });
+      stepKeys.set(step.id, key);
+      const hit = place.hold ? null : cacheGet(key);
+      if (hit) out.push({ step: step.id, runId: hit.runId, at: hit.at });
+    }
+    return out;
+  } catch { return []; }
+}
+
 export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: string; projectId?: string } = {}, opts: ExecOpts = {}): Promise<Run> {
   const ctx = validationContext(task);
   // Loops and workflow steps run expanded: `flat` is the plan as it runs, `flatReport` its per-step checks.
@@ -147,13 +186,7 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
     const target = bound && place.node !== place.planned ? { ...bound, node: place.node } : bound;
     const started = new Date();
     progress({ done: run.evidence.length, stepId: step.id, cardId: card.id, phase: 'step' });
-    const key = hash({
-      // CHECKS_VERSION: cached evidence recorded before a check existed must not be replayed as if it had passed.
-      card: card.id, v: card.version, params: step.params, bbox, time, place, checks: CHECKS_VERSION,
-      in: Object.fromEntries(Object.entries(step.inputs).map(([port, ref]) => [port, ref.startsWith('step:') ? `${stepKeys.get(ref.slice(5).split('.')[0])}.${ref.split('.').pop()}` : ref.startsWith('card:') ? `${ref}#${getCard(cardIdOf(ref)!)?.version}` : ref])),
-      // The uncertainty note carries the run's assumptions; they are part of its identity.
-      extra: target?.skill === 'uncertainty-note' ? [plan.assumptions, task.area.status, task.params.value] : undefined,
-    });
+    const key = stepKey({ card, step, bbox, time, place, stepKeys, skill: target?.skill, plan, task });
     stepKeys.set(step.id, key);
     const ev: Evidence = {
       stepId: step.id,
@@ -386,8 +419,32 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
     return 'ok';
   }
 
-  /** Run a step; if it has a fallback and is found wanting, run the fallback's chain and let it stand in. */
+  /**
+   * Some zones without data (sea, cloud, outside a source's coverage) do not stop a task: when another source could
+   * not fill them either, the step's result stands for the zones that have data, and the run says which were left out.
+   */
+  function partial(id: string): StepOutcome {
+    const ev = run.evidence.find((e) => e.stepId === id);
+    const bad = ev?.checks.filter((c) => !c.ok) ?? [];
+    if (!ev || ev.status !== 'failed' || ev.replacedBy || !bad.length || !bad.every((c) => c.name === 'coverage.complete')) return 'failed';
+    const zones = Math.max(0, ...Object.values(ev.outputs).map((o) => ((o as { geojson?: { features?: unknown[] } }).geojson?.features?.length ?? 0)));
+    if (!zones || ![...values.keys()].some((k) => k.startsWith(`${id}.`))) return 'failed';
+    const left = bad.map((c) => (c.detail ?? '').replace(/^no valid cells in\s*/i, '')).join(', ');
+    for (const c of bad) { c.name = 'warning:coverage.empty'; c.ok = true; c.detail = `zones without data were left out: ${left}`; }
+    ev.status = 'ok';
+    delete ev.error;
+    const note = `${name(id)} (${id}): zones without data were left out (${left}); the result covers the ${zones} zones that have data.`;
+    ev.assumptions.push(note);
+    assumptions.push(`Partial coverage: ${note}`);
+    return 'ok';
+  }
   async function runGuarded(id: string): Promise<StepOutcome> {
+    const o = await guarded(id);
+    return o === 'failed' ? partial(id) : o;
+  }
+
+  /** Run a step; if it has a fallback and is found wanting, run the fallback's chain and let it stand in. */
+  async function guarded(id: string): Promise<StepOutcome> {
     const o = await runStep(id);
     const f = fallbacks.get(id);
     if (!f) return o === 'failed' ? replan(id) : o;

@@ -13,6 +13,7 @@ import { search, type Hit } from '../search/index.ts';
 import { geoHit } from '../search/providers.ts';
 import type { Turn } from './interpret.ts';
 import { withoutPlaces } from './taskparse.ts';
+import { answerSkills } from '../expert/prompt.ts';
 import { kgCites, retrieve, type KgResult, graph } from '../kg/graph.ts';
 
 export type Intent = 'query' | 'retrieval' | 'compute';
@@ -200,6 +201,7 @@ export async function answer(intent: 'query' | 'retrieval', utterance: string, o
       kg?.discovered?.length ? `## Open datasets a peer's discovery found — NOT reviewed and NOT on the platform (mention only as leads to review, never as data the platform has)\n${kg.discovered.map((d) => `${d.title}${d.licence ? ` [${d.licence}]` : ''}${d.papers.length ? `, documented in doi:${d.papers.join(', doi:')}` : ''} — ${d.url ?? ''}`).join('\n')}` : '',
     ].filter(Boolean).join('\n\n');
     const user = [
+      answerSkills(utterance),
       opts.history?.length ? `## Conversation so far\n${opts.history.slice(-8).map((t) => `${t.role === 'user' ? 'User' : 'Agent'}: ${t.text.slice(0, 400)}`).join('\n')}` : '',
       facts,
       `## Question (${zh ? 'answer in Chinese' : 'answer in the user\'s language'})\n${utterance}`,

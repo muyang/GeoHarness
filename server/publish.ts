@@ -1,3 +1,4 @@
+import { asVersion, homeVersion, type CardVersion } from './sdk/cardversion.ts';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import type { GeoCard, Run } from '../shared/schema/index.ts';
 import { cardIdOf } from '../shared/ref.ts';
@@ -99,15 +100,40 @@ export async function publishResult(run: Run, u: User, body: { name?: string; na
   return { card, sdk, registry, warnings };
 }
 
+/** GeoKG concept families as ISO 19115 topic categories (MD_TopicCategoryCode). */
+const ISO_TOPIC: [RegExp, string][] = [
+  [/^(terrain|elevation)\./, 'elevation'], [/^(admin|zone)\./, 'boundaries'], [/^health\./, 'health'], [/^(population|demograph|education|society|urban)\./, 'society'],
+  [/^(climate|weather|rain|temperature|enso|atmos)/, 'climatologyMeteorologyAtmosphere'], [/^(water|hydro|flood)\./, 'inlandWaters'],
+  [/^(vegetation|landcover|imagery|reflectance)\./, 'imageryBaseMapsEarthCover'], [/^(crop|agri|farming|ninocrop)/, 'farming'], [/^(transport|road|network|accessibility)\./, 'transportation'],
+  [/^(econom|gdp|poverty|income)/, 'economy'], [/^(environment|soil|biodiversity|forest)/, 'environment'], [/^(infrastructure|energy|utilit)/, 'utilitiesCommunication'], [/^(hazard|disaster|exposure)/, 'disaster'],
+];
 const TYPE: Record<string, string> = { operator: 'skill', data: 'data', model: 'model', skill: 'skill', agent: 'agent', workflow: 'workflow', knowledge: 'knowledge' };
-/** A GeoHarness card as a GeoNexus-SDK GeoCard 1.1 (schemas/geocard.schema.json): discovery, access, provenance, citation. */
-export function toSdkGeoCard(card: GeoCard, report?: Report): Record<string, unknown> {
+/**
+ * A GeoHarness card as a GeoNexus-SDK GeoCard: discovery, access, provenance, citation, port and band semantics.
+ * Written as the version the installed SDK knows (GeoCard 1.1 with SDK 1.2.0), or the one asked for (server/sdk/cardversion.ts).
+ */
+export function toSdkGeoCard(card: GeoCard, report?: Report, version: CardVersion = homeVersion()): Record<string, unknown> {
+  return asVersion(richCard(card, report), version);
+}
+function richCard(card: GeoCard, report?: Report): Record<string, unknown> {
   const d = card.discoverable;
   const ext = card.extensions as { provenance?: { run?: string; data?: { id: string; version?: string; license?: string; provider?: string }[]; steps?: { card: string; node: string }[]; report?: string } } | undefined;
   const prov = ext?.provenance;
   const lineageText = prov ? `Made by GeoHarness run ${prov.run} with ${prov.steps?.length ?? 0} steps (${[...new Set(prov.steps?.map((s) => s.node))].join(', ')}) from ${prov.data?.map((x) => `${x.id}@${x.version ?? '?'}`).join(', ') || 'no catalogued data'}.` : undefined;
   const iso = (v?: string) => (v ? (v.length === 10 ? `${v}T00:00:00Z` : v) : undefined);
   const out = card.invocable?.outputs ?? [];
+  const ins = card.invocable?.inputs ?? [];
+  const rasters = card.type === 'data' ? out.filter((o) => o.kind === 'raster') : [];
+  // A port's meaning: its GeoKG concept, unit and CRS (GeoCard 1.1 "semantics").
+  const sem = (p: { semantic?: string; unit?: string; crs?: string }) => {
+    const x = { ...(p.semantic && p.semantic !== '*' ? { concept: `geokg:${p.semantic}` } : {}), ...(p.unit ? { unit: p.unit } : {}), ...(p.crs && p.crs !== 'any' ? { crs: p.crs } : {}) };
+    return Object.keys(x).length ? { semantics: x } : {};
+  };
+  // Best resolution in metres, where the card states one (degrees are converted at the equator's scale).
+  const res = out.map((o) => o.resolution).find(Boolean);
+  const metres = res ? (/^m/i.test(res.unit) ? res.value : /^km/i.test(res.unit) ? res.value * 1000 : /deg/i.test(res.unit) ? Math.round(res.value * 111_320) : undefined) : undefined;
+  const topics = [...new Set(d.concepts.map((c) => ISO_TOPIC.find(([rx]) => rx.test(c))?.[1]).filter((x): x is string => !!x))];
+  const pub = (card.extensions as { published?: { features?: number } } | undefined)?.published;
   const at = (card.extensions as { published?: { at?: string } } | undefined)?.published?.at ?? new Date().toISOString();
   return {
     geocard_version: '1.1',
@@ -117,9 +143,14 @@ export function toSdkGeoCard(card: GeoCard, report?: Report): Record<string, unk
     description: d.summary.en ?? Object.values(d.summary)[0] ?? '',
     ...(d.concepts.length ? { knowledge_refs: [...new Set(d.concepts)] } : {}),
     tags: [...new Set(d.keywords.filter(Boolean))],
-    ...(d.coverage.bbox ? { spatial: { bbox: d.coverage.bbox, crs: 'EPSG:4326' } } : {}),
+    ...(d.coverage.bbox ? { spatial: { bbox: d.coverage.bbox, crs: 'EPSG:4326', ...(metres !== undefined ? { resolution: metres } : {}), ...(d.coverage.vertical ? { vertical: d.coverage.vertical } : {}) } } : {}),
     ...((d.coverage as { temporal?: { start?: string; end?: string } }).temporal?.start ? { temporal: { start: iso((d.coverage as { temporal: { start: string } }).temporal.start), end: iso((d.coverage as { temporal: { end?: string } }).temporal.end) } } : {}),
-    outputs: out.map((o) => ({ name: o.name, type: o.kind, description: `${o.semantic}${o.geometry ? ` (${o.geometry})` : ''}`, format: o.kind === 'vector' ? 'application/geo+json' : o.kind === 'table' ? 'application/json' : o.kind === 'raster' ? 'image/tiff; application=geotiff' : 'application/json' })),
+    outputs: out.map((o) => ({ name: o.name, type: o.kind, description: `${o.semantic && o.semantic !== '*' ? o.semantic : o.name}${o.geometry ? ` (${o.geometry})` : ''}`, ...sem(o), format: o.kind === 'vector' ? 'application/geo+json' : o.kind === 'table' ? 'application/json' : o.kind === 'raster' ? 'image/tiff; application=geotiff' : 'application/json' })),
+    // GeoCard 1.1 (SDK 1.2.0): what each port and band means (concept, unit, CRS), not only its name.
+    ...(ins.length ? { inputs: ins.map((i) => ({ name: i.name, type: i.kind, required: i.required !== false, description: `${i.semantic && i.semantic !== '*' ? i.semantic : 'any concept'}${i.geometry ? ` (${i.geometry})` : ''}`, ...sem(i) })) } : {}),
+    ...(rasters.length ? { bands: rasters.map((o) => ({ name: o.name, ...(o.unit ? { units: o.unit } : {}), description: o.semantic ?? o.name, ...sem(o) })) } : {}),
+    ...(topics.length ? { topic_categories: topics } : {}),
+    ...(typeof pub?.features === 'number' ? { size: { features: pub.features } } : {}),
     access: { protocol: card.invocable?.binding.protocol === 'geomcp' ? 'geomcp' : 'https', endpoint: card.invocable?.binding.uri ?? '', auth: card.status === 'public' ? 'none' : 'apikey', format: out[0]?.kind === 'vector' ? 'GeoJSON' : out[0]?.kind ?? 'JSON' },
     provenance: { provider: d.provider.name, ...(prov?.report ? { source: prov.report } : {}), ...(lineageText ? { lineage: lineageText } : {}) },
     ...(d.license ? { license: /^[A-Za-z0-9.+-]+$/.test(d.license) ? d.license : { name: d.license } } : {}),

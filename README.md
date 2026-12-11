@@ -1,13 +1,15 @@
 # GeoHarness
 
-GeoHarness is a decentralized platform for collaborating on geospatial data and models. It is built on GeoNexus-SDK 1.1.4 (github.com/muyang/GeoNexus-SDK) and follows `GeoHarness-Design-EN.docx`.
+GeoHarness is a decentralized platform for collaborating on geospatial data and models. It is built on GeoNexus-SDK 1.2.0 (github.com/muyang/GeoNexus-SDK) and follows `GeoHarness-Design-EN.docx`.
 
 ## Setup
 
 ```bash
 npm install
 python3.12 -m venv .venv
-.venv/bin/pip install "geonexus-sdk[server,geo] @ git+https://github.com/muyang/GeoNexus-SDK.git@v1.1.4" pillow
+# GeoNexus-SDK 1.2.0 ships as two distributions built from one tree (geonexus-core + geonexus-sdk); both are pinned to one commit.
+SDK=git+https://github.com/muyang/GeoNexus-SDK.git@4f8b760a9afaba6c4f5d7de75397e3c71eef576c
+.venv/bin/pip install "geonexus-core[http] @ $SDK#subdirectory=packages/core" "geonexus-sdk[server,geo] @ $SDK" pillow
 # WorldPop has no range reads; download the 100 m China file once (688 MB):
 curl -L -o data/cache/chn_ppp_2020_constrained.tif \
   https://data.worldpop.org/GIS/Population/Global_2000_2020_Constrained/2020/BSGM/CHN/chn_ppp_2020_constrained.tif
@@ -139,6 +141,18 @@ One page: chat and canvas together.
 GH_BENCH_URL=http://127.0.0.1:8787 GH_BENCH_USER=you GH_BENCH_PASSWORD=… npm run bench -- --run
 ```
 
+## Expert skills (fields of GIS application)
+
+The agent reads a request the way a specialist of its field would. Ten fields have an expert skill, one Markdown file each in `server/expert/skills/`:
+
+territorial spatial planning and land management · surveying, mapping and location-based services · natural resources and eco-environmental monitoring · disaster emergency management and public safety · meteorology, hydrology, water resources and ocean management · precision agriculture and forestry · transportation, logistics and smart cities · public health and public services · commercial site selection and real estate · energy, mineral resources and geological exploration.
+
+A skill says how an expert reads the field's requests (what "suitable", "coverage", "risk" or "enough" mean there), the method, the defaults, the cautions, and when to ask. Its front matter lists the words that signal the field (English and Chinese) and the goals and operators of the platform it uses; only those that exist at the time are shown to the model.
+
+- **Choosing the field:** by the words of the message and the task's goals (`matchSkills`), and by the model, which sees the list of fields and names one. A follow-up that says nothing itself keeps the conversation's field. The field is recorded on the task (`TaskSpec.expertise`) and shown on the task card under "Read as".
+- **Where a skill is used:** the task interpreter (reading and assumptions), the planner (method, defaults, cautions as plan assumptions), chat answers, and failure diagnosis (defaults and cautions).
+- **Changing them:** edit a file or add one with the same sections; the files are read when the API starts. `GET /api/expert-skills` lists them. `server/expert/expert.test.ts` fails when a skill names a goal or operator the platform does not have.
+
 ## Layout
 
 ```
@@ -150,7 +164,7 @@ server/search      the one search and its providers (cards, gazetteer, knowledge
 server/kg          knowledge graph, GeoKG node client, links from knowledge to places
 server/routes-*.ts routes by feature (knowledge and search; collaboration); the rest in server/index.ts
 server/sdk         GeoNexus adapter (registry HTTP + GeoMCP JSON-RPC)
-geonode/           Python GeoNodes on GeoNexus-SDK 1.1.4: launcher, skills, data fetcher
+geonode/           Python GeoNodes on GeoNexus-SDK 1.2.0: launcher, skills, data fetcher
 geonode/local.py   connector for a local workspace (a folder on your computer, served as a private SDK node)
 web/               React + MapLibre app, i18n (en, zh-CN)
 web/src/pages/workbench   the workbench's parts: Task, Gaps, Runs, Report, Answer, Sessions, MapPane, Layout
@@ -159,7 +173,7 @@ docs/workspaces-and-collaboration.md   workspaces, plans, reports, publishing, s
 prototype/         the earlier static prototype
 ```
 
-## Federation (GeoNexus-SDK 1.1.4)
+## Federation (GeoNexus-SDK 1.2.0)
 
 `geonode/main.py` runs, on loopback:
 
@@ -381,7 +395,7 @@ Full description: [docs/workspaces-and-collaboration.md](docs/workspaces-and-col
 - **Movement control** (`server/movement.ts`, `geonode/inplace.py`): data never moves unless its policy allows it; the computation goes to the data instead (the SDK's CAFE model). Each data card is *stays*, *ask me first* or *may be copied*; files in a local workspace stay by default. A step that reads restricted data runs on the node that holds it (local nodes carry the platform's operators), and only figures per zone come back. Anything else needs the owner's recorded approval, asked for before the run. The local node enforces this itself. See `docs/workspaces-and-collaboration.md` §2; `scripts/movement-scenario.mjs` tests it end to end.
 - **Reports** (`/api/runs/:id/report?format=html|md|json`) credit each node with its steps, time and share, list every move between nodes with its policy and the reason it was allowed (and the data that did not move), and cite every card used. Local data is cited as private. Each result carries what the workbench's **Story** panel shows (`server/report-figures.ts`, drawn as SVG with the dashboard's colours): the headline tiles, the story sentences, the map (north arrow, scale bar, legend), period maps on a shared scale, the ranking, trend, change or criteria charts, and a table of every zone (up to 300 rows, numbers right-aligned). The HTML has a *Print / save as PDF* bar; Markdown embeds the figures as SVG data URIs. Board and workspace reports include them too.
 - **Navigation.** *Runs & acceptance* is in the workbench chat: the ✓ button over the conversation (with the number of runs to accept) and the acceptance on each result card; the run page leads back to the workbench. *Register* opens from the Marketplace; it walks through the four levels of a GeoCard (found in search → callable on a GeoNode → planned automatically → results can be verified) with contract checks, the publish steps (draft → sandbox pre-release → submit) and the JSON preview beside the form.
-- **Publish as data.** A result becomes a data card that keeps its provenance, goes through review, and is exported as an SDK GeoCard 1.1 (`/api/cards/:id/geocard`).
+- **Publish as data.** A result becomes a data card that keeps its provenance, goes through review, and is exported as an SDK GeoCard (`/api/cards/:id/geocard`): GeoCard 1.1 (ISO 19115 blocks, port and band semantics, vertical extent) with the installed SDK 1.2.0; `?version=1.0` for readers on SDK 1.1.x. `/api/cards/:id/iso19115` gives the same card as an ISO 19115-3 XML record.
 - **Project → task.** A project is a body of work made of tasks. A task starts as a *chat*: one session, one question, explored or answered by one person. A new question asked where a result already stands is offered its own session (*Open as a new task*), so results of different tasks stay apart; follow-ups and variations stay in the session. When a task grows (four or more countries analysed below country level, many years, several questions, a long plan), the workbench says why and offers *Turn into project work*: the task and its plan become a team task, split the way its scope suggests (one part per country or per year). A work-sized task is not run automatically.
 - **Several results in one session.** After more than one round a session holds several results. A switcher in the results pane and on the map steps through them (map, results and report follow), and *Report · n results* opens one report holding all of them in order (`GET /api/conversations/:id/report`).
 - **TaskSpec** also records what kind of question the task is (`intent.ask`: show, measure, rank, compare, change, relate, find) and whether it is still being explored (`intent.phase`), where it stands in its session (`relation`), how large it is and how to cut it (`scope`), and the country its area lies in (`area.value.iso3`). After either reader (rules or model) the same checks run (`server/planner/understand.ts`): a rate, a year or a top-N in the message that the task lost is listed on the task card. Several countries named together are one area.

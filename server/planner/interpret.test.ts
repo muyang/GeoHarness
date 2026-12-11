@@ -117,3 +117,18 @@ test('the model restates, the user\'s own message decides: map area, ratio and f
   const n = await build(reading({ canonical: 'Hospitals in Kigali', goal: 'indicator.hospitals', area: { kind: 'place', name: 'Kigali', countries: [] } }), { utterance: k, rules: kr }, { ...deps, map, lang: 'en' });
   assert.equal(n.kind === 'task' && n.task.area.value?.name, 'Kigali');
 });
+
+test('a correction that names no indicator keeps the previous criteria; "use the box, not admin polygons" means grid cells', live, async () => {
+  const map = { bbox: [-74.317, 40.475, -73.628, 40.914] as [number, number, number, number], selection: 'box', iso3: 'USA' };
+  const q = 'Which districts have low slope and high NDVI and low population density?';
+  const prev = parseTaskRules(q, map, 'en', {});
+  assert.equal(prev.goal.value, 'composite.score');
+  const before = prev.composite?.value?.criteria.map((c) => c.goal);
+  // The model once answered this with a "study table" goal, which is not a goal any more.
+  const r = await build(reading({ kind: 'follow_up', canonical: 'Assess the map-selected box using the drawn bounding box itself as the analysis boundary instead of administrative polygons.', goal: 'kg:study.table', area: { kind: 'previous_area', name: '', countries: [] } }), { utterance: '所有涉及vector边界数据不用adm polygon，使用框选范围', prev }, { ...deps, map });
+  assert.equal(r.kind, 'task');
+  if (r.kind !== 'task') return;
+  assert.equal(r.task.goal.value, 'composite.score');
+  assert.deepEqual(r.task.composite?.value?.criteria.map((c) => c.goal), before);
+  assert.equal(r.task.outputs.value?.find((o) => o.groupBy)?.groupBy, 'zone.grid');
+});
