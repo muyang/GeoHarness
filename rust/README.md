@@ -16,6 +16,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `POST /api/tasks/parse`（规则解析：目标匹配、区域、时段、输出与验收） | ⚠️ 无地名解析、无复合/追问 |
 | `POST /api/plan`（契约规划：按语义绑卡、连线、报告问题） | ⚠️ 无校验器全集、无回退/修复、无 LLM |
 | `POST /api/runs` · `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/review` | ⚠️ 生命周期与证据齐全，执行需要已注册节点（本构建没有） |
+| `POST /api/plan/validate`（结构校验：卡片、端口、连线、DAG、任务缺口） | ⚠️ 无时序/CRS/可用性校验 |
+| `POST /api/diagnose`（失败诊断，规则子集） | ⚠️ 只覆盖本构建会产生的失败，无 LLM |
 | `GET /api/nodes` | ⚠️ 形状对，节点为空 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
@@ -163,6 +165,19 @@ npx tsx scripts/dump-seed.ts     # 重新生成（37 卡片 / 47 概念）
 `zonal-density(values←worldpop-2020)` → `choropleth(features←step:s1.table, classes=5)` → `uncertainty-note(result←step:s1.table)`，两边都因 `zones` 未连接而 `failed`。
 
 **未移植**：TS 的完整校验器（`TEMPORAL_MISMATCH`、`CARD_UNAVAILABLE` 等）、计划修复（`repairPlan`）、回退步骤（fallbacks）、循环组（groups）、LLM 规划。
+
+## 校验与诊断
+
+**`POST /api/plan/validate`** 返回 `{ok, issues, edges, passed}`，与前端契约一致（画布上显示"2 个错误，0 个警告"，问题节点标红）。
+
+已实现的结构检查：
+
+- `PLAN_TOO_LARGE`（>60 步）、`CYCLE`（自引用也算环）、`UNKNOWN_CARD`、`NOT_INVOCABLE`、`UNKNOWN_STEP`、`UNKNOWN_PORT`、`MISSING_INPUT`、`TASK_GAP`；
+- `edges` 记录每条连线的状态（`valid` / `needs_rule`）。
+
+**没有实现的是契约的一半**：时序重叠、CRS 兼容、valueKind 规则、节点可用性。所以报告说 `ok` 不代表一定能跑通——报告只声明它查过的内容。
+
+**`POST /api/diagnose`** 是规则子集：覆盖本构建会产生的失败（节点未注册、本地适配器缺失、输入未连接、目录无产出卡片），其余给通用回答。`by` 恒为 `rules`；TS 里那条 LLM 兜底路径本移植没有。
 
 ## 后续
 

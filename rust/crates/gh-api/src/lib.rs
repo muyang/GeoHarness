@@ -12,9 +12,11 @@ pub mod collab;
 pub mod knowledge;
 pub mod planner;
 pub mod retrieval;
+pub mod diagnose;
 pub mod error;
 pub mod executor;
 pub mod store;
+pub mod validator;
 pub mod value;
 
 use axum::extract::{Path, Query, State};
@@ -44,6 +46,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/runs/summary", get(runs_summary))
         .route("/api/tasks/parse", post(parse_task))
         .route("/api/plan", post(plan_task))
+        .route("/api/plan/validate", post(validate_plan_endpoint))
+        .route("/api/diagnose", post(diagnose_endpoint))
         .route("/api/runs", get(list_runs).post(create_run))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/review", post(review_run))
@@ -709,6 +713,32 @@ async fn review_run(
     let run = run.clone();
     store.save(&state)?;
     Ok(Json(json!({ "run": run })))
+}
+
+
+/// `POST /api/plan/validate`: the report the canvas shows next to a plan.
+async fn validate_plan_endpoint(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let plan = body.get("plan").cloned().unwrap_or(Value::Null);
+    if plan.is_null() {
+        return Err(ApiError::bad_request("plan is required"));
+    }
+    let task = body.get("task");
+    Ok(Json(validator::validate_plan(&store, &plan, task)))
+}
+
+/// `POST /api/diagnose`: why a step, a plan or a message failed.
+async fn diagnose_endpoint(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(diagnose::diagnose(&body)))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

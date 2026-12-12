@@ -989,3 +989,62 @@ async fn a_finished_run_is_listed_and_can_be_reviewed() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("accept"));
 }
+
+// ── validation and diagnosis ────────────────────────────────────────────
+
+#[tokio::test]
+async fn validating_reports_the_unconnected_input_the_planner_left() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+
+    let (status, _, report) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan/validate", &cookie, Some(serde_json::json!({
+            "plan": plan, "task": task
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["ok"], false);
+    let issues = report["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|i| i["code"] == "MISSING_INPUT" && i["input"] == "zones"));
+    assert_eq!(report["edges"]["s2.features"], "valid");
+    assert_eq!(report["passed"]["s1"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn validating_an_empty_plan_is_not_ok() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, report) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan/validate", &cookie, Some(serde_json::json!({
+            "plan": { "id": "p", "origin": "manual", "steps": [] }
+        }))),
+    )
+    .await;
+    assert_eq!(report["ok"], false);
+}
+
+#[tokio::test]
+async fn diagnosing_an_offline_node_explains_it() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/diagnose", &cookie, Some(serde_json::json!({
+            "stage": "run",
+            "message": "Card gc:operator/zonal-density is offline on gh-compute-01.",
+            "step": "s1",
+            "card": "gc:operator/zonal-density"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["by"], "rules");
+    assert_eq!(body["stage"], "run");
+    assert_eq!(body["step"], "s1");
+    assert!(body["cause"]["en"].as_str().unwrap().contains("node"));
+    assert!(!body["suggestions"].as_array().unwrap().is_empty());
+}

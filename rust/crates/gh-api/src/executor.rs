@@ -51,9 +51,8 @@ pub fn order(steps: &[Value]) -> Result<Vec<String>, String> {
         if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
             for reference in inputs.values().filter_map(Value::as_str) {
                 if let Some(InputRef::Step { step: from, .. }) = parse_ref(reference) {
-                    if from != id {
-                        deps.push(from);
-                    }
+                    // A step that reads itself is a cycle, not a no-op.
+                    deps.push(from);
                 }
             }
         }
