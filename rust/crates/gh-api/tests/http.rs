@@ -260,3 +260,142 @@ async fn cards_and_nodes_are_empty_but_shaped() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "unknown card");
 }
+// ── cards ────────────────────────────────────────────────────────────────
+
+fn platform_card() -> Value {
+    serde_json::json!({
+        "id": "gc:data/demo",
+        "version": "1.0.0",
+        "type": "data",
+        "source": "local",
+        "status": "draft",
+        "discoverable": {
+            "name": { "en": "Demo", "zh-CN": "示例" },
+            "summary": { "en": "A demo card" },
+            "provider": { "id": "u_1", "name": "ann" },
+            "license": "CC0-1.0"
+        }
+    })
+}
+
+#[tokio::test]
+async fn card_validation_needs_no_session() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        json_request("POST", "/api/cards/validate", platform_card()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["level"], 1);
+    assert!(body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["code"] == "SCHEMA_OK"));
+}
+
+#[tokio::test]
+async fn a_broken_card_reports_schema_errors_and_no_card() {
+    let f = fixture();
+    let mut bad = platform_card();
+    bad["id"] = serde_json::json!("nope");
+    let (status, _, body) = send(&f.app, json_request("POST", "/api/cards/validate", bad)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["card"].is_null());
+    assert_eq!(body["level"], 0);
+    assert!(body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["severity"] == "error"));
+}
+
+#[tokio::test]
+async fn geonexus_cards_go_through_the_sdk() {
+    let f = fixture();
+    let card = serde_json::json!({
+        "geocard_version": "1.1",
+        "id": "demo.sst",
+        "type": "data",
+        "name": "SST",
+        "description": "Sea surface temperature",
+        "spatial": { "bbox": [30, -10, 60, 20], "vertical": { "min": 0, "max": 50, "unit": "m" } }
+    });
+    let (status, _, body) = send(&f.app, json_request("POST", "/api/cards/validate", card)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["card"].is_object(), "{body}");
+    assert_eq!(body["checks"][0]["code"], "SCHEMA_OK");
+}
+
+#[tokio::test]
+async fn creating_a_card_requires_a_session() {
+    let f = fixture();
+    let (status, _, body) = send(&f.app, json_request("POST", "/api/cards", platform_card())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "sign in required");
+}
+
+#[tokio::test]
+async fn a_signed_in_user_can_register_a_card() {
+    let f = fixture();
+    let (_, headers, _) = send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+    let cookie = cookie_of(&headers).unwrap();
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/cards")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .body(Body::from(platform_card().to_string()))
+        .unwrap();
+    let (status, _, body) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["card"]["id"], "gc:data/demo");
+    assert_eq!(body["card"]["source"], "local");
+    assert_eq!(body["card"]["status"], "draft");
+    assert_eq!(body["card"]["discoverable"]["provider"]["name"], "ann");
+
+    // And it is readable back through the cards endpoint.
+    let (_, _, body) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/cards/gc%3Adata%2Fdemo")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(body["id"], "gc:data/demo");
+}
+
+#[tokio::test]
+async fn an_invalid_card_is_refused_with_the_check_messages() {
+    let f = fixture();
+    let (_, headers, _) = send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+    let cookie = cookie_of(&headers).unwrap();
+    let mut bad = platform_card();
+    bad["version"] = serde_json::json!("not-semver");
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/cards")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::COOKIE, &cookie)
+        .body(Body::from(bad.to_string()))
+        .unwrap();
+    let (status, _, body) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("semantic version"), "{body}");
+}

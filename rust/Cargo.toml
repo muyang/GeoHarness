@@ -18,6 +18,10 @@ rand = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 uuid = { version = "1", features = ["v4"] }
+# The GeoNexus Rust SDK: GeoCard validation, the GeoMCP envelope and the
+# protocol's method/error tables. Pinned to the v1.2.0 commit so a build is
+# reproducible; the crate has no dependencies of its own.
+geonexus-core = { path = "vendor/geonexus-core" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

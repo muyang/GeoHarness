@@ -31,7 +31,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())
@@ -185,6 +185,44 @@ fn valid_user_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// `requireProject()` in TypeScript: the project named by `x-gh-project`, or the
+/// caller's owned project, at the requested role or above.
+pub fn require_project(
+    store: &Shared,
+    user: &User,
+    project_header: Option<&str>,
+    min: gh_core::ProjectRole,
+) -> Result<gh_core::Project, ApiError> {
+    fn rank(role: gh_core::ProjectRole) -> u8 {
+        match role {
+            gh_core::ProjectRole::Owner => 3,
+            gh_core::ProjectRole::Editor => 2,
+            gh_core::ProjectRole::Viewer => 1,
+        }
+    }
+    let state = store.state.lock().expect("store lock");
+    let project = project_header
+        .and_then(|id| state.projects.iter().find(|p| p.id == id))
+        .or_else(|| {
+            state.projects.iter().find(|p| {
+                p.members.iter().any(|m| {
+                    m.user_id == user.id && m.role == gh_core::ProjectRole::Owner
+                })
+            })
+        })
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no project selected"))?;
+    let member = project
+        .members
+        .iter()
+        .find(|m| m.user_id == user.id)
+        .ok_or_else(|| ApiError::new(403, "not a member of this project"))?;
+    if rank(member.role) < rank(min) {
+        return Err(ApiError::new(403, "requires project role editor"));
+    }
+    Ok(project)
 }
 
 /// The `me` payload: never the hash, always the caller's role in each project.

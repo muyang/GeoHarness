@@ -21,6 +21,14 @@ use serde_json::Value;
 ///
 /// The typed fields are the ones this slice already implements; everything else
 /// is kept in `extra` so nothing is lost across a save.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Ownership {
+    #[serde(rename = "userId")]
+    pub user_id: String,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
@@ -35,6 +43,9 @@ pub struct State {
     pub cards: Vec<Value>,
     #[serde(default)]
     pub user_cards: Vec<Value>,
+    /// Who owns a user card, and in which project (`state.ownership`).
+    #[serde(default)]
+    pub ownership: BTreeMap<String, Ownership>,
     #[serde(default)]
     pub nodes: Vec<Value>,
     #[serde(default)]

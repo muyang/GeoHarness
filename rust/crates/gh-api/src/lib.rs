@@ -7,8 +7,10 @@
 //! remaining routes are ported.
 
 pub mod auth;
+pub mod cards;
 pub mod error;
 pub mod store;
+pub mod value;
 
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -27,7 +29,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/auth/login", post(login))
         .route("/api/auth/me", get(me))
         .route("/api/auth/logout", post(logout))
-        .route("/api/cards", get(list_cards))
+        .route("/api/cards", get(list_cards).post(create_card))
+        .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
         .route("/api/nodes", get(list_nodes))
         .fallback(unported)
@@ -91,6 +94,91 @@ async fn logout(State(store): State<Shared>, headers: HeaderMap) -> Response {
         auth::session_cookie(None).parse().expect("cookie is ASCII"),
     );
     response
+}
+
+/// `POST /api/cards/validate`: the same check object the TypeScript server
+/// returns, so the editor's panel needs no change.
+async fn validate_card(Json(body): Json<Value>) -> Json<Value> {
+    Json(cards::check_card(&body).to_json())
+}
+
+/// `POST /api/cards`: a signed-in user registers a card in a project they edit.
+async fn create_card(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref())
+        .ok_or_else(ApiError::unauthorized)?;
+    let project_header = headers
+        .get("x-gh-project")
+        .and_then(|value| value.to_str().ok());
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header,
+        gh_core::ProjectRole::Editor,
+    )?;
+
+    let mut input = body;
+    if let Some(map) = input.as_object_mut() {
+        map.insert("source".into(), json!("local"));
+        map.insert("status".into(), json!("draft"));
+    }
+    let result = cards::check_card(&input);
+    let Some(mut card) = result.card.clone() else {
+        let messages: Vec<String> = result
+            .checks
+            .iter()
+            .map(|check| check.message.clone())
+            .collect();
+        return Err(ApiError::bad_request(messages.join("; ")));
+    };
+    let id = card
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut state = store.state.lock().expect("store lock");
+    let existing = state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .cloned();
+    if let Some(existing) = &existing {
+        let source = existing.get("source").and_then(Value::as_str);
+        let owner = state.ownership.get(&id).map(|o| o.user_id.as_str());
+        let someone_else = source != Some("local")
+            || (owner.is_some() && owner != Some(user.id.as_str()));
+        if someone_else && user.role != gh_core::Role::Admin {
+            return Err(ApiError::new(
+                409,
+                format!("id {id} belongs to someone else; choose another"),
+            ));
+        }
+        if existing.get("status").and_then(Value::as_str) == Some("review") {
+            return Err(ApiError::new(
+                409,
+                "card is under review; wait for the decision",
+            ));
+        }
+    }
+
+    // The provider is the caller, not whatever the payload claimed.
+    card["discoverable"]["provider"] = json!({ "id": user.id, "name": user.name });
+    state.user_cards.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
+    state.user_cards.push(card);
+    state.ownership.insert(
+        id,
+        gh_store::Ownership {
+            user_id: user.id.clone(),
+            project_id: project.id.clone(),
+        },
+    );
+    store.save(&state)?;
+    Ok(Json(result.to_json()))
 }
 
 /// Cards are opaque JSON in this slice: the seed and the registry search are

@@ -11,6 +11,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/health` | ✅ |
 | `POST /api/auth/register` · `login` · `logout` · `GET /api/auth/me` | ✅ |
 | `GET /api/cards` · `/api/cards/:id` · `GET /api/nodes`（当前为空态） | ⚠️ 形状对，数据未接种子 |
+| `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
+| `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
 | 其余约 115 个 `/api/*` 路由 | ⛔ 返回 `501 {"error":"not ported yet"}` |
 
 `501` 是刻意的：客户端收到 `404` 会以为"这个功能不存在"，而 `501` 明确表示
@@ -26,6 +28,28 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 3. **同一个会话 cookie**。`gh_session`，HttpOnly + SameSite=Lax，14 天；服务端只存
    token 的 SHA-256。
 4. **同一个错误体**。`{"error": "..."}`，状态码沿用原实现的 400/401/404/409。
+
+## 与 GeoNexus SDK 的关系
+
+`geonexus-core`（v1.2.0）以 **vendor** 方式放在 `vendor/geonexus-core/`：
+
+- 它负责 **GeoNexus 方言** 的 GeoCard 校验（`card_errors`）与 GeoMCP 信封/方法表；
+- 平台自己的卡片（`gc:data/...` + `discoverable`）由 `cards.rs` 按
+  `shared/schema/geocard.ts` 的规则校验。
+
+**两套方言不能混用**，这不是偷懒：平台卡片没有 `geocard_version`、`name` 在
+`discoverable` 里，SDK 的 schema 会直接判它不合法；反过来，GeoNexus 卡片也没有
+`gc:` 形式的 id 和 `discoverable`。所以 `check_card` 先看有没有 `geocard_version`，
+有就走 SDK，没有就走平台规则——两条路各自只有一份实现。
+
+刷新 vendor：
+
+```bash
+scripts/sync-geonexus-core.sh /path/to/GeoNexusSDK-Rs
+```
+
+为什么不用 git 依赖：本机 cargo 取不到 github.com（`git ls-remote` 能连，cargo 的
+fetch 超时），而且构建不该依赖远端可用。
 
 ## 运行
 
