@@ -15,6 +15,7 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/kg` · `GET /api/goals` · `GET /api/runs/summary` | ✅ |
 | `POST /api/tasks/parse`（规则解析：目标匹配、区域、时段、输出与验收） | ⚠️ 无地名解析、无复合/追问 |
 | `POST /api/plan`（契约规划：按语义绑卡、连线、报告问题） | ⚠️ 无校验器全集、无回退/修复、无 LLM |
+| `POST /api/runs` · `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/review` | ⚠️ 生命周期与证据齐全，执行需要已注册节点（本构建没有） |
 | `GET /api/nodes` | ⚠️ 形状对，节点为空 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |

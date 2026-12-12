@@ -881,3 +881,111 @@ async fn an_indicator_task_plans_three_steps_over_the_catalogue() {
     let issues = body["report"]["issues"].as_array().unwrap();
     assert!(issues.iter().any(|i| i["input"] == "zones" && i["severity"] == "error"));
 }
+
+// ── runs ────────────────────────────────────────────────────────────────
+
+async fn planned(app: &axum::Router, cookie: &str) -> (Value, Value) {
+    let task = parse(
+        app,
+        cookie,
+        serde_json::json!({
+            "utterance": "population density in 2023",
+            "map": { "bbox": [114.2, 30.5, 114.4, 30.66], "selection": "Central Wuhan" }
+        }),
+    )
+    .await;
+    let (_, _, out) = send(
+        app,
+        with_cookie("POST", "/api/plan", cookie, Some(serde_json::json!({ "task": task }))),
+    )
+    .await;
+    (task, out["plan"].clone())
+}
+
+#[tokio::test]
+async fn a_run_requires_a_plan_and_a_task() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "plan and task are required");
+}
+
+#[tokio::test]
+async fn a_run_records_evidence_for_every_step_it_could_not_run() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({
+            "plan": plan, "task": task
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["failure"], "execution_failed");
+    let evidence = run["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 3);
+    // The first step cannot run: no node is registered for its card.
+    assert_eq!(evidence[0]["stepId"], "s1");
+    assert_eq!(evidence[0]["status"], "failed");
+    assert!(evidence[0]["error"].as_str().unwrap().contains("offline"));
+    let checks = evidence[0]["checks"].as_array().unwrap();
+    assert!(checks.iter().any(|c| c["name"] == "inputs:connected" && c["ok"] == true));
+    assert!(checks.iter().any(|c| c["name"] == "node:available" && c["ok"] == false));
+    assert!(run["timing"]["wallMs"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn a_finished_run_is_listed_and_can_be_reviewed() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (_, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    let id = run["id"].as_str().unwrap().to_string();
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/runs", &cookie, None)).await;
+    assert_eq!(list["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(list["runs"][0]["id"], id.as_str());
+    assert_eq!(list["runs"][0]["by"], "ann");
+
+    let (status, _, detail) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/runs/{id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["run"]["id"], id.as_str());
+    assert_eq!(detail["task"]["id"], task["id"]);
+
+    let (status, _, reviewed) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/runs/{id}/review"), &cookie, Some(serde_json::json!({
+            "decision": "accept"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reviewed}");
+    assert_eq!(reviewed["run"]["status"], "accepted");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/runs/{id}/review"), &cookie, Some(serde_json::json!({
+            "decision": "maybe"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("accept"));
+}

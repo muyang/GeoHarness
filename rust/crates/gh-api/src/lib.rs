@@ -13,6 +13,7 @@ pub mod knowledge;
 pub mod planner;
 pub mod retrieval;
 pub mod error;
+pub mod executor;
 pub mod store;
 pub mod value;
 
@@ -43,6 +44,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/runs/summary", get(runs_summary))
         .route("/api/tasks/parse", post(parse_task))
         .route("/api/plan", post(plan_task))
+        .route("/api/runs", get(list_runs).post(create_run))
+        .route("/api/runs/{id}", get(get_run))
+        .route("/api/runs/{id}/review", post(review_run))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
         .route("/api/projects/{id}", axum::routing::put(update_project).delete(delete_project))
@@ -527,6 +531,184 @@ async fn plan_task(
         return Err(ApiError::bad_request("task is required"));
     }
     Ok(Json(planner::plan_task(&store, &task)))
+}
+
+
+// ── runs ────────────────────────────────────────────────────────────────
+
+fn runs_of(store: &Shared) -> Vec<Value> {
+    store
+        .state
+        .lock()
+        .expect("store lock")
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// `GET /api/runs`: the project's runs, newest first, with the names the list shows.
+async fn list_runs(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    let session = query.get("session");
+    let (names, titles) = {
+        let state = store.state.lock().expect("store lock");
+        let names: HashMap<String, String> = state
+            .users
+            .iter()
+            .map(|u| (u.id.clone(), u.name.clone()))
+            .collect();
+        let titles: HashMap<String, String> = state
+            .conversations
+            .iter()
+            .filter_map(|c| {
+                Some((
+                    c.get("id")?.as_str()?.to_string(),
+                    c.get("title")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        (names, titles)
+    };
+    let mut runs: Vec<Value> = runs_of(&store)
+        .into_iter()
+        .filter(|r| r.get("projectId").and_then(Value::as_str) == Some(project.id.as_str()))
+        .filter(|r| {
+            session
+                .map(|s| r.get("sessionId").and_then(Value::as_str) == Some(s.as_str()))
+                .unwrap_or(true)
+        })
+        .collect();
+    runs.reverse();
+    let list: Vec<Value> = runs
+        .into_iter()
+        .map(|run| {
+            let mut brief = run.clone();
+            brief["by"] = json!(run
+                .get("userId")
+                .and_then(Value::as_str)
+                .and_then(|id| names.get(id).cloned()));
+            brief["sessionTitle"] = json!(run
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .and_then(|id| titles.get(id).cloned()));
+            brief
+        })
+        .collect();
+    Ok(Json(json!({ "runs": list })))
+}
+
+/// `POST /api/runs`: plan + task in, a run out (or a job when `async` is set).
+async fn create_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let plan = body.get("plan").cloned().unwrap_or(Value::Null);
+    let task = body.get("task").cloned().unwrap_or(Value::Null);
+    if plan.is_null() || task.is_null() {
+        return Err(ApiError::bad_request("plan and task are required"));
+    }
+    if plan.get("steps").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) {
+        return Err(ApiError::bad_request("plan has no steps"));
+    }
+    let session = body.get("sessionId").and_then(Value::as_str);
+    let run = executor::execute_plan(&store, &plan, &task, &user, &project, session)
+        .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?;
+    Ok(Json(run))
+}
+
+/// `GET /api/runs/:id`: the run with its task and plan.
+async fn get_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let run = runs_of(&store)
+        .into_iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| ApiError::not_found("unknown run"))?;
+    let state = store.state.lock().expect("store lock");
+    let visible = run
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(|pid| {
+            state
+                .projects
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.members.iter().any(|m| m.user_id == user.id))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if !visible {
+        return Err(ApiError::new(403, "not a member of this run's project"));
+    }
+    let task = state
+        .extra
+        .get("tasks")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|t| t.get("id") == run.get("taskId"))
+                .cloned()
+        })
+        .unwrap_or(Value::Null);
+    let plan = state
+        .extra
+        .get("plans")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .find(|p| p.get("id") == run.get("planId"))
+                .cloned()
+        })
+        .unwrap_or(Value::Null);
+    drop(state);
+    Ok(Json(json!({ "run": run, "task": task, "plan": plan })))
+}
+
+/// `POST /api/runs/:id/review`: accept or reject a finished run.
+async fn review_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let decision = body.get("decision").and_then(Value::as_str).unwrap_or("");
+    if !matches!(decision, "accept" | "reject") {
+        return Err(ApiError::bad_request("decision must be accept or reject"));
+    }
+    let mut state = store.state.lock().expect("store lock");
+    let runs = state
+        .extra
+        .get_mut("runs")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| ApiError::not_found("unknown run"))?;
+    let run = runs
+        .iter_mut()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| ApiError::not_found("unknown run"))?;
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    if status != "succeeded" && status != "failed" {
+        return Err(ApiError::new(409, "only a finished run can be reviewed"));
+    }
+    run["status"] = json!(if decision == "accept" { "accepted" } else { "rejected" });
+    run["reviewedBy"] = json!(user.id);
+    run["reviewedAt"] = json!(gh_core::now_iso());
+    let run = run.clone();
+    store.save(&state)?;
+    Ok(Json(json!({ "run": run })))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
