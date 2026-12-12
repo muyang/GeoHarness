@@ -399,3 +399,206 @@ async fn an_invalid_card_is_refused_with_the_check_messages() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("semantic version"), "{body}");
 }
+
+// ── projects and sessions ────────────────────────────────────────────────
+
+async fn sign_in(app: &axum::Router, name: &str) -> String {
+    let (_, headers, _) = send(
+        app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": name, "password": "correct horse"
+        })),
+    )
+    .await;
+    cookie_of(&headers).expect("session cookie")
+}
+
+fn with_cookie(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Request<Body> {
+    let builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::COOKIE, cookie);
+    match body {
+        Some(body) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn projects_require_a_session() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/projects").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "sign in required");
+}
+
+#[tokio::test]
+async fn creating_a_project_lists_it_alongside_the_personal_one() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/projects", &cookie, Some(serde_json::json!({
+            "name": "  Nairobi study  ", "description": "flood exposure"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["name"], "Nairobi study");
+    assert_eq!(created["description"], "flood exposure");
+    assert_eq!(created["members"][0]["role"], "owner");
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/projects", &cookie, None)).await;
+    let names: Vec<&str> = list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"Nairobi study"));
+    assert!(names.iter().any(|n| n.contains("personal") || n.contains("ann")));
+}
+
+#[tokio::test]
+async fn a_project_name_is_required() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/projects", &cookie, Some(serde_json::json!({ "name": "   " }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "project name is required");
+}
+
+#[tokio::test]
+async fn asking_for_a_workspace_is_refused_explicitly() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/projects", &cookie, Some(serde_json::json!({
+            "name": "Cloudy", "workspace": { "kind": "cloud" }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body["error"].as_str().unwrap().contains("workspace"));
+}
+
+#[tokio::test]
+async fn a_project_can_be_renamed_but_not_deleted_when_it_is_the_only_one() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/projects", &cookie, None)).await;
+    let id = list["projects"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, _, updated) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/projects/{id}"), &cookie, Some(serde_json::json!({
+            "name": "Renamed"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["name"], "Renamed");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("DELETE", &format!("/api/projects/{id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("only project"));
+}
+
+#[tokio::test]
+async fn sessions_start_empty_and_take_their_first_question_as_a_title() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/conversations", &cookie, Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["title"], "New session");
+    assert_eq!(created["messages"], 0);
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, _, updated) = send(
+        &f.app,
+        with_cookie(
+            "PUT",
+            &format!("/api/conversations/{id}"),
+            &cookie,
+            Some(serde_json::json!({
+                "chat": [
+                    { "role": "user", "text": "How wet is the 2023 short rain season?" },
+                    { "role": "system", "text": "Checking the rainfall series." }
+                ]
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["title"], "How wet is the 2023 short rain season?");
+    assert_eq!(updated["messages"], 2);
+
+    let (_, _, detail) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/conversations/{id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(detail["chat"].as_array().unwrap().len(), 2);
+    assert!(detail["history"].is_array());
+}
+
+#[tokio::test]
+async fn sessions_are_listed_per_project_and_can_be_deleted() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+
+    let (_, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/conversations", &cookie, Some(serde_json::json!({
+            "title": "flood"
+        }))),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/conversations", &cookie, None)).await;
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["sessions"][0]["title"], "flood");
+
+    // Search matches the title.
+    let (_, _, filtered) = send(
+        &f.app,
+        with_cookie("GET", "/api/conversations?q=flo", &cookie, None),
+    )
+    .await;
+    assert_eq!(filtered["sessions"].as_array().unwrap().len(), 1);
+
+    let (status, _, ok) = send(
+        &f.app,
+        with_cookie("DELETE", &format!("/api/conversations/{id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ok["ok"], true);
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/conversations", &cookie, None)).await;
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 0);
+}

@@ -8,16 +8,18 @@
 
 pub mod auth;
 pub mod cards;
+pub mod collab;
 pub mod error;
 pub mod store;
 pub mod value;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 use crate::error::ApiError;
 use crate::store::Shared;
@@ -33,6 +35,19 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
         .route("/api/nodes", get(list_nodes))
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/stats", get(project_stats))
+        .route("/api/projects/{id}", axum::routing::put(update_project).delete(delete_project))
+        .route(
+            "/api/conversations",
+            get(list_conversations).post(create_conversation),
+        )
+        .route(
+            "/api/conversations/{id}",
+            get(get_conversation)
+                .put(update_conversation)
+                .delete(delete_conversation),
+        )
         .fallback(unported)
         .with_state(store)
 }
@@ -210,6 +225,208 @@ async fn get_card(
 async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
     let state = store.state.lock().expect("store lock");
     Json(json!({ "nodes": state.nodes }))
+}
+
+
+// ── projects ────────────────────────────────────────────────────────────
+
+fn caller(store: &Shared, headers: &HeaderMap) -> Result<gh_core::User, ApiError> {
+    auth::current_user(store, cookie_of(headers).as_deref()).ok_or_else(ApiError::unauthorized)
+}
+
+fn project_header(headers: &HeaderMap) -> Option<&str> {
+    headers.get("x-gh-project").and_then(|value| value.to_str().ok())
+}
+
+async fn list_projects(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    Ok(Json(json!({ "projects": collab::projects_payload(&store, &user) })))
+}
+
+/// `POST /api/projects`. Workspaces are a separate subsystem; asking for one is
+/// refused explicitly instead of creating a project whose workspace never exists.
+async fn create_project(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let name: String = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("project name is required"));
+    }
+    let description = body
+        .get("description")
+        .and_then(Value::as_str)
+        .map(|d| d.trim().chars().take(500).collect::<String>())
+        .filter(|d| !d.is_empty());
+    if let Some(kind) = body.get("workspace").and_then(|w| w.get("kind")).and_then(Value::as_str) {
+        if kind != "none" {
+            return Err(ApiError::new(
+                StatusCode::NOT_IMPLEMENTED.as_u16(),
+                "workspaces are not ported yet; create the project without one",
+            ));
+        }
+    }
+
+    let mut state = store.state.lock().expect("store lock");
+    let project = gh_core::Project {
+        id: gh_core::new_id("p"),
+        name,
+        description,
+        members: vec![gh_core::ProjectMember {
+            user_id: user.id.clone(),
+            role: gh_core::ProjectRole::Owner,
+        }],
+        created_at: gh_core::now_iso(),
+        llm: None,
+        quota: None,
+        workspace_id: None,
+    };
+    state.projects.push(project.clone());
+    store.save(&state)?;
+    Ok(Json(serde_json::to_value(&project).unwrap_or(Value::Null)))
+}
+
+async fn update_project(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    collab::require_owner(&store, &user, &id)?;
+    let mut state = store.state.lock().expect("store lock");
+    let project = state
+        .projects
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ApiError::not_found("unknown project"))?;
+    if let Some(name) = body.get("name").and_then(Value::as_str) {
+        let trimmed: String = name.trim().chars().take(80).collect();
+        if trimmed.is_empty() {
+            return Err(ApiError::bad_request("project name is required"));
+        }
+        project.name = trimmed;
+    }
+    if let Some(description) = body.get("description").and_then(Value::as_str) {
+        let trimmed: String = description.trim().chars().take(500).collect();
+        project.description = (!trimmed.is_empty()).then_some(trimmed);
+    }
+    store.save(&state)?;
+    drop(state);
+    let projects = collab::projects_payload(&store, &user);
+    let updated = projects
+        .as_array()
+        .and_then(|list| list.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned())
+        .ok_or_else(|| ApiError::not_found("unknown project"))?;
+    Ok(Json(updated))
+}
+
+async fn delete_project(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    collab::require_owner(&store, &user, &id)?;
+    let mut state = store.state.lock().expect("store lock");
+    if state.projects_of(&user.id).len() <= 1 {
+        return Err(ApiError::new(
+            409,
+            "this is your only project; create another one first",
+        ));
+    }
+    state.projects.retain(|p| p.id != id);
+    state
+        .conversations
+        .retain(|c| c.get("projectId").and_then(Value::as_str) != Some(id.as_str()));
+    store.save(&state)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn project_stats(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    Ok(Json(collab::project_stats(&store, &user)))
+}
+
+// ── conversations ───────────────────────────────────────────────────────
+
+async fn list_conversations(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header(&headers),
+        gh_core::ProjectRole::Viewer,
+    )?;
+    let mine = query.get("mine").map(|v| v == "1").unwrap_or(false);
+    Ok(Json(collab::list(
+        &store,
+        &user,
+        &project,
+        query.get("q").map(String::as_str),
+        mine,
+    )))
+}
+
+async fn create_conversation(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header(&headers),
+        gh_core::ProjectRole::Viewer,
+    )?;
+    let title = body.get("title").and_then(Value::as_str);
+    Ok(Json(collab::create(&store, &user, &project, title)?))
+}
+
+async fn get_conversation(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    Ok(Json(collab::get(&store, &user, &id)?))
+}
+
+async fn update_conversation(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let map = body
+        .as_object()
+        .cloned()
+        .ok_or_else(|| ApiError::bad_request("expected an object"))?;
+    Ok(Json(collab::update(&store, &user, &id, &map)?))
+}
+
+async fn delete_conversation(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    Ok(Json(collab::delete(&store, &user, &id)?))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

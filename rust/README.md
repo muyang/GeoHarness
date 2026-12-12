@@ -13,6 +13,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/cards` · `/api/cards/:id` · `GET /api/nodes`（当前为空态） | ⚠️ 形状对，数据未接种子 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
+| `GET`/`POST /api/projects`、`PUT`/`DELETE /api/projects/:id`、`GET /api/projects/stats` | ✅（请求 workspace 时返回 501） |
+| `GET`/`POST /api/conversations`、`GET`/`PUT`/`DELETE /api/conversations/:id` | ✅（`runs` 历史待执行器移植后有数据） |
 | 其余约 115 个 `/api/*` 路由 | ⛔ 返回 `501 {"error":"not ported yet"}` |
 
 `501` 是刻意的：客户端收到 `404` 会以为"这个功能不存在"，而 `501` 明确表示
