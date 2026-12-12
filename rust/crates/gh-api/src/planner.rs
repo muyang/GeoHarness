@@ -652,6 +652,282 @@ pub fn parse_task_rules(
     task
 }
 
+
+// ── planning ────────────────────────────────────────────────────────────
+//
+// `planTask()` from `server/planner/loop.ts`, contract planner only: there is no
+// model here, so this is the deterministic path that binds cards by the semantics
+// their ports declare. A plan that cannot be completed is still returned, with the
+// issues that stopped it — the same shape the TypeScript server sends, so the
+// workbench can draw the plan and say what is missing.
+
+fn cards_of(store: &Shared) -> Vec<Value> {
+    let state = store.state.lock().expect("store lock");
+    state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .cloned()
+        .collect()
+}
+
+fn semantic_of(port: &Value) -> Option<&str> {
+    port.get("semantic").and_then(Value::as_str)
+}
+
+fn outputs_of(card: &Value) -> Vec<&Value> {
+    card.get("invocable")
+        .and_then(|i| i.get("outputs"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().collect())
+        .unwrap_or_default()
+}
+
+fn inputs_of(card: &Value) -> Vec<&Value> {
+    card.get("invocable")
+        .and_then(|i| i.get("inputs"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().collect())
+        .unwrap_or_default()
+}
+
+fn produces(card: &Value, semantic: &str) -> bool {
+    outputs_of(card)
+        .iter()
+        .any(|port| semantic_of(port) == Some(semantic))
+}
+
+/// Prefer local, then reviewed public, then third-party data.
+fn rank(card: &Value) -> u8 {
+    match (
+        card.get("source").and_then(Value::as_str),
+        card.get("status").and_then(Value::as_str),
+    ) {
+        (Some("local"), _) => 0,
+        (Some("public"), Some("public")) => 1,
+        (Some("public"), _) => 2,
+        _ => 3,
+    }
+}
+
+fn pick_producer<'a>(cards: &'a [Value], semantic: &str, kind: Option<&str>) -> Option<&'a Value> {
+    cards
+        .iter()
+        .filter(|card| produces(card, semantic))
+        .filter(|card| {
+            kind.map(|k| {
+                outputs_of(card)
+                    .iter()
+                    .any(|port| port.get("kind").and_then(Value::as_str) == Some(k))
+            })
+            .unwrap_or(true)
+        })
+        .min_by_key(|card| rank(card))
+}
+
+fn default_params(card: &Value) -> Map<String, Value> {
+    let mut params = Map::new();
+    for param in card
+        .get("invocable")
+        .and_then(|i| i.get("params"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(name), Some(default)) =
+            (param.get("name").and_then(Value::as_str), param.get("default"))
+        {
+            params.insert(name.to_string(), default.clone());
+        }
+    }
+    params
+}
+
+fn task_gaps(task: &Value) -> Vec<String> {
+    let zh = task.get("lang").and_then(Value::as_str) == Some("zh-CN");
+    let mut gaps = Vec::new();
+    for field in ["goal", "area", "time", "outputs"] {
+        let Some(value) = task.get(field) else { continue };
+        let blocking = value.get("blocking").and_then(Value::as_bool).unwrap_or(false);
+        let status = value.get("status").and_then(Value::as_str).unwrap_or("");
+        if blocking && status != "explicit" {
+            let note = value
+                .get("note")
+                .and_then(|n| n.get(if zh { "zh-CN" } else { "en" }))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            gaps.push(if note.is_empty() {
+                format!("Please specify: {field}")
+            } else {
+                note
+            });
+        }
+    }
+    gaps
+}
+
+/// `POST /api/plan`: turn a TaskSpec into steps over the catalogue.
+pub fn plan_task(store: &Shared, task: &Value) -> Value {
+    let planner = "template";
+    let gaps = task_gaps(task);
+    if !gaps.is_empty() {
+        return json!({
+            "status": "needs_input",
+            "planner": planner,
+            "plan": null,
+            "report": null,
+            "attempts": [],
+            "questions": gaps,
+        });
+    }
+
+    let cards = cards_of(store);
+    let requirements: Vec<Value> = task
+        .get("outputs")
+        .and_then(|o| o.get("value"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if requirements.is_empty() {
+        return json!({
+            "status": "needs_input",
+            "planner": planner,
+            "plan": null,
+            "report": null,
+            "attempts": [],
+            "questions": ["What should the result be?"],
+        });
+    }
+
+    let mut steps: Vec<Value> = Vec::new();
+    let mut issues: Vec<Value> = Vec::new();
+    let mut previous: Option<(String, String)> = None;
+
+    for (index, requirement) in requirements.iter().enumerate() {
+        let semantic = requirement.get("semantic").and_then(Value::as_str).unwrap_or("");
+        let step_id = format!("s{}", index + 1);
+        let Some(card) = pick_producer(&cards, semantic, None) else {
+            issues.push(json!({
+                "code": "UNKNOWN_CARD",
+                "severity": "error",
+                "message": format!("No card in the catalogue produces {semantic}."),
+            }));
+            continue;
+        };
+        let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut inputs = Map::new();
+
+        if let Some((prev_step, port)) = &previous {
+            if let Some(port_needed) = inputs_of(card).first() {
+                let name = port_needed.get("name").and_then(Value::as_str).unwrap_or("input");
+                inputs.insert(name.to_string(), json!(format!("step:{prev_step}.{port}")));
+            }
+        } else {
+            for port in inputs_of(card) {
+                let Some(name) = port.get("name").and_then(Value::as_str) else { continue };
+                let needed = semantic_of(port).unwrap_or("");
+                // A wildcard input (the zones a value is grouped into) is bound by
+                // the area, not by a card; leave it for the run step to fill.
+                if needed == "*" || needed.is_empty() {
+                    continue;
+                }
+                match pick_producer(&cards, needed, port.get("kind").and_then(Value::as_str)) {
+                    Some(source) => {
+                        let source_id =
+                            source.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                        inputs.insert(name.to_string(), json!(format!("card:{source_id}")));
+                    }
+                    None => issues.push(json!({
+                        "code": "MISSING_INPUT",
+                        "severity": "error",
+                        "stepId": step_id,
+                        "input": name,
+                        "message": format!("Required input \"{name}\" of step {step_id} is not connected."),
+                    })),
+                }
+            }
+        }
+
+        let first_output = outputs_of(card)
+            .first()
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("output")
+            .to_string();
+        let mut step = json!({
+            "id": step_id,
+            "cardId": card_id,
+            "title": card.get("discoverable").and_then(|d| d.get("name")).and_then(|n| n.get("en")),
+            "inputs": Value::Object(inputs),
+            "params": Value::Object(default_params(card)),
+            "rationale": format!("Produces {semantic}."),
+        });
+        step["rationale"] = json!(format!("Produces {semantic}."));
+        // Presentation steps (a map, a figure) do not become the source the next
+        // step reads: the report and any further computation read the table.
+        let first_kind = outputs_of(card)
+            .first()
+            .and_then(|p| p.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("table");
+        let reads_table = first_kind != "document";
+        steps.push(step);
+        if reads_table || previous.is_none() {
+            previous = Some((format!("s{}", index + 1), first_output));
+        }
+    }
+
+    // An input the planned card declares but nothing connects is an error in the
+    // report; the plan is still returned so the user sees how far it got.
+    for step in &steps {
+        let Some(card) = cards
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == step.get("cardId").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let bound: Vec<String> = step
+            .get("inputs")
+            .and_then(Value::as_object)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        for port in inputs_of(card) {
+            let Some(name) = port.get("name").and_then(Value::as_str) else { continue };
+            if !bound.iter().any(|b| b == name) {
+                issues.push(json!({
+                    "code": "MISSING_INPUT",
+                    "severity": "error",
+                    "stepId": step.get("id"),
+                    "input": name,
+                    "message": format!("Required input \"{name}\" of step {} is not connected.",
+                        step.get("id").and_then(Value::as_str).unwrap_or("?")),
+                }));
+            }
+        }
+    }
+
+    let ok = issues
+        .iter()
+        .all(|issue| issue.get("severity").and_then(Value::as_str) != Some("error"));
+    let plan = json!({
+        "id": gh_core::new_id("plan"),
+        "taskId": task.get("id"),
+        "origin": "template",
+        "attempt": 1,
+        "steps": steps,
+        "assumptions": [],
+    });
+    json!({
+        "status": if ok { "planned" } else { "failed" },
+        "planner": planner,
+        "plan": plan,
+        "report": { "ok": ok, "issues": issues },
+        "attempts": [{ "n": 1, "origin": "template", "ok": ok }],
+        "questions": [],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

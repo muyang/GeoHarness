@@ -798,3 +798,86 @@ async fn a_question_with_no_goal_says_what_is_missing() {
     assert_eq!(task["area"]["status"], "assumption");
     assert_eq!(task["area"]["value"]["name"], "Central Wuhan");
 }
+
+// ── planning ────────────────────────────────────────────────────────────
+
+async fn parse(app: &axum::Router, cookie: &str, body: Value) -> Value {
+    let (_, _, out) = send(app, with_cookie("POST", "/api/tasks/parse", cookie, Some(body))).await;
+    out["task"].clone()
+}
+
+#[tokio::test]
+async fn planning_requires_a_task_and_a_session() {
+    let f = fixture();
+    let (status, _, _) = send(
+        &f.app,
+        json_request("POST", "/api/plan", serde_json::json!({ "task": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &cookie, Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "task is required");
+}
+
+#[tokio::test]
+async fn a_task_with_a_blocking_gap_is_asked_about_instead_of_planned() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    // An indicator question with no place: area is blocking.
+    let task = parse(&f.app, &cookie, serde_json::json!({ "utterance": "population density" })).await;
+    assert_eq!(task["area"]["status"], "missing");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &cookie, Some(serde_json::json!({ "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "needs_input");
+    assert!(body["plan"].is_null());
+    let questions = body["questions"].as_array().unwrap();
+    assert!(!questions.is_empty());
+    assert!(questions[0].as_str().unwrap().to_lowercase().contains("place"));
+}
+
+#[tokio::test]
+async fn an_indicator_task_plans_three_steps_over_the_catalogue() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let task = parse(
+        &f.app,
+        &cookie,
+        serde_json::json!({
+            "utterance": "population density in 2023",
+            "map": { "bbox": [114.2, 30.5, 114.4, 30.66], "selection": "Central Wuhan" }
+        }),
+    )
+    .await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &cookie, Some(serde_json::json!({ "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let steps = body["plan"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert_eq!(steps[0]["cardId"], "gc:operator/zonal-density");
+    assert_eq!(steps[0]["inputs"]["values"], "card:gc:data/worldpop-2020");
+    assert_eq!(steps[1]["cardId"], "gc:operator/choropleth");
+    assert_eq!(steps[1]["inputs"]["features"], "step:s1.table");
+    // The report reads the table, not the map drawn from it.
+    assert_eq!(steps[2]["inputs"]["result"], "step:s1.table");
+
+    // The zones input has no card to bind, so the plan is returned but not ok.
+    assert_eq!(body["status"], "failed");
+    let issues = body["report"]["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|i| i["input"] == "zones" && i["severity"] == "error"));
+}

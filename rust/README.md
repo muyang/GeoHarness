@@ -14,6 +14,7 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/cards/:id`（level / live / usedBy / reviews / owner） | ✅（`movement` 策略未移植） |
 | `GET /api/kg` · `GET /api/goals` · `GET /api/runs/summary` | ✅ |
 | `POST /api/tasks/parse`（规则解析：目标匹配、区域、时段、输出与验收） | ⚠️ 无地名解析、无复合/追问 |
+| `POST /api/plan`（契约规划：按语义绑卡、连线、报告问题） | ⚠️ 无校验器全集、无回退/修复、无 LLM |
 | `GET /api/nodes` | ⚠️ 形状对，节点为空 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
@@ -147,6 +148,20 @@ npx tsx scripts/dump-seed.ts     # 重新生成（37 卡片 / 47 概念）
 - **地名解析**（gazetteer）：所以指标类问题若只写了地名，会返回"请在地图上绘制区域"的追问，而不是假装用了研究区；
 - 复合问题（"…且…前3"）、追问（"那 2023 年呢"）、案例目标（ENSO）；
 - 语言模型解读：本移植没有配置模型，`interpretation.by` 恒为 `rules`。
+
+## 规划器（契约路径）
+
+`POST /api/plan` 走 TypeScript 在没有模型时的确定性路径：
+
+- **有阻塞缺口就先问**（`needs_input` + `questions`），不猜；
+- **按端口语义绑卡**：第一个输出需求找产出它的算子卡，算子的每个输入再去目录里找对应语义的卡（本地优先 → 已审公共 → 第三方）；
+- **后续输出接前一步**：地图/报告读表格（`step:s1.table`），而不是读上一步画出来的地图；
+- **照实返回**：跑不通的计划也照样返回，附 `report.issues`（`MISSING_INPUT` 等），状态 `failed`。
+
+**与 TypeScript 对拍**（"population density in 2023" + 地图框选）：三步完全相同——
+`zonal-density(values←worldpop-2020)` → `choropleth(features←step:s1.table, classes=5)` → `uncertainty-note(result←step:s1.table)`，两边都因 `zones` 未连接而 `failed`。
+
+**未移植**：TS 的完整校验器（`TEMPORAL_MISMATCH`、`CARD_UNAVAILABLE` 等）、计划修复（`repairPlan`）、回退步骤（fallbacks）、循环组（groups）、LLM 规划。
 
 ## 后续
 

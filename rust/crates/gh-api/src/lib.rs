@@ -42,6 +42,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/goals", get(list_goals))
         .route("/api/runs/summary", get(runs_summary))
         .route("/api/tasks/parse", post(parse_task))
+        .route("/api/plan", post(plan_task))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
         .route("/api/projects/{id}", axum::routing::put(update_project).delete(delete_project))
@@ -511,6 +512,21 @@ async fn parse_task(
     let lang = body.get("lang").and_then(Value::as_str);
     let task = planner::parse_task_rules(&store, &utterance, &map, lang);
     Ok(Json(json!({ "task": task, "followUp": false })))
+}
+
+
+/// `POST /api/plan`: a TaskSpec in, a plan over the catalogue out.
+async fn plan_task(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let task = body.get("task").cloned().unwrap_or(Value::Null);
+    if task.is_null() {
+        return Err(ApiError::bad_request("task is required"));
+    }
+    Ok(Json(planner::plan_task(&store, &task)))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
