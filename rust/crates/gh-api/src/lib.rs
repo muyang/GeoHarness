@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cards;
 pub mod collab;
 pub mod knowledge;
+pub mod planner;
 pub mod retrieval;
 pub mod error;
 pub mod store;
@@ -40,6 +41,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/kg", get(kg_concepts))
         .route("/api/goals", get(list_goals))
         .route("/api/runs/summary", get(runs_summary))
+        .route("/api/tasks/parse", post(parse_task))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
         .route("/api/projects/{id}", axum::routing::put(update_project).delete(delete_project))
@@ -482,6 +484,33 @@ async fn runs_summary(State(store): State<Shared>, headers: HeaderMap) -> Result
         gh_core::ProjectRole::Viewer,
     )?;
     Ok(Json(knowledge::runs_summary(&store, &user, &project.id)))
+}
+
+
+/// `POST /api/tasks/parse`, rules only.
+///
+/// The TypeScript server tries a language model first and falls back to these
+/// rules; this port has no model configured, so it takes the same fallback path
+/// and marks the task `interpretation.by = "rules"`.
+async fn parse_task(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let utterance = body
+        .get("utterance")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if utterance.is_empty() {
+        return Err(ApiError::bad_request("utterance is required"));
+    }
+    let map = planner::MapContext::from_json(body.get("map"));
+    let lang = body.get("lang").and_then(Value::as_str);
+    let task = planner::parse_task_rules(&store, &utterance, &map, lang);
+    Ok(Json(json!({ "task": task, "followUp": false })))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

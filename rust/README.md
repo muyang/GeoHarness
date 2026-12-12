@@ -13,6 +13,7 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/cards`（关键词 + 概念检索、过滤、`view=list`） | ✅ 37 张种子卡片 |
 | `GET /api/cards/:id`（level / live / usedBy / reviews / owner） | ✅（`movement` 策略未移植） |
 | `GET /api/kg` · `GET /api/goals` · `GET /api/runs/summary` | ✅ |
+| `POST /api/tasks/parse`（规则解析：目标匹配、区域、时段、输出与验收） | ⚠️ 无地名解析、无复合/追问 |
 | `GET /api/nodes` | ⚠️ 形状对，节点为空 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
@@ -127,6 +128,25 @@ npx tsx scripts/dump-seed.ts     # 重新生成（37 卡片 / 47 概念）
 ```
 
 这样目录只有一份定义；重新敲一遍 400 行卡片定义迟早会漂移。
+
+## 任务解析（规则路径）
+
+`POST /api/tasks/parse` 走的是 TypeScript 在没有配置语言模型时的同一条回退路径：
+
+- **目标匹配**：55 个模板的正则（原样从 TS 导出，用 `fancy-regex` 编译，个别带前后瞻的模式也能跑），
+  首个全匹配的模板胜出；否则按目录派生的开放目标（`kg:`）打分，阈值 4；
+- **区域**：地图框选 > 命名区域 > 指标类无地点时**明确追问**（`status: missing`）> 研究区默认；
+- **时段**："since 2020"、年份、月份、影像目标的默认夏季、需时段的默认上一整年、否则"最新数据"；
+- **输出与验收**：来自模板；开放目标按 `goalById()` 的形状现造。
+
+**对拍结果**：8 条问句（中英、含/goal、含时间、含地图框）与 TypeScript 的 `parseTaskRules` **8/8 完全一致**
+（比较 goal / area / time / outputs / acceptance / lang）。
+
+**未移植**（会在返回里体现）：
+
+- **地名解析**（gazetteer）：所以指标类问题若只写了地名，会返回"请在地图上绘制区域"的追问，而不是假装用了研究区；
+- 复合问题（"…且…前3"）、追问（"那 2023 年呢"）、案例目标（ENSO）；
+- 语言模型解读：本移植没有配置模型，`interpretation.by` 恒为 `rules`。
 
 ## 后续
 

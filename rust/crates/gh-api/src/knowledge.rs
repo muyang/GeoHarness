@@ -48,7 +48,7 @@ fn static_goals() -> Vec<Value> {
 }
 
 /// `openGoals()`: one goal per quantity the catalogue can actually produce.
-fn open_goals(store: &Shared) -> Vec<Value> {
+pub fn open_goals(store: &Shared) -> Vec<Value> {
     let state = store.state.lock().expect("store lock");
     let concepts = state
         .extra
@@ -204,6 +204,7 @@ fn open_goals(store: &Shared) -> Vec<Value> {
                 "indicator": true,
                 "composite": false,
                 "open": true,
+                "shape": shape,
                 "terms": terms,
             })
         })

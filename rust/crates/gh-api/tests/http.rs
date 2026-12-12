@@ -708,3 +708,93 @@ async fn card_detail_carries_the_level_and_the_empty_social_side() {
     assert_eq!(body["reviews"].as_array().unwrap().len(), 0);
     assert!(body["owner"].is_null());
 }
+
+// ── task parsing ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn parsing_needs_a_session_and_an_utterance() {
+    let f = fixture();
+    let (status, _, _) = send(
+        &f.app,
+        json_request("POST", "/api/tasks/parse", serde_json::json!({ "utterance": "hi" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({ "utterance": "  " }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "utterance is required");
+}
+
+#[tokio::test]
+async fn a_known_goal_becomes_a_task_with_outputs_and_checks() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie(
+            "POST",
+            "/api/tasks/parse",
+            &cookie,
+            Some(serde_json::json!({
+                "utterance": "population density in 2023",
+                "map": { "bbox": [36.7, -1.4, 37.0, -1.2], "selection": "Nairobi", "iso3": "KEN" }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = &body["task"];
+    assert_eq!(task["goal"]["value"], "indicator.population_density");
+    assert_eq!(task["interpretation"]["by"], "rules");
+    assert_eq!(task["area"]["source"], "map");
+    assert_eq!(task["time"]["value"]["start"], "2023-01-01");
+    let outputs: Vec<&str> = task["outputs"]["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["semantic"].as_str())
+        .collect();
+    assert!(outputs.contains(&"population.density"), "{outputs:?}");
+    assert!(!task["acceptance"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_indicator_question_without_a_place_asks_for_one() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "population density"
+        }))),
+    )
+    .await;
+    let area = &body["task"]["area"];
+    assert_eq!(area["status"], "missing");
+    assert_eq!(area["blocking"], true);
+    assert!(area["note"]["en"].as_str().unwrap().contains("place"));
+}
+
+#[tokio::test]
+async fn a_question_with_no_goal_says_what_is_missing() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "hello there"
+        }))),
+    )
+    .await;
+    let task = &body["task"];
+    assert!(task["goal"]["value"].is_null());
+    assert_eq!(task["goal"]["status"], "missing");
+    assert_eq!(task["area"]["status"], "assumption");
+    assert_eq!(task["area"]["value"]["name"], "Central Wuhan");
+}

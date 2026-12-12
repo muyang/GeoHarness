@@ -28,6 +28,18 @@ const payload = {
     indicator: !!g.indicator,
     composite: id.startsWith('composite.'),
     semantic: g.outputs[0]?.semantic ?? null,
+    timeBlocking: !!g.timeBlocking,
+    needsPeriod: !!g.needsPeriod,
+    countryLevel: !!g.countryLevel,
+    method: !!g.method,
+    imagery: !!g.imagery,
+    raster: !!g.raster,
+    vector: !!g.vector,
+    // The matchers are regexes: dump their source and flags so the Rust side
+    // compiles the same patterns instead of translating them by hand.
+    match: g.match.map((r) => ({ source: r.source, flags: r.flags })),
+    outputs: g.outputs,
+    acceptance: g.acceptance,
   })),
 };
 mkdirSync(dirname(out), { recursive: true });
