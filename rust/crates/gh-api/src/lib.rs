@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cards;
 pub mod collab;
 pub mod knowledge;
+pub mod node;
 pub mod planner;
 pub mod retrieval;
 pub mod diagnose;
@@ -265,9 +266,49 @@ async fn get_card(
     Ok(Json(knowledge::card_detail(&store, user.as_ref(), &card)))
 }
 
+/// `GET /api/nodes`: the nodes the platform may send work to, each with the
+/// health the node reports right now. A node that does not answer is listed as
+/// unreachable rather than hidden — an empty list would look like "no nodes".
 async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
+    let mut nodes: Vec<Value> = Vec::new();
+    for configured in node::configured() {
+        let probe = tokio::task::spawn_blocking({
+            let node = configured.clone();
+            move || node::health(&node)
+        })
+        .await
+        .unwrap_or_else(|_| Err("probe task failed".to_string()));
+        let (status, detail) = match probe {
+            Ok(health) => (
+                health
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("ok")
+                    .to_string(),
+                health,
+            ),
+            Err(error) => ("unreachable".to_string(), json!({ "error": error })),
+        };
+        nodes.push(json!({
+            "id": configured.id,
+            "label": configured.label,
+            "url": configured.url,
+            "protocol": "geomcp",
+            "status": status,
+            "health": detail,
+            "credential": configured.key.is_some(),
+        }));
+    }
     let state = store.state.lock().expect("store lock");
-    Json(json!({ "nodes": state.nodes }))
+    for seeded in &state.nodes {
+        if let Some(id) = seeded.get("id").and_then(Value::as_str) {
+            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(id)) {
+                nodes.push(seeded.clone());
+            }
+        }
+    }
+    drop(state);
+    Json(json!({ "nodes": nodes }))
 }
 
 

@@ -108,14 +108,18 @@ fn node_of(card: &Value) -> String {
         .to_string()
 }
 
-/// Registered nodes, from the state file; empty in a fresh deployment.
+/// Registered nodes: what `GH_NODES` configures, plus any the state file lists.
 fn registered_nodes(store: &Shared) -> Vec<String> {
+    let mut ids: Vec<String> = crate::node::configured().into_iter().map(|n| n.id).collect();
     let state = store.state.lock().expect("store lock");
-    state
-        .nodes
-        .iter()
-        .filter_map(|n| n.get("id").and_then(Value::as_str).map(str::to_string))
-        .collect()
+    for node in &state.nodes {
+        if let Some(id) = node.get("id").and_then(Value::as_str) {
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids
 }
 
 fn card_by_id(store: &Shared, id: &str) -> Option<Value> {
@@ -137,6 +141,7 @@ struct StepOutcome {
 fn run_step(
     store: &Shared,
     step: &Value,
+    task: &Value,
     nodes: &[String],
     produced: &std::collections::HashMap<String, Map<String, Value>>,
 ) -> StepOutcome {
@@ -144,7 +149,7 @@ fn run_step(
     let card_id = step.get("cardId").and_then(Value::as_str).unwrap_or("").to_string();
     let started = now();
     let mut checks: Vec<Value> = Vec::new();
-    let mut outputs = Map::new();
+    let mut resolved = Map::new();
 
     let Some(card) = card_by_id(store, &card_id) else {
         return StepOutcome {
@@ -179,15 +184,15 @@ fn run_step(
                         .cloned();
                     match got {
                         Some(value) => {
-                            outputs.insert(format!("in:{name}"), value);
+                            resolved.insert(name.clone(), value);
                         }
                         None => missing.push(name.clone()),
                     }
                 }
                 Some(InputRef::Card(id)) => {
                     if card_by_id(store, &id).is_some() {
-                        outputs.insert(
-                            format!("in:{name}"),
+                        resolved.insert(
+                            name.clone(),
                             json!({ "uri": format!("card://{id}"), "summary": id }),
                         );
                     } else {
@@ -245,21 +250,82 @@ fn run_step(
         };
     }
 
-    // A registered node: the GeoMCP call itself is the next piece of work.
+    // A registered node: ask it to run the skill the card binds to.
     checks.push(json!({ "name": "node:available", "ok": true }));
+    let Some(node_config) = crate::node::find(&node) else {
+        checks.push(json!({
+            "name": "execute", "ok": false,
+            "detail": format!("{node} is listed in the state file but has no URL configured"),
+        }));
+        return StepOutcome {
+            evidence: json!({
+                "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+                "status": "failed", "startedAt": started, "finishedAt": now(),
+                "checks": checks, "outputs": {},
+                "error": format!("No URL is configured for node {node}."),
+            }),
+            ok: false,
+        };
+    };
+    let Some(skill) = crate::node::skill_of(&card) else {
+        checks.push(json!({
+            "name": "execute", "ok": false,
+            "detail": "the card's binding names no GeoMCP skill",
+        }));
+        return StepOutcome {
+            evidence: json!({
+                "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+                "status": "failed", "startedAt": started, "finishedAt": now(),
+                "checks": checks, "outputs": {},
+                "error": "The card's binding names no GeoMCP skill.".to_string(),
+            }),
+            ok: false,
+        };
+    };
+    let mut params_payload = step
+        .get("params")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(bbox) = task
+        .get("area")
+        .and_then(|a| a.get("value"))
+        .and_then(|v| v.get("bbox"))
+    {
+        params_payload.insert("bbox".to_string(), bbox.clone());
+    }
+    if let Some(period) = task.get("time").and_then(|t| t.get("value")) {
+        if !period.is_null() {
+            params_payload.insert("period".to_string(), period.clone());
+        }
+    }
+    let inputs_payload = Value::Object(resolved.clone());
+    let call = crate::node::execute(&node_config, &skill, inputs_payload, Value::Object(params_payload));
     checks.push(json!({
         "name": "execute",
-        "ok": false,
-        "detail": "GeoMCP invocation is not implemented in this build",
+        "ok": call.ok,
+        "detail": call.error.clone(),
     }));
+    if !call.ok {
+        return StepOutcome {
+            evidence: json!({
+                "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+                "status": "failed", "startedAt": started, "finishedAt": now(),
+                "checks": checks, "outputs": {},
+                "error": call.error.unwrap_or_else(|| "the node refused the call".to_string()),
+            }),
+            ok: false,
+        };
+    }
+    let mut node_outputs = Map::new();
+    node_outputs.insert("result".to_string(), call.result.clone());
     StepOutcome {
         evidence: json!({
             "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
-            "status": "failed", "startedAt": started, "finishedAt": now(),
-            "checks": checks, "outputs": {},
-            "error": "GeoMCP invocation is not implemented in this build",
+            "status": "ok", "startedAt": started, "finishedAt": now(),
+            "checks": checks, "outputs": node_outputs,
         }),
-        ok: false,
+        ok: true,
     }
 }
 
@@ -294,7 +360,7 @@ pub fn execute_plan(
         else {
             continue;
         };
-        let outcome = run_step(store, step, &nodes, &produced);
+        let outcome = run_step(store, step, task, &nodes, &produced);
         if outcome.ok {
             let mut ports = Map::new();
             let card = card_by_id(

@@ -18,7 +18,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `POST /api/runs` · `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/review` | ⚠️ 生命周期与证据齐全，执行需要已注册节点（本构建没有） |
 | `POST /api/plan/validate`（结构校验：卡片、端口、连线、DAG、任务缺口） | ⚠️ 无时序/CRS/可用性校验 |
 | `POST /api/diagnose`（失败诊断，规则子集） | ⚠️ 只覆盖本构建会产生的失败，无 LLM |
-| `GET /api/nodes` | ⚠️ 形状对，节点为空 |
+| `GET /api/nodes`（配置节点 + 实时健康探测） | ✅ |
+| GeoMCP 执行（`geo.execute` 到真实节点） | ✅ 需要节点凭证（`GH_NODE_KEY`） |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
 | `GET`/`POST /api/projects`、`PUT`/`DELETE /api/projects/:id`、`GET /api/projects/stats` | ✅（请求 workspace 时返回 501） |
@@ -165,6 +166,32 @@ npx tsx scripts/dump-seed.ts     # 重新生成（37 卡片 / 47 概念）
 `zonal-density(values←worldpop-2020)` → `choropleth(features←step:s1.table, classes=5)` → `uncertainty-note(result←step:s1.table)`，两边都因 `zones` 未连接而 `failed`。
 
 **未移植**：TS 的完整校验器（`TEMPORAL_MISMATCH`、`CARD_UNAVAILABLE` 等）、计划修复（`repairPlan`）、回退步骤（fallbacks）、循环组（groups）、LLM 规划。
+
+## 接入 GeoNode
+
+节点用环境变量配置，不做自动发现：
+
+```bash
+GH_NODES='[{"id":"ggpg","url":"http://100.83.183.86:9861","label":"GGPG Node"}]' \
+GH_NODE_KEY='<节点凭证>' scripts/dev-rust.sh
+```
+
+- `GET /api/nodes` 会**实时探测**每个节点的 `geo.health`，返回 `status`（`ok` / `unreachable`）与完整健康信息；
+- 执行器按卡片 binding 的 `geomcp://<node>/<skill>` 找到节点，用 SDK 的 GeoMCP 客户端发 `geo.execute`（`x-api-key` 头带凭证）；
+- 节点的拒绝原样进入证据链，不做包装。
+
+**实测**（GGPG Node，`http://100.83.183.86:9861`）：
+
+```
+ggpg | status ok | node: ggpg | protocol: geomcp | version 1.0.0
+run  → s1 gc:operator/ggpg-layer node: ggpg
+       check node:available True
+       check execute False  [2011] A valid node credential is required
+```
+
+`geo.health` 与 `geo.capabilities` 无需凭证；**所有 `geo.execute` 都需要**（节点返回 2011）。所以真跑起来只差一个 key。
+
+节点已声明的 skill：`layer.get`、`spectral-index`、`wbt`（342 个 WhiteboxTools 工具）、`job.status`、`place.*`（gazetteer）、`harvest.*`、`catalog.cards`、`catalog.knowledge`。
 
 ## 校验与诊断
 
