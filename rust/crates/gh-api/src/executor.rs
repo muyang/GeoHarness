@@ -299,8 +299,35 @@ fn run_step(
             params_payload.insert("period".to_string(), period.clone());
         }
     }
-    let inputs_payload = Value::Object(resolved.clone());
-    let call = crate::node::execute(&node_config, &skill, inputs_payload, Value::Object(params_payload));
+    // A data card is a `layer.get`: the node resolves the card to its own layer
+    // and gets the request area with it. Operators take the wired inputs.
+    let payload = if card.get("type").and_then(Value::as_str) == Some("data") {
+        let mut call = serde_json::Map::new();
+        call.insert("skill".into(), json!(skill));
+        call.insert("geocards".into(), json!([crate::node::sdk_id(&card_id)]));
+        if let Some(bbox) = task
+            .get("area")
+            .and_then(|a| a.get("value"))
+            .and_then(|v| v.get("bbox"))
+        {
+            call.insert("spatial".into(), json!({ "bbox": bbox, "crs": "EPSG:4326" }));
+        }
+        let mut params = serde_json::Map::new();
+        if let Some(period) = task.get("time").and_then(|t| t.get("value")) {
+            if !period.is_null() {
+                params.insert("period".into(), period.clone());
+            }
+        }
+        call.insert("params".into(), Value::Object(params));
+        Value::Object(call)
+    } else {
+        json!({
+            "skill": skill,
+            "inputs": Value::Object(resolved.clone()),
+            "params": Value::Object(params_payload.clone()),
+        })
+    };
+    let call = crate::node::execute(&node_config, payload);
     checks.push(json!({
         "name": "execute",
         "ok": call.ok,

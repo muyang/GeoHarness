@@ -44,6 +44,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/nodes", get(list_nodes))
         .route("/api/kg", get(kg_concepts))
         .route("/api/goals", get(list_goals))
+        .route("/api/peers/{id}/import", post(import_peer))
         .route("/api/runs/summary", get(runs_summary))
         .route("/api/tasks/parse", post(parse_task))
         .route("/api/plan", post(plan_task))
@@ -780,6 +781,29 @@ async fn diagnose_endpoint(
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     Ok(Json(diagnose::diagnose(&body)))
+}
+
+
+/// `POST /api/peers/{id}/import`: pull a peer's published cards into the catalogue.
+async fn import_peer(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let node = node::find(&id).ok_or_else(|| ApiError::not_found(format!("unknown peer {id}")))?;
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        let node = node.clone();
+        move || node::import_catalog(&store, &node)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "import task failed"))?;
+    match outcome {
+        Ok(report) => Ok(Json(report)),
+        // The peer's own words, and 502: the failure is upstream, not in the request.
+        Err(message) => Err(ApiError::new(502, format!("{id}: {message}"))),
+    }
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

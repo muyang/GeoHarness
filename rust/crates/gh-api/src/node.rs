@@ -16,6 +16,7 @@ use geonexus_core::transport::StdHttpTransport;
 use geonexus_core::GeoMcpClient;
 use serde_json::Value;
 
+use crate::store::Shared;
 use crate::value;
 
 /// A node the platform may send work to.
@@ -29,40 +30,76 @@ pub struct Node {
     pub key: Option<String>,
 }
 
-/// Read `GH_NODES`: `[{"id":"ggpg","url":"http://…","label":"GGPG Node"}]`.
+/// The peers this deployment is configured to use, as `GH_PEERS=id=url,id=url`.
+///
+/// Defaults mirror the TypeScript server: the GGPG node, the local OGE bridge,
+/// and the GeoKG node. `GH_NODES` (a JSON array) can add nodes with labels.
 pub fn configured() -> Vec<Node> {
-    let Ok(raw) = std::env::var("GH_NODES") else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_str::<Vec<Value>>(&raw) else {
-        tracing::warn!("GH_NODES is not a JSON array; no nodes registered");
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|entry| {
-            let url = entry.get("url").and_then(Value::as_str)?.to_string();
-            let id = entry
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| url.split("//").nth(1)?.split(':').next().map(str::to_string))?;
-            Some(Node {
-                id,
-                label: entry
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&url)
-                    .to_string(),
-                key: entry
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| std::env::var("GH_NODE_KEY").ok())
-                    .filter(|k| !k.is_empty()),
-                url,
-            })
-        })
-        .collect()
+    let mut nodes: Vec<Node> = Vec::new();
+    let default_peers = format!(
+        "ggpg={},oge={},geokg={}",
+        std::env::var("GGPG_NODE_URL").unwrap_or_else(|_| "http://100.83.183.86:9861".into()),
+        std::env::var("OGE_BRIDGE_URL").unwrap_or_else(|_| "http://127.0.0.1:8793".into()),
+        std::env::var("GEOKG_NODE_URL").unwrap_or_else(|_| "http://100.83.183.86:9871".into()),
+    );
+    let raw = std::env::var("GH_PEERS").unwrap_or(default_peers);
+    for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let Some((id, url)) = entry.split_once('=') else { continue };
+        nodes.push(Node {
+            id: id.trim().to_string(),
+            url: url.trim().trim_end_matches('/').to_string(),
+            label: id.trim().to_string(),
+            key: key_for(id.trim()),
+        });
+    }
+    // `GH_NODES` adds nodes that are not peers (a workspace node, a test double).
+    if let Ok(extra) = std::env::var("GH_NODES") {
+        if let Ok(list) = serde_json::from_str::<Vec<Value>>(&extra) {
+            for entry in list {
+                let Some(url) = entry.get("url").and_then(Value::as_str) else { continue };
+                let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
+                if nodes.iter().any(|n| n.id == id) {
+                    continue;
+                }
+                nodes.push(Node {
+                    id: id.to_string(),
+                    url: url.trim_end_matches('/').to_string(),
+                    label: entry
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string(),
+                    key: entry
+                        .get("key")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| key_for(id)),
+                });
+            }
+        }
+    }
+    nodes
+}
+
+/// A node's key: `GH_NODE_KEY_<ID>` first, then `~/.config/geonexus/<id>.key`.
+/// Keys are never read from the repository.
+pub fn key_for(id: &str) -> Option<String> {
+    let env_name = format!("GH_NODE_KEY_{}", id.to_uppercase().replace('-', "_"));
+    if let Ok(key) = std::env::var(&env_name) {
+        if !key.trim().is_empty() {
+            return Some(key.trim().to_string());
+        }
+    }
+    if let Ok(key) = std::env::var("GH_NODE_KEY") {
+        if !key.trim().is_empty() {
+            return Some(key.trim().to_string());
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    std::fs::read_to_string(format!("{home}/.config/geonexus/{id}.key"))
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
 }
 
 pub fn find(node_id: &str) -> Option<Node> {
@@ -76,19 +113,19 @@ pub struct CallResult {
     pub error: Option<String>,
 }
 
-/// `geo.execute` on one node. Blocking: the SDK transport is synchronous, so the
+/// `geo.execute` on one node, with the parameters the skill expects.
+///
+/// A data read carries `geocards` and `spatial` at the top level (that is what
+/// the node's framework turns into `context.geocards` and `params.layer`); an
+/// operator takes `inputs`. Blocking: the SDK transport is synchronous, so the
 /// caller runs this on a blocking thread rather than stalling the runtime.
-pub fn execute(node: &Node, skill: &str, inputs: Value, params: Value) -> CallResult {
+pub fn execute(node: &Node, params: Value) -> CallResult {
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(60));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
         None => GeoMcpClient::new(&node.url, &transport),
     };
-    let mut payload = serde_json::Map::new();
-    payload.insert("skill".into(), Value::String(skill.to_string()));
-    payload.insert("inputs".into(), inputs);
-    payload.insert("params".into(), params);
-    let Some(as_sdk) = value::to_sdk(&Value::Object(payload)) else {
+    let Some(as_sdk) = value::to_sdk(&params) else {
         return CallResult {
             ok: false,
             result: Value::Null,
@@ -129,19 +166,118 @@ pub fn health(node: &Node) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The skill a card's binding names: `geomcp://node/layer.get` → `layer.get`.
+/// The skill a card is run with.
+///
+/// Data cards are all read through the data node's `layer.get`, with the card
+/// named in `geocards` — the binding's last segment is the card's own name on
+/// that node, not a skill. Operator, model and skill cards bind to a skill by
+/// name (`geomcp://gh-compute-01/zonal-stats`).
 pub fn skill_of(card: &Value) -> Option<String> {
     let binding = card.get("invocable")?.get("binding")?;
     if binding.get("protocol").and_then(Value::as_str) != Some("geomcp") {
         return None;
     }
+    if card.get("type").and_then(Value::as_str) == Some("data") {
+        return Some("layer.get".to_string());
+    }
     if let Some(tool) = binding.get("tool").and_then(Value::as_str) {
-        return Some(tool.to_string());
+        return Some(tool.split('@').next().unwrap_or(tool).to_string());
     }
     let uri = binding.get("uri").and_then(Value::as_str)?;
     let rest = uri.strip_prefix("geomcp://")?;
     let (_, tool) = rest.split_once('/')?;
+    // `walk-service-area@0.2.0` names a version of the skill; the node has the
+    // skill, not one entry per version.
+    let tool = tool.split('@').next().unwrap_or(tool);
     (!tool.is_empty()).then(|| tool.to_string())
+}
+
+/// The card id as a node knows it: `gc:data/osm-bus-stops` → `gh.data.osm-bus-stops`.
+///
+/// The platform's ids are `gc:<type>/<name>`; the nodes' registry uses
+/// `gh.<type>.<name>` (doubles as a DNS-safe name). Both sides mean the same
+/// card, and the nodes only answer to their spelling.
+pub fn sdk_id(card_id: &str) -> String {
+    format!(
+        "gh.{}",
+        card_id
+            .strip_prefix("gc:")
+            .unwrap_or(card_id)
+            .replace('/', ".")
+    )
+}
+
+/// Import the cards a peer publishes (`catalog.cards`).
+///
+/// A peer may only publish cards bound to itself: anything pointing at another
+/// node is rejected rather than trusted, which is what keeps one node from
+/// speaking for another. Cards replace an existing card with the same id, so a
+/// re-import is a refresh, not a duplicate.
+pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
+    let call = execute(node, serde_json::json!({ "skill": "catalog.cards", "params": {} }));
+    if !call.ok {
+        return Err(call.error.unwrap_or_else(|| "the node refused the call".into()));
+    }
+    // A node returns its catalogue inside the execute envelope: `outputs.cards`
+    // for the OGE bridge, `geocards` for nodes that follow the SDK's naming, and
+    // a plain `cards` for the simplest implementations.
+    let cards = call
+        .result
+        .get("outputs")
+        .and_then(|o| o.get("cards"))
+        .or_else(|| call.result.get("geocards"))
+        .or_else(|| call.result.get("cards"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut imported = 0usize;
+    let mut rejected: Vec<String> = Vec::new();
+
+    let mut state = store.state.lock().expect("store lock");
+    for raw in cards {
+        let id = raw
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_string();
+        let bound_here = raw
+            .get("invocable")
+            .and_then(|i| i.get("binding"))
+            .and_then(|b| b.get("uri"))
+            .and_then(Value::as_str)
+            .map(|uri| uri.starts_with(&format!("geomcp://{}/", node.id)))
+            .unwrap_or(false);
+        if !bound_here {
+            rejected.push(format!("{id}: bound to another node"));
+            continue;
+        }
+        let checked = crate::cards::check_card(&raw);
+        let Some(card) = checked.card else {
+            let first = checked
+                .checks
+                .iter()
+                .find(|c| c.severity == "error")
+                .map(|c| c.message.clone())
+                .unwrap_or_else(|| "invalid card".into());
+            rejected.push(format!("{id}: {first}"));
+            continue;
+        };
+        match state
+            .cards
+            .iter()
+            .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            Some(index) => state.cards[index] = card,
+            None => state.cards.push(card),
+        }
+        imported += 1;
+    }
+    store.save(&state).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "node": node.id,
+        "imported": imported,
+        "rejected": rejected,
+    }))
 }
 
 #[cfg(test)]
@@ -165,17 +301,21 @@ mod tests {
     }
 
     #[test]
-    fn nodes_come_from_the_environment() {
-        // The environment is process-wide; set it once for this test.
-        std::env::set_var(
-            "GH_NODES",
-            r#"[{"id":"ggpg","url":"http://127.0.0.1:9","label":"GGPG"}]"#,
-        );
+    fn peers_come_from_the_environment_and_get_a_default_oauth_free_key_lookup() {
+        // The environment is process-wide; this test owns these variables.
+        std::env::set_var("GH_PEERS", "ggpg=http://127.0.0.1:9");
+        std::env::set_var("GH_NODES", r#"[{"id":"tmp","url":"http://127.0.0.1:8","label":"T"}]"#);
+        std::env::set_var("GH_NODE_KEY_GGPG", "secret-key");
         let nodes = configured();
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].id, "ggpg");
-        assert_eq!(find("ggpg").unwrap().url, "http://127.0.0.1:9");
+        let ids: Vec<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+        assert!(ids.contains(&"ggpg") && ids.contains(&"tmp"), "{ids:?}");
+        let ggpg = find("ggpg").unwrap();
+        assert_eq!(ggpg.url, "http://127.0.0.1:9");
+        assert_eq!(ggpg.key.as_deref(), Some("secret-key"));
         assert!(find("nope").is_none());
+        std::env::remove_var("GH_PEERS");
         std::env::remove_var("GH_NODES");
+        std::env::remove_var("GH_NODE_KEY_GGPG");
     }
 }
+
