@@ -235,15 +235,45 @@ async fn unknown_routes_say_they_are_not_ported() {
 }
 
 #[tokio::test]
-async fn cards_and_nodes_are_empty_but_shaped() {
+async fn the_seeded_catalogue_is_served_and_searchable() {
     let f = fixture();
-    let (_, _, cards) = send(
+    let (status, _, body) = send(
         &f.app,
         Request::builder().uri("/api/cards").body(Body::empty()).unwrap(),
     )
     .await;
-    assert!(cards["results"].is_array());
-    assert!(cards["concepts"].is_array());
+    assert_eq!(status, StatusCode::OK);
+    let cards = body["cards"].as_array().unwrap();
+    assert!(cards.len() >= 30, "seeded cards: {}", cards.len());
+    assert!(body["concepts"].is_array());
+    assert!(cards.iter().all(|c| c.get("level").is_some()), "every card carries its level");
+
+    // A keyword that the catalogue's summaries use returns a subset, best first.
+    let (_, _, searched) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/cards?q=flood")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let hits = searched["cards"].as_array().unwrap();
+    assert!(!hits.is_empty(), "flood should match seeded cards");
+    assert!(hits.len() <= cards.len());
+
+    // Filters are honoured: only data cards come back.
+    let (_, _, data_only) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/cards?type=data&view=list")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    for card in data_only["cards"].as_array().unwrap() {
+        assert_eq!(card["type"], "data");
+        assert!(card.get("discoverable").is_some());
+    }
 
     let (_, _, nodes) = send(
         &f.app,
@@ -260,6 +290,7 @@ async fn cards_and_nodes_are_empty_but_shaped() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "unknown card");
 }
+
 // ── cards ────────────────────────────────────────────────────────────────
 
 fn platform_card() -> Value {

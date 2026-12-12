@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod cards;
 pub mod collab;
+pub mod retrieval;
 pub mod error;
 pub mod store;
 pub mod value;
@@ -196,15 +197,39 @@ async fn create_card(
     Ok(Json(result.to_json()))
 }
 
-/// Cards are opaque JSON in this slice: the seed and the registry search are
-/// ported next, and until then the API must not pretend it has results.
-async fn list_cards(State(store): State<Shared>) -> Json<Value> {
-    let state = store.state.lock().expect("store lock");
-    Json(json!({
-        "results": state.cards,
-        "concepts": [],
-        "related": [],
-    }))
+/// `GET /api/cards`: keyword + concept search over the seeded catalogue.
+///
+/// `view=list` returns the tile projection, exactly like the TypeScript server,
+/// so the list page keeps its small payload.
+async fn list_cards(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref());
+    let mut query_values = serde_json::Map::new();
+    for key in ["q", "type", "source", "level", "theme"] {
+        if let Some(value) = query.get(key) {
+            let parsed = if key == "level" {
+                value
+                    .parse::<u64>()
+                    .map(|n| json!(n))
+                    .unwrap_or(Value::Null)
+            } else {
+                json!(value)
+            };
+            query_values.insert(key.to_string(), parsed);
+        }
+    }
+    let (results, concepts, related) =
+        retrieval::search_cards(&store, &Value::Object(query_values), user.as_ref());
+    let list = query.get("view").map(|v| v == "list").unwrap_or(false);
+    let cards: Vec<Value> = if list {
+        results.iter().map(retrieval::list_view).collect()
+    } else {
+        results
+    };
+    Json(json!({ "cards": cards, "concepts": concepts, "related": related }))
 }
 
 async fn get_card(

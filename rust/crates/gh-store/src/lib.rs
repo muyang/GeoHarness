@@ -17,6 +17,8 @@ use gh_core::{new_id, now_iso, Project, ProjectMember, ProjectRole, Session, Use
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod seed;
+
 /// Everything the server persists.
 ///
 /// The typed fields are the ones this slice already implements; everything else
@@ -105,7 +107,15 @@ impl State {
     /// The first-run state: nothing registered, and a settings block shaped like
     /// the TypeScript default so the UI's settings panel finds what it expects.
     pub fn fresh() -> Self {
+        let seed = seed::seed();
+        let mut extra = BTreeMap::new();
+        extra.insert("concepts".to_string(), Value::Array(seed.concepts.clone()));
+        extra.insert("geo".to_string(), seed.geo.clone());
+        extra.insert("studyArea".to_string(), seed.study_area.clone());
         Self {
+            cards: seed.cards.clone(),
+            nodes: seed.nodes.clone(),
+            extra,
             settings: serde_json::json!({
                 "llm": { "enabled": false, "provider": "anthropic", "model": "", "effort": "medium", "maxAttempts": 3 },
                 "planning": { "knownCardsOnly": true, "useKg": true, "validateBeforeRun": true, "askBeforeAssume": true },

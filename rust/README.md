@@ -10,7 +10,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | 状态文件（`data/store.json`）读写，未知字段原样保留 | ✅ |
 | `GET /api/health` | ✅ |
 | `POST /api/auth/register` · `login` · `logout` · `GET /api/auth/me` | ✅ |
-| `GET /api/cards` · `/api/cards/:id` · `GET /api/nodes`（当前为空态） | ⚠️ 形状对，数据未接种子 |
+| `GET /api/cards`（关键词 + 概念检索、过滤、`view=list`） | ✅ 37 张种子卡片 |
+| `GET /api/cards/:id` · `GET /api/nodes` | ⚠️ 形状对，详情字段未补全 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
 | `GET`/`POST /api/projects`、`PUT`/`DELETE /api/projects/:id`、`GET /api/projects/stats` | ✅（请求 workspace 时返回 501） |
@@ -52,6 +53,22 @@ scripts/sync-geonexus-core.sh /path/to/GeoNexusSDK-Rs
 
 为什么不用 git 依赖：本机 cargo 取不到 github.com（`git ls-remote` 能连，cargo 的
 fetch 超时），而且构建不该依赖远端可用。
+
+## 跑起来（前端 + Rust 服务）
+
+```bash
+npm install                 # 只需一次
+scripts/dev-rust.sh         # Rust 服务 8787 + Vite 8188
+# 打开 http://127.0.0.1:8188
+```
+
+Vite 把 `/api` 代理到 `API_PORT`（默认 8787），所以浏览器里看到的数据来自 Rust 服务。
+脚本会自动找 `ld-wrapper.sh`（本机链接器修复），健康机器上该分支不生效。
+
+首屏是注册页：第一个账号自动成为管理员。注册后进入工作台，产品市场显示 37 张种子卡片。
+
+**注意**：工作台挂着 MapLibre 地图，需要 WebGL2。无头浏览器要加
+`--enable-unsafe-swiftshader --use-angle=swiftshader`，否则地图组件抛错、整页空白。
 
 ## 运行
 
@@ -98,6 +115,16 @@ crates/
   几秒，表现为登录超时——这是实测踩到的坑，不是理论顾虑。
 - **不知道的 JSON 保留，不知道的路由报 501**：宁可"明确未实现"，也不要
   "看起来实现了但悄悄丢数据"。
+
+## 种子数据
+
+`rust/crates/gh-store/seed/seed.json` 由 TypeScript 的 `server/seed.ts` 导出，二进制启动时内嵌加载：
+
+```bash
+npx tsx scripts/dump-seed.ts     # 重新生成（37 卡片 / 47 概念）
+```
+
+这样目录只有一份定义；重新敲一遍 400 行卡片定义迟早会漂移。
 
 ## 后续
 
