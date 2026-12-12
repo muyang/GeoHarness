@@ -633,3 +633,78 @@ async fn sessions_are_listed_per_project_and_can_be_deleted() {
     let (_, _, list) = send(&f.app, with_cookie("GET", "/api/conversations", &cookie, None)).await;
     assert_eq!(list["sessions"].as_array().unwrap().len(), 0);
 }
+
+// ── knowledge, goals, counters ──────────────────────────────────────────
+
+#[tokio::test]
+async fn kg_returns_the_concept_registry() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/kg").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let concepts = body["concepts"].as_array().unwrap();
+    assert!(concepts.len() >= 40, "concepts: {}", concepts.len());
+    assert!(concepts.iter().all(|c| c.get("id").is_some() && c.get("label").is_some()));
+}
+
+#[tokio::test]
+async fn goals_need_a_session_and_include_the_open_ones() {
+    let f = fixture();
+    let (status, _, _) = send(
+        &f.app,
+        Request::builder().uri("/api/goals").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/goals", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let goals = body["goals"].as_array().unwrap();
+    assert!(goals.len() >= 50, "goals: {}", goals.len());
+    // Static templates carry labels; open goals are derived from data cards.
+    assert!(goals.iter().any(|g| g["composite"] == true || g["indicator"] == true));
+    assert!(goals.iter().any(|g| g.get("open").is_some()), "no open goals derived");
+    assert!(goals
+        .iter()
+        .filter(|g| g.get("open").is_some())
+        .all(|g| g["id"].as_str().unwrap().starts_with("kg:")));
+}
+
+#[tokio::test]
+async fn runs_summary_counts_what_the_project_has() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/runs/summary", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["toAccept"], 0);
+    assert_eq!(body["mine"], 0);
+}
+
+#[tokio::test]
+async fn card_detail_carries_the_level_and_the_empty_social_side() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/cards/gc%3Adata%2Fs1-flood-mask")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], "gc:data/s1-flood-mask");
+    assert!(body["level"].as_u64().unwrap() >= 1);
+    assert!(body["live"].is_null());
+    assert_eq!(body["usedBy"], 0);
+    assert_eq!(body["reviews"].as_array().unwrap().len(), 0);
+    assert!(body["owner"].is_null());
+}

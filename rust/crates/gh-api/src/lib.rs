@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod cards;
 pub mod collab;
+pub mod knowledge;
 pub mod retrieval;
 pub mod error;
 pub mod store;
@@ -36,6 +37,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
         .route("/api/nodes", get(list_nodes))
+        .route("/api/kg", get(kg_concepts))
+        .route("/api/goals", get(list_goals))
+        .route("/api/runs/summary", get(runs_summary))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
         .route("/api/projects/{id}", axum::routing::put(update_project).delete(delete_project))
@@ -234,17 +238,20 @@ async fn list_cards(
 
 async fn get_card(
     State(store): State<Shared>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let state = store.state.lock().expect("store lock");
-    state
+    let found = state
         .cards
         .iter()
         .chain(state.user_cards.iter())
         .find(|card| card.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        .cloned()
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("unknown card"))
+        .cloned();
+    drop(state);
+    let card = found.ok_or_else(|| ApiError::not_found("unknown card"))?;
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref());
+    Ok(Json(knowledge::card_detail(&store, user.as_ref(), &card)))
 }
 
 async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
@@ -452,6 +459,29 @@ async fn delete_conversation(
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
     Ok(Json(collab::delete(&store, &user, &id)?))
+}
+
+
+// ── knowledge and counters ───────────────────────────────────────────────
+
+async fn kg_concepts(State(store): State<Shared>) -> Json<Value> {
+    Json(knowledge::concepts(&store))
+}
+
+async fn list_goals(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(json!({ "goals": knowledge::goal_choices(&store) })))
+}
+
+async fn runs_summary(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header(&headers),
+        gh_core::ProjectRole::Viewer,
+    )?;
+    Ok(Json(knowledge::runs_summary(&store, &user, &project.id)))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

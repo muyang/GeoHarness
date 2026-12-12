@@ -11,7 +11,9 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/health` | ✅ |
 | `POST /api/auth/register` · `login` · `logout` · `GET /api/auth/me` | ✅ |
 | `GET /api/cards`（关键词 + 概念检索、过滤、`view=list`） | ✅ 37 张种子卡片 |
-| `GET /api/cards/:id` · `GET /api/nodes` | ⚠️ 形状对，详情字段未补全 |
+| `GET /api/cards/:id`（level / live / usedBy / reviews / owner） | ✅（`movement` 策略未移植） |
+| `GET /api/kg` · `GET /api/goals` · `GET /api/runs/summary` | ✅ |
+| `GET /api/nodes` | ⚠️ 形状对，节点为空 |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
 | `GET`/`POST /api/projects`、`PUT`/`DELETE /api/projects/:id`、`GET /api/projects/stats` | ✅（请求 workspace 时返回 501） |

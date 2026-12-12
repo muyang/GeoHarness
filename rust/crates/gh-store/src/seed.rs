@@ -23,6 +23,9 @@ pub struct Seed {
     pub nodes: Vec<Value>,
     #[serde(default)]
     pub geo: Value,
+    /// The static goal templates (labels live in prose, so they are dumped).
+    #[serde(default)]
+    pub goals: Vec<Value>,
 }
 
 pub fn seed() -> &'static Seed {

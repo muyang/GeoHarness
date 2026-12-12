@@ -11,6 +11,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CARDS, CONCEPTS, GEO, NODES, STUDY_AREA } from '../server/seed.ts';
+import { GOALS } from '../server/planner/taskparse.ts';
 
 const out = new URL('../rust/crates/gh-store/seed/seed.json', import.meta.url).pathname;
 const payload = {
@@ -19,8 +20,17 @@ const payload = {
   concepts: CONCEPTS,
   nodes: NODES,
   geo: GEO,
+  // The static goal templates: the Rust port computes the open ones from the
+  // catalogue, but these labels are prose and belong to one definition.
+  goals: Object.entries(GOALS).map(([id, g]) => ({
+    id,
+    label: g.label,
+    indicator: !!g.indicator,
+    composite: id.startsWith('composite.'),
+    semantic: g.outputs[0]?.semantic ?? null,
+  })),
 };
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(payload));
 const kb = (JSON.stringify(payload).length / 1024).toFixed(1);
-console.log(`seed: ${CARDS.length} cards, ${CONCEPTS.length} concepts, ${NODES.length} nodes -> ${out} (${kb} KB)`);
+console.log(`seed: ${CARDS.length} cards, ${CONCEPTS.length} concepts, ${NODES.length} nodes, ${payload.goals.length} goals -> ${out} (${kb} KB)`);
