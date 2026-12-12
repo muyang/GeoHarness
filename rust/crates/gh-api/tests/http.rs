@@ -1,0 +1,262 @@
+//! End-to-end checks over the HTTP surface, in-process (no port, no network).
+
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use gh_api::{app, store::SharedState};
+use gh_store::State;
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    app: axum::Router,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.json");
+    let store = std::sync::Arc::new(SharedState::new(State::fresh(), path));
+    Fixture { _dir: dir, app: app(store) }
+}
+
+async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, header::HeaderMap, Value) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, headers, body)
+}
+
+fn json_request(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn cookie_of(headers: &header::HeaderMap) -> Option<String> {
+    headers
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::to_string)
+}
+
+#[tokio::test]
+async fn health_is_public_and_cheap() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/health").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["adapter"], "local");
+}
+
+#[tokio::test]
+async fn register_signs_the_user_in_and_hides_the_hash() {
+    let f = fixture();
+    let (status, headers, body) = send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["name"], "ann");
+    assert_eq!(body["user"]["role"], "admin", "first account administers");
+    assert!(body["user"].get("passwordHash").is_none());
+    assert!(body["user"].get("password_hash").is_none());
+    assert_eq!(body["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(body["projects"][0]["myRole"], "owner");
+    assert_eq!(body["projects"][0]["members"][0]["name"], "ann");
+
+    let cookie = cookie_of(&headers).expect("session cookie");
+    assert!(cookie.starts_with("gh_session="), "{cookie}");
+    assert!(!cookie.ends_with('='), "token must not be empty");
+}
+
+#[tokio::test]
+async fn session_cookie_identifies_the_caller() {
+    let f = fixture();
+    let (_, headers, _) = send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+    let cookie = cookie_of(&headers).unwrap();
+
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/auth/me")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["user"]["name"], "ann");
+}
+
+#[tokio::test]
+async fn anonymous_me_is_empty_not_an_error() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/auth/me").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["user"].is_null());
+    assert_eq!(body["firstRun"], true);
+    assert_eq!(body["projects"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn duplicate_names_are_rejected_case_insensitively() {
+    let f = fixture();
+    let body = serde_json::json!({ "name": "Ann", "password": "correct horse" });
+    let (first, _, _) = send(&f.app, json_request("POST", "/api/auth/register", body.clone())).await;
+    assert_eq!(first, StatusCode::OK);
+
+    let (status, _, body) = send(&f.app, json_request("POST", "/api/auth/register", body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "user name taken");
+}
+
+#[tokio::test]
+async fn short_passwords_are_rejected_with_the_typescript_message() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "short"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "password: at least 8 characters");
+}
+
+#[tokio::test]
+async fn wrong_password_is_unauthorized() {
+    let f = fixture();
+    send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+
+    let (status, _, body) = send(
+        &f.app,
+        json_request("POST", "/api/auth/login", serde_json::json!({
+            "name": "ann", "password": "wrong horse"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "wrong user name or password");
+}
+
+#[tokio::test]
+async fn login_then_logout_ends_the_session() {
+    let f = fixture();
+    send(
+        &f.app,
+        json_request("POST", "/api/auth/register", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+    let (status, headers, _) = send(
+        &f.app,
+        json_request("POST", "/api/auth/login", serde_json::json!({
+            "name": "ann", "password": "correct horse"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie_of(&headers).unwrap();
+
+    let (status, headers, _) = send(
+        &f.app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/auth/logout")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cleared = headers.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+
+    // The token is gone from the session list, so replaying it no longer works.
+    let (_, _, body) = send(
+        &f.app,
+        Request::builder()
+            .uri("/api/auth/me")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(body["user"].is_null());
+}
+
+#[tokio::test]
+async fn unknown_routes_say_they_are_not_ported() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/board").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(body["error"], "not ported yet");
+}
+
+#[tokio::test]
+async fn cards_and_nodes_are_empty_but_shaped() {
+    let f = fixture();
+    let (_, _, cards) = send(
+        &f.app,
+        Request::builder().uri("/api/cards").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert!(cards["results"].is_array());
+    assert!(cards["concepts"].is_array());
+
+    let (_, _, nodes) = send(
+        &f.app,
+        Request::builder().uri("/api/nodes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert!(nodes["nodes"].is_array());
+
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/cards/nope").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "unknown card");
+}

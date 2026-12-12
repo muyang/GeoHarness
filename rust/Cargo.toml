@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/gh-core", "crates/gh-store", "crates/gh-api", "crates/gh-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+scrypt = "0.11"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+
+# scrypt is memory-hard: in an unoptimised build a single hash takes seconds,
+# which turns every sign-in into a timeout. Optimise just the hashing crates.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

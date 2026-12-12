@@ -1,0 +1,79 @@
+# GeoHarness server — Rust 重写
+
+TypeScript 服务端（`server/`，约 1.5 万行）的 Rust 实现，保持与现有前端和
+Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动**。
+
+## 现状
+
+| 能力 | 状态 |
+|---|---|
+| 状态文件（`data/store.json`）读写，未知字段原样保留 | ✅ |
+| `GET /api/health` | ✅ |
+| `POST /api/auth/register` · `login` · `logout` · `GET /api/auth/me` | ✅ |
+| `GET /api/cards` · `/api/cards/:id` · `GET /api/nodes`（当前为空态） | ⚠️ 形状对，数据未接种子 |
+| 其余约 115 个 `/api/*` 路由 | ⛔ 返回 `501 {"error":"not ported yet"}` |
+
+`501` 是刻意的：客户端收到 `404` 会以为"这个功能不存在"，而 `501` 明确表示
+"还没移植"，日志和排查不会误导。
+
+## 兼容性约定（都是为了能直接替换 TypeScript 服务）
+
+1. **同一份状态文件**。字段名、类型、原子写入（`<file>.tmp` → rename）都照搬；
+   未建模的字段走 `#[serde(flatten)] extra` 原样回写，Rust 服务不会因为不认识
+   某个字段就把它丢掉。
+2. **同一套口令格式**。`scrypt$<salt hex>$<hash hex>`，参数是 Node
+   `scryptSync` 的默认值（N=16384, r=8, p=1, 32 字节）。老部署的用户无需重置口令。
+3. **同一个会话 cookie**。`gh_session`，HttpOnly + SameSite=Lax，14 天；服务端只存
+   token 的 SHA-256。
+4. **同一个错误体**。`{"error": "..."}`，状态码沿用原实现的 400/401/404/409。
+
+## 运行
+
+```bash
+cd rust
+cargo run -p gh-server           # 默认 127.0.0.1:8765
+PORT=8899 GH_STORE=/tmp/state.json cargo run -p gh-server
+cargo test                       # 18 项：8 单元 + 10 HTTP 集成
+```
+
+环境变量：`PORT`、`HOST`、`GH_STORE`（状态文件路径，默认 `data/store.json`）、
+`GH_AREA`（`/api/health` 里的研究区名）、`GH_ADAPTER`。
+
+### 本机（macOS）特有的构建问题
+
+这台机器的 `xcrun` 坏了、SDK 在 `/Volumes/mac/...`，直接 `cargo build` 会在
+**链接阶段**失败。用仓库根的 `ld-wrapper.sh` 绕过：
+
+```bash
+SDK=/Volumes/mac/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk
+export RUSTFLAGS="-C linker=$PWD/../.rust-toolchain/ld-wrapper.sh \
+  -C link-arg=-syslibroot -C link-arg=$SDK \
+  -C link-arg=-platform_version -C link-arg=macos -C link-arg=10.12 -C link-arg=15.5"
+```
+
+换一台正常机器不需要这段。
+
+## 目录
+
+```
+crates/
+├── gh-core/    领域类型：User / Project / Session、id 与时间格式、会话有效期
+├── gh-store/   状态文件：加载、原子保存、用户与项目操作
+├── gh-api/     HTTP：axum 路由、认证、错误体
+└── gh-server/  二进制入口（geoharness）
+```
+
+## 设计取舍
+
+- **`gh-api` 用 `std::sync::Mutex` 包状态**：每个请求的处理是短小的同步段，
+  没有跨 `await` 持锁。状态文件很小（KB 级），直接在请求里写盘，暂不引入
+  异步存储层；等并发上来再换。
+- **scrypt 在 dev profile 里单独开 `opt-level = 3`**：未优化的 scrypt 单次哈希要
+  几秒，表现为登录超时——这是实测踩到的坑，不是理论顾虑。
+- **不知道的 JSON 保留，不知道的路由报 501**：宁可"明确未实现"，也不要
+  "看起来实现了但悄悄丢数据"。
+
+## 后续
+
+按依赖顺序推进：种子数据与卡片检索 → 项目/会话 → workspace 与执行器 →
+协作（board）→ 其余路由。每块都以"TypeScript 的响应能对上"验收。

@@ -1,0 +1,17 @@
+[package]
+name = "gh-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "geoharness"
+path = "src/main.rs"
+
+[dependencies]
+gh-api = { path = "../gh-api" }
+gh-store = { path = "../gh-store" }
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

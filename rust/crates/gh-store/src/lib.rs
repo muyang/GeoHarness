@@ -1,0 +1,238 @@
+//! The single JSON state file, read and written the way `server/store.ts` does.
+//!
+//! Compatibility rules, all of them load-bearing:
+//!
+//! * unknown keys are preserved (`#[serde(flatten)] extra`), so a Rust server can
+//!   read a state file written by the TypeScript server and write it back without
+//!   dropping fields it does not model yet;
+//! * writes go to `<file>.tmp` and are renamed over the target — the same
+//!   crash-safe pattern, so a half-written state never replaces a good one;
+//! * a missing file is an empty state, not an error (first run).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use gh_core::{new_id, now_iso, Project, ProjectMember, ProjectRole, Session, User};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Everything the server persists.
+///
+/// The typed fields are the ones this slice already implements; everything else
+/// is kept in `extra` so nothing is lost across a save.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub users: Vec<User>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub sessions: Vec<Session>,
+    #[serde(default)]
+    pub conversations: Vec<Value>,
+    #[serde(default)]
+    pub cards: Vec<Value>,
+    #[serde(default)]
+    pub user_cards: Vec<Value>,
+    #[serde(default)]
+    pub nodes: Vec<Value>,
+    #[serde(default)]
+    pub settings: Value,
+    #[serde(default)]
+    pub metrics: Value,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreError::Io(e) => write!(f, "store io: {e}"),
+            StoreError::Json(e) => write!(f, "store json: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<std::io::Error> for StoreError {
+    fn from(value: std::io::Error) -> Self {
+        StoreError::Io(value)
+    }
+}
+
+impl From<serde_json::Error> for StoreError {
+    fn from(value: serde_json::Error) -> Self {
+        StoreError::Json(value)
+    }
+}
+
+/// Where the state lives: `$GH_STORE`, else `data/store.json` under the cwd.
+pub fn default_path() -> PathBuf {
+    std::env::var_os("GH_STORE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("data/store.json"))
+}
+
+impl State {
+    /// Load, or start empty when the file does not exist yet.
+    pub fn load(path: &Path) -> Result<Self, StoreError> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::fresh()),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// The first-run state: nothing registered, and a settings block shaped like
+    /// the TypeScript default so the UI's settings panel finds what it expects.
+    pub fn fresh() -> Self {
+        Self {
+            settings: serde_json::json!({
+                "llm": { "enabled": false, "provider": "anthropic", "model": "", "effort": "medium", "maxAttempts": 3 },
+                "planning": { "knownCardsOnly": true, "useKg": true, "validateBeforeRun": true, "askBeforeAssume": true },
+                "map": { "service": "geolibre", "geomcp": "geomcp://localhost:8765", "basemap": "osm", "displayCrs": "EPSG:3857" },
+                "locale": { "replyInInputLanguage": true, "crossLingualSearch": true, "metadataFallback": true }
+            }),
+            metrics: serde_json::json!({}),
+            ..Self::default()
+        }
+    }
+
+    /// Write to `<path>.tmp` then rename, so readers never see a partial file.
+    pub fn save(&self, path: &Path) -> Result<(), StoreError> {
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        let bytes = serde_json::to_vec(self)?;
+        let tmp = path.with_extension(format!(
+            "{}tmp",
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!("{e}."))
+                .unwrap_or_default()
+        ));
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn find_user_by_name(&self, name: &str) -> Option<&User> {
+        let needle = name.trim().to_lowercase();
+        self.users
+            .iter()
+            .find(|u| u.name.to_lowercase() == needle)
+    }
+
+    pub fn user_by_id(&self, id: &str) -> Option<&User> {
+        self.users.iter().find(|u| u.id == id)
+    }
+
+    /// The projects a user belongs to (`myProjects` in TypeScript).
+    pub fn projects_of(&self, user_id: &str) -> Vec<&Project> {
+        self.projects
+            .iter()
+            .filter(|p| p.members.iter().any(|m| m.user_id == user_id))
+            .collect()
+    }
+
+    /// Register a user and their personal project. Returns the new user.
+    pub fn add_user(&mut self, name: &str, password_hash: String) -> User {
+        let created_at = now_iso();
+        // The first account administers the deployment; everyone after is a member.
+        let role = if self.users.is_empty() {
+            gh_core::Role::Admin
+        } else {
+            gh_core::Role::Member
+        };
+        let user = User {
+            id: new_id("u"),
+            name: name.to_string(),
+            password_hash,
+            role,
+            created_at: created_at.clone(),
+            plan: None,
+        };
+        self.projects.push(Project {
+            id: new_id("p"),
+            name: format!("{name}'s project"),
+            description: None,
+            members: vec![ProjectMember {
+                user_id: user.id.clone(),
+                role: ProjectRole::Owner,
+            }],
+            created_at,
+            llm: None,
+            quota: None,
+            workspace_id: None,
+        });
+        self.users.push(user.clone());
+        user
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_is_an_empty_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::load(&dir.path().join("nope.json")).unwrap();
+        assert!(state.users.is_empty());
+        assert!(state.settings.get("llm").is_some());
+    }
+
+    #[test]
+    fn save_reload_round_trips_and_keeps_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data/store.json");
+        let mut state = State::fresh();
+        state.add_user("ann", "scrypt$aa$bb".into());
+        state.extra.insert(
+            "somethingFromTheFuture".into(),
+            serde_json::json!({ "keep": true }),
+        );
+        state.save(&path).unwrap();
+
+        let back = State::load(&path).unwrap();
+        assert_eq!(back.users.len(), 1);
+        assert_eq!(back.users[0].name, "ann");
+        assert_eq!(back.extra["somethingFromTheFuture"]["keep"], true);
+        assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn first_user_is_admin_and_gets_a_project() {
+        let mut state = State::fresh();
+        let ann = state.add_user("ann", "h".into());
+        let bob = state.add_user("bob", "h".into());
+        assert_eq!(ann.role, gh_core::Role::Admin);
+        assert_eq!(bob.role, gh_core::Role::Member);
+        assert_eq!(state.projects.len(), 2);
+        assert_eq!(state.projects_of(&ann.id).len(), 1);
+        assert_eq!(state.projects_of(&bob.id).len(), 1);
+    }
+
+    #[test]
+    fn lookup_is_case_insensitive_without_trimming_stored_names() {
+        let mut state = State::fresh();
+        state.add_user("Ann Lee", "h".into());
+        assert!(state.find_user_by_name("ann lee").is_some());
+        assert!(state.find_user_by_name("  ANN LEE ").is_some());
+        assert_eq!(state.users[0].name, "Ann Lee");
+    }
+}
