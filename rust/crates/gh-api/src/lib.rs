@@ -52,6 +52,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/diagnose", post(diagnose_endpoint))
         .route("/api/runs", get(list_runs).post(create_run))
         .route("/api/runs/{id}", get(get_run))
+        .route("/api/jobs/{id}", get(get_job))
         .route("/api/runs/{id}/review", post(review_run))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
@@ -669,6 +670,31 @@ async fn create_run(
     let session = body.get("sessionId").and_then(Value::as_str);
     let run = executor::execute_plan(&store, &plan, &task, &user, &project, session)
         .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?;
+
+    // The client asks for a job and polls it. There is no queue here: the run is
+    // already finished, so the job is returned complete. The same shape keeps the
+    // client's polling path exercised instead of special-casing the server.
+    if body.get("async").and_then(Value::as_bool).unwrap_or(false) {
+        let job = json!({
+            "id": gh_core::new_id("job"),
+            "kind": "run",
+            "status": "done",
+            "createdAt": gh_core::now_iso(),
+            "finishedAt": gh_core::now_iso(),
+            "items": [{ "label": "", "runId": run.get("id") }],
+            "runId": run.get("id"),
+        });
+        let mut state = store.state.lock().expect("store lock");
+        state
+            .extra
+            .entry("jobs".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("jobs is an array")
+            .push(job.clone());
+        store.save(&state)?;
+        return Ok(Json(json!({ "job": job })));
+    }
     Ok(Json(run))
 }
 
@@ -804,6 +830,28 @@ async fn import_peer(
         // The peer's own words, and 502: the failure is upstream, not in the request.
         Err(message) => Err(ApiError::new(502, format!("{id}: {message}"))),
     }
+}
+
+
+/// `GET /api/jobs/:id`: a job the client is polling, with the runs it produced.
+async fn get_job(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let state = store.state.lock().expect("store lock");
+    let job = state
+        .extra
+        .get("jobs")
+        .and_then(Value::as_array)
+        .and_then(|jobs| {
+            jobs.iter()
+                .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .cloned()
+        })
+        .ok_or_else(|| ApiError::not_found("unknown job"))?;
+    Ok(Json(json!({ "job": job })))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

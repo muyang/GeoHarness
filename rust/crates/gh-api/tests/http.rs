@@ -1048,3 +1048,32 @@ async fn diagnosing_an_offline_node_explains_it() {
     assert!(body["cause"]["en"].as_str().unwrap().contains("node"));
     assert!(!body["suggestions"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn an_async_run_returns_a_finished_job_that_can_be_polled() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({
+            "plan": plan, "task": task, "async": true
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let job = &body["job"];
+    assert_eq!(job["status"], "done");
+    let job_id = job["id"].as_str().unwrap().to_string();
+    assert_eq!(job["items"][0]["runId"], job["runId"]);
+
+    let (status, _, polled) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/jobs/{job_id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled}");
+    assert_eq!(polled["job"]["id"], job_id.as_str());
+    assert_eq!(polled["job"]["status"], "done");
+}
