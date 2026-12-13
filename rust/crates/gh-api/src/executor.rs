@@ -86,6 +86,30 @@ fn now() -> String {
     gh_core::now_iso()
 }
 
+/// The outputs a node returned, by port name.
+///
+/// A GeoMCP result carries the skill's outputs one level down
+/// (`result.outputs.outputs.<port>`); nodes that answer with the output map
+/// directly are accepted too, since that is the shape the SDK documents.
+fn node_outputs(result: &Value) -> Map<String, Value> {
+    let envelope = result.get("outputs");
+    let inner = envelope
+        .and_then(|o| o.get("outputs"))
+        .or_else(|| result.get("outputs"));
+    let Some(map) = inner.and_then(Value::as_object) else {
+        return Map::new();
+    };
+    // The envelope also carries "checks"; outputs are what the card declares.
+    let mut ports = Map::new();
+    for (name, value) in map {
+        if name == "checks" {
+            continue;
+        }
+        ports.insert(name.clone(), value.clone());
+    }
+    ports
+}
+
 /// The node a card runs on, from its binding (`geomcp://node/tool`) or provider.
 fn node_of(card: &Value) -> String {
     let binding = card
@@ -135,6 +159,8 @@ fn card_by_id(store: &Shared, id: &str) -> Option<Value> {
 struct StepOutcome {
     evidence: Value,
     ok: bool,
+    /// The step's outputs by port name, taken from the node's answer.
+    ports: Map<String, Value>,
 }
 
 /// One step: resolve inputs, invoke, record what happened.
@@ -142,6 +168,7 @@ fn run_step(
     store: &Shared,
     step: &Value,
     task: &Value,
+    run_id: &str,
     nodes: &[String],
     produced: &std::collections::HashMap<String, Map<String, Value>>,
 ) -> StepOutcome {
@@ -166,6 +193,7 @@ fn run_step(
                 "error": "card is not in the catalogue",
             }),
             ok: false,
+            ports: Map::new(),
         };
     };
     let version = card.get("version").and_then(Value::as_str).unwrap_or("").to_string();
@@ -217,6 +245,7 @@ fn run_step(
                 "error": format!("Required input not connected: {}", missing.join(", ")),
             }),
             ok: false,
+            ports: Map::new(),
         };
     }
 
@@ -247,6 +276,7 @@ fn run_step(
                 },
             }),
             ok: false,
+            ports: Map::new(),
         };
     }
 
@@ -265,6 +295,7 @@ fn run_step(
                 "error": format!("No URL is configured for node {node}."),
             }),
             ok: false,
+            ports: Map::new(),
         };
     };
     let Some(skill) = crate::node::skill_of(&card) else {
@@ -280,6 +311,7 @@ fn run_step(
                 "error": "The card's binding names no GeoMCP skill.".to_string(),
             }),
             ok: false,
+            ports: Map::new(),
         };
     };
     let mut params_payload = step
@@ -321,10 +353,22 @@ fn run_step(
         call.insert("params".into(), Value::Object(params));
         Value::Object(call)
     } else {
+        // Operator skills read `inputs` (artifact objects, not names) and write
+        // into `out_dir` on the node. Both processes see the same filesystem
+        // here; a remote node would receive its own path scheme.
+        let runs_root = std::env::var("GH_RUNS_DIR").unwrap_or_else(|_| {
+            format!("{}/data/runs", std::env::current_dir().unwrap_or_default().display())
+        });
+        let out_dir = format!("{runs_root}/{run_id}/{step_id}");
+        // The node validates a skill's required inputs against the request's
+        // `params` object, so `inputs` and `out_dir` live inside it — the card's
+        // own parameters travel alongside them.
+        let mut skill_params = params_payload.clone();
+        skill_params.insert("inputs".into(), Value::Object(resolved.clone()));
+        skill_params.insert("out_dir".into(), json!(out_dir));
         json!({
             "skill": skill,
-            "inputs": Value::Object(resolved.clone()),
-            "params": Value::Object(params_payload.clone()),
+            "params": Value::Object(skill_params),
         })
     };
     let call = crate::node::execute(&node_config, payload);
@@ -342,17 +386,25 @@ fn run_step(
                 "error": call.error.unwrap_or_else(|| "the node refused the call".to_string()),
             }),
             ok: false,
+            ports: Map::new(),
         };
     }
-    let mut node_outputs = Map::new();
-    node_outputs.insert("result".to_string(), call.result.clone());
+    let ports = node_outputs(&call.result);
+    let evidence_outputs = if ports.is_empty() {
+        let mut raw = Map::new();
+        raw.insert("result".to_string(), call.result.clone());
+        raw
+    } else {
+        ports.clone()
+    };
     StepOutcome {
         evidence: json!({
             "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
             "status": "ok", "startedAt": started, "finishedAt": now(),
-            "checks": checks, "outputs": node_outputs,
+            "checks": checks, "outputs": evidence_outputs,
         }),
         ok: true,
+        ports,
     }
 }
 
@@ -371,6 +423,7 @@ pub fn execute_plan(
         .cloned()
         .unwrap_or_default();
     let ordered = order(&steps)?;
+    let run_id = gh_core::new_id("run");
     let nodes = registered_nodes(store);
     let started = now();
     let began = std::time::Instant::now();
@@ -387,40 +440,21 @@ pub fn execute_plan(
         else {
             continue;
         };
-        let outcome = run_step(store, step, task, &nodes, &produced);
+        let outcome = run_step(store, step, task, &run_id, &nodes, &produced);
         if outcome.ok {
-            let mut ports = Map::new();
-            let card = card_by_id(
-                store,
-                step.get("cardId").and_then(Value::as_str).unwrap_or(""),
-            );
-            if let Some(card) = card {
-                for port in card
-                    .get("invocable")
-                    .and_then(|i| i.get("outputs"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(name) = port.get("name").and_then(Value::as_str) {
-                        ports.insert(
-                            name.to_string(),
-                            json!({ "uri": format!("run:{id}.{name}"), "summary": name }),
-                        );
-                    }
-                }
-            }
-            produced.insert(id.clone(), ports);
+            // What the node returned becomes the step's ports, so the next step
+            // receives the artifact itself (a path, a style, a table) rather than
+            // a name it cannot open.
+            produced.insert(id.clone(), outcome.ports.clone());
         } else {
             failed = true;
         }
         evidence.push(outcome.evidence);
     }
 
-    let id = gh_core::new_id("run");
     let wall_ms = began.elapsed().as_millis() as u64;
     let run = json!({
-        "id": id,
+        "id": run_id,
         "taskId": task.get("id"),
         "planId": plan.get("id"),
         "status": if failed { "failed" } else { "succeeded" },

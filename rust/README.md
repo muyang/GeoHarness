@@ -15,7 +15,7 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `GET /api/kg` · `GET /api/goals` · `GET /api/runs/summary` | ✅ |
 | `POST /api/tasks/parse`（规则解析：目标匹配、区域、时段、输出与验收） | ⚠️ 无地名解析、无复合/追问 |
 | `POST /api/plan`（契约规划：按语义绑卡、连线、报告问题） | ⚠️ 无校验器全集、无回退/修复、无 LLM |
-| `POST /api/runs` · `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/review` | ⚠️ 生命周期与证据齐全，执行需要已注册节点（本构建没有） |
+| `POST /api/runs` · `GET /api/runs` · `GET /api/runs/:id` · `POST /api/runs/:id/review` | ✅ 在真实节点上跑通完整链路 |
 | `POST /api/plan/validate`（结构校验：卡片、端口、连线、DAG、任务缺口） | ⚠️ 无时序/CRS/可用性校验 |
 | `POST /api/diagnose`（失败诊断，规则子集） | ⚠️ 只覆盖本构建会产生的失败，无 LLM |
 | `GET /api/nodes`（配置节点 + 实时健康探测） | ✅ |
@@ -192,6 +192,28 @@ run  → s1 gc:operator/ggpg-layer node: ggpg
 `geo.health` 与 `geo.capabilities` 无需凭证；**所有 `geo.execute` 都需要**（节点返回 2011）。所以真跑起来只差一个 key。
 
 节点已声明的 skill：`layer.get`、`spectral-index`、`wbt`（342 个 WhiteboxTools 工具）、`job.status`、`place.*`（gazetteer）、`harvest.*`、`catalog.cards`、`catalog.knowledge`。
+
+### 执行链路（已跑通）
+
+一个三步计划在真实节点上的结果：
+
+```
+s1 gc:data/osm-bus-stops   @ gh-data-01    -> ok    (layer.get, 1343 个要素)
+s2 gc:operator/choropleth  @ gh-compute-01 -> ok    (读 s1 的 path，写 map.json)
+s3 gc:skill/uncertainty-note @ gh-compute-01 -> ok  (读 s1 的表)
+运行: succeeded
+```
+
+要接通这三步，需要**四件**对齐（都踩过）：
+
+1. 数据卡一律走 `layer.get`，卡片名放 `geocards`、区域放 `spatial`；
+2. 卡片 id 两套写法：`gc:data/x` ↔ `gh.data.x`；
+3. skill 名要剥掉版本后缀（`choropleth@1.0.2` → `choropleth`）；
+4. **算子参数要嵌在 `params` 里**（`params.params` 才是节点校验的对象），
+   且必须带 `out_dir`；上一步的产物按**真实路径**传给下一步，而不是占位引用。
+
+OGE 卡片同样跑通：`gc:data/oge.mexico-mainland @ oge -> ok`，返回的是 OGE 表达式引用
+（`service.getFeatureCollection("mexico_mainland")`），不是像素——符合 OGE 桥的设计。
 
 ## 校验与诊断
 
