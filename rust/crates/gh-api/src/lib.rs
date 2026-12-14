@@ -92,6 +92,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/favorites", get(list_favorites))
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
         .route("/api/cases", get(list_cases_live))
+        .route("/api/cases/{id}/task", post(case_task))
         .route("/api/board", get(board_list).post(board_create))
         .route("/api/board/{id}", get(board_detail).patch(board_patch))
         .route("/api/board/{id}/claim", post(board_claim))
@@ -1006,6 +1007,13 @@ async fn plan_task(
     if task.is_null() {
         return Err(ApiError::bad_request("task is required"));
     }
+    // Reproducing a case means replaying its recipe with the reader's slots — not
+    // inventing a plan for the same question, which would be a different case.
+    if let Some(case_id) = task.get("caseId").and_then(Value::as_str) {
+        if let Some(replay) = reproduce_case(&store, case_id, &task)? {
+            return Ok(Json(replay));
+        }
+    }
     let mut view = planner::plan_task(&store, &task);
 
     // When the contract planner cannot complete a plan, a configured model may
@@ -1841,6 +1849,70 @@ async fn list_cases(State(store): State<Shared>, headers: HeaderMap) -> Result<J
 
 
 
+
+/// Rebuild a case's plan, applying the task's slot values.
+///
+/// Returns `None` when the case is unknown or unpublished: the caller then plans
+/// from scratch, which is the honest fallback rather than a plan that pretends to
+/// be the case.
+fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<Value>, ApiError> {
+    let card = {
+        let state = store.lock();
+        state
+            .user_cards
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(case_id))
+            .cloned()
+    };
+    let Some(card) = card else { return Ok(None) };
+    if card.get("status").and_then(Value::as_str) != Some("public") {
+        return Ok(None);
+    }
+    let case = card
+        .get("extensions")
+        .and_then(|e| e.get("case"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut steps = case
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    // `s2.distance` names one parameter of one step; anything else is not a slot.
+    if let Some(overrides) = task.get("params").and_then(Value::as_object) {
+        for (key, value) in overrides {
+            let Some((step_id, name)) = key.split_once('.') else { continue };
+            for step in steps.iter_mut() {
+                if step.get("id").and_then(Value::as_str) != Some(step_id) {
+                    continue;
+                }
+                if let Some(params) = step.get_mut("params").and_then(Value::as_object_mut) {
+                    if params.contains_key(name) {
+                        params.insert(name.to_string(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+    let plan = json!({
+        "id": gh_core::new_id("p"),
+        "origin": "case",
+        "caseId": case_id,
+        "attempt": 1,
+        "assumptions": [],
+        "steps": steps,
+    });
+    let validation = validator::validate_plan(store, &plan, Some(task));
+    Ok(Some(json!({
+        "plan": plan,
+        "checks": validation.get("checks").cloned().unwrap_or(json!([])),
+        "ready": validation.get("ok").cloned().unwrap_or(json!(false)),
+    })))
+}
+
 /// `POST /api/runs/{id}/publish`: turn a run that worked into a case.
 ///
 /// A case is not a TaskSpec. A TaskSpec is one instance — this area, this period —
@@ -1931,6 +2003,31 @@ async fn publish_run(
                 .unwrap_or_default()
         })
         .collect();
+    // A step's scalar parameters are what a reader may legitimately change while
+    // the recipe stays the same: `s2.distance` is a slot, the step order is not.
+    let slots: Vec<Value> = steps
+        .iter()
+        .flat_map(|step| {
+            let step_id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            step.get("params")
+                .and_then(Value::as_object)
+                .map(|params| {
+                    params
+                        .iter()
+                        .filter(|(_, v)| v.is_number() || v.is_boolean() || v.is_string())
+                        .map(|(name, value)| {
+                            json!({
+                                "key": format!("{step_id}.{name}"),
+                                "type": if value.is_number() { "number" } else if value.is_boolean() { "boolean" } else { "string" },
+                                "default": value,
+                                "label": { "en": format!("{step_id}.{name}"), "zh-CN": format!("{step_id}.{name}") },
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
     let card = json!({
         "id": id,
         "version": "1.0.0",
@@ -1969,6 +2066,7 @@ async fn publish_run(
                 "goal": task.get("goal"),
                 "nodes": nodes,
                 "deliverables": deliverables,
+                "params": slots,
             }
         },
         "evaluation": { "runs": 1, "accepted": if status == "accepted" { 1 } else { 0 } },
@@ -2016,7 +2114,11 @@ async fn list_cases_live(
             let nodes = case.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
             let area = case.get("area").and_then(|a| a.get("value")).cloned().unwrap_or(Value::Null);
             let time = case.get("time").and_then(|t| t.get("value")).cloned().unwrap_or(Value::Null);
-            let mut params: Vec<Value> = Vec::new();
+            let mut params: Vec<Value> = case
+                .get("params")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if let Some(bbox) = area.get("bbox").and_then(Value::as_array) {
                 params.push(json!({
                     "key": "area",
@@ -2070,6 +2172,75 @@ async fn list_cases_live(
         .collect();
     drop(names);
     Ok(Json(json!(cases)))
+}
+
+
+/// `POST /api/cases/{id}/task`: a TaskSpec for this case, with the reader's slots.
+///
+/// The case decides what may change; everything else is carried from the run that
+/// demonstrated it. The task remembers `caseId`, so the planner reproduces the
+/// recipe instead of inventing a new one.
+async fn case_task(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let card = {
+        let state = store.lock();
+        state
+            .user_cards
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .cloned()
+    }
+    .ok_or_else(|| ApiError::not_found("unknown case"))?;
+    if card.get("status").and_then(Value::as_str) != Some("public") {
+        return Err(ApiError::new(400, "this case is not published"));
+    }
+    let case = card
+        .get("extensions")
+        .and_then(|e| e.get("case"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let overrides = body.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut area = case.get("area").cloned().unwrap_or(Value::Null);
+    let mut time = case.get("time").cloned().unwrap_or(Value::Null);
+    for (key, value) in &overrides {
+        if key == "area" {
+            if let Some(value_obj) = area.as_object_mut() {
+                value_obj.insert("value".into(), value.clone());
+            }
+        } else if key == "period" {
+            let start = value.as_str().unwrap_or("");
+            if let Some(value_obj) = time.as_object_mut() {
+                value_obj.insert("value".into(), json!({ "start": start, "end": start }));
+            }
+        }
+    }
+    let task = json!({
+        "id": gh_core::new_id("t"),
+        "utterance": card
+            .get("discoverable")
+            .and_then(|d| d.get("name"))
+            .and_then(|n| n.get("zh-CN"))
+            .or_else(|| card.get("discoverable").and_then(|d| d.get("name")).and_then(|n| n.get("en")))
+            .cloned()
+            .unwrap_or(json!("case")),
+        "goal": case.get("goal").cloned().unwrap_or(json!({
+            "value": Value::Null,
+            "status": "assumption",
+            "blocking": true
+        })),
+        "area": area,
+        "time": time,
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": [],
+        "caseId": card.get("id"),
+        "params": overrides,
+    });
+    Ok(Json(json!({ "task": task })))
 }
 
 /// `GET /api/files/{*path}`: previews and result files written by the nodes.
