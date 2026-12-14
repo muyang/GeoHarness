@@ -128,7 +128,7 @@ pub fn area(store: &Shared, selection: &Selection, lang: &str) -> Option<Value> 
                     let name = place
                         .get("name_en")
                         .and_then(Value::as_str)
-                        .unwrap_or(&code)
+                        .unwrap_or(code.as_str())
                         .to_string();
                     return Some(area_value(name, &single, bbox, selection));
                 }
