@@ -21,6 +21,7 @@ pub mod plan_llm;
 pub mod planner;
 pub mod retrieval;
 pub mod diagnose;
+pub mod composite;
 pub mod contract;
 pub mod error;
 pub mod files;
@@ -823,6 +824,20 @@ async fn parse_task(
                 "task": task,
                 "followUp": true,
                 "changed": changed,
+            })));
+        }
+    }
+
+    // A compound question is several questions: each part gets its own task, so
+    // each gets its own area, period and checks.
+    if body.get("prev").and_then(Value::as_object).is_none() {
+        let parts = composite::tasks(&store, &utterance, lang, &map);
+        if parts.len() > 1 {
+            let first = parts[0].clone();
+            return Ok(Json(json!({
+                "task": first,
+                "parts": parts,
+                "followUp": false,
             })));
         }
     }

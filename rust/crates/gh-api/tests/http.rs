@@ -2243,3 +2243,69 @@ async fn a_new_question_ignores_the_previous_task() {
     assert_eq!(body["followUp"], false, "a new question must not inherit the old area");
     assert_ne!(body["task"]["id"], "task_prev");
 }
+
+// ── compound questions ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_compound_question_becomes_one_task_per_part() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "武汉的人口密度；内罗毕的人口密度",
+            "lang": "zh-CN"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parts = body["parts"].as_array().expect("parts");
+    assert_eq!(parts.len(), 2, "{body}");
+    assert_eq!(parts[0]["utterance"], "武汉的人口密度");
+    assert_eq!(parts[1]["utterance"], "内罗毕的人口密度");
+    assert_ne!(parts[0]["id"], parts[1]["id"]);
+    assert_eq!(body["task"]["id"], parts[0]["id"], "the first part is also `task`");
+}
+
+#[tokio::test]
+async fn a_single_question_has_no_parts() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "how many bus stops are there in Wuhan",
+            "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("parts").is_none(), "one question is one task");
+    assert_eq!(body["followUp"], false);
+}
+
+#[tokio::test]
+async fn a_follow_up_is_not_split_into_parts() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "now do 2023；and also 2024",
+            "lang": "en",
+            "prev": {
+                "id": "task_prev",
+                "utterance": "population density in Wuhan",
+                "goal": { "value": "indicator.population_density", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": { "name": "Wuhan", "bbox": [113.69, 29.97, 115.07, 31.36] }, "status": "explicit", "source": "user", "blocking": false },
+                "time": { "value": { "start": "2020-01-01", "end": "2020-12-31" }, "status": "explicit", "source": "user", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "params": { "value": {}, "status": "missing", "blocking": false }
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("parts").is_none(), "a continuation edits one task: {body}");
+    assert_eq!(body["followUp"], true);
+}
