@@ -24,6 +24,7 @@ pub mod diagnose;
 pub mod contract;
 pub mod error;
 pub mod files;
+pub mod followup;
 pub mod executor;
 /// A process-wide lock for tests that change the environment.
 ///
@@ -813,6 +814,19 @@ async fn parse_task(
     }
     let map = planner::MapContext::from_json(body.get("map"));
     let lang = body.get("lang").and_then(Value::as_str);
+
+    // A follow-up edits the previous task instead of starting a new one: same
+    // goal, one field replaced, everything else carried over.
+    if let Some(previous) = body.get("prev").filter(|p| p.is_object()) {
+        if let Some((task, changed)) = followup::apply(&store, previous, &utterance, lang, &map) {
+            return Ok(Json(json!({
+                "task": task,
+                "followUp": true,
+                "changed": changed,
+            })));
+        }
+    }
+
     let mut task = planner::parse_task_rules(&store, &utterance, &map, lang);
 
     // The gazetteer fills the area when the request names a place: a resolved

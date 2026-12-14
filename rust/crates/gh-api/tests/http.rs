@@ -2185,3 +2185,61 @@ async fn without_a_gazetteer_the_lookup_says_why() {
         "the reason must name what is missing: {error}"
     );
 }
+
+// ── follow-ups ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_follow_up_edits_the_previous_task() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "now do 2023",
+            "lang": "en",
+            "prev": {
+                "id": "task_prev",
+                "lang": "en",
+                "utterance": "population density in Wuhan",
+                "goal": { "value": "indicator.population_density", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": { "name": "Wuhan", "bbox": [113.69, 29.97, 115.07, 31.36] }, "status": "explicit", "source": "user", "blocking": false },
+                "time": { "value": { "start": "2020-01-01", "end": "2020-12-31" }, "status": "explicit", "source": "user", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "params": { "value": {}, "status": "missing", "blocking": false }
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["followUp"], true);
+    assert_eq!(body["changed"][0], "time");
+    assert_eq!(body["task"]["time"]["value"]["start"], "2023-01-01");
+    assert_eq!(body["task"]["area"]["value"]["name"], "Wuhan", "the area carries over");
+    assert_eq!(body["task"]["goal"]["value"], "indicator.population_density");
+}
+
+#[tokio::test]
+async fn a_new_question_ignores_the_previous_task() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "how many bus stops are there",
+            "lang": "en",
+            "prev": {
+                "id": "task_prev",
+                "utterance": "population density in Wuhan",
+                "goal": { "value": "indicator.population_density", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": { "name": "Wuhan", "bbox": [113.69, 29.97, 115.07, 31.36] }, "status": "explicit", "source": "user", "blocking": false },
+                "time": { "value": null, "status": "assumption", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "params": { "value": {}, "status": "missing", "blocking": false }
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["followUp"], false, "a new question must not inherit the old area");
+    assert_ne!(body["task"]["id"], "task_prev");
+}
