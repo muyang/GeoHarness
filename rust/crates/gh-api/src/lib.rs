@@ -11,6 +11,7 @@ pub mod cards;
 pub mod acquire;
 pub mod aliases;
 pub mod board;
+pub mod bridges;
 pub mod collab;
 pub mod interpret;
 pub mod kg;
@@ -2021,16 +2022,58 @@ async fn kg_stats(State(store): State<Shared>, headers: HeaderMap) -> Result<Jso
     Ok(Json(kg::layers(&store, None)["platform"].clone()))
 }
 
-/// `GET /api/kg/bridges`: cross-layer edges. The geo layer needs the GeoKG node,
-/// so there are none — and the reason is part of the answer.
+/// `GET /api/kg/bridges`: the edges that join the two layers.
+///
+/// The GeoKG node reports which entity types it holds; this catalogue says which
+/// concept each type stands for. An unmapped type gets no edge — an invented
+/// bridge between two knowledge bases is worse than an unbridged pair, because it
+/// looks like a fact.
 async fn kg_bridges(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
-    Ok(Json(json!({
-        "cross": [],
-        "entities": [],
-        "stats": { "cross": 0, "entities": 0 },
-        "reason": "the GeoKG node needs a credential this deployment does not have",
-    })))
+    let Some(geokg) = node::find("geokg") else {
+        return Ok(Json(json!({
+            "cross": [],
+            "entities": [],
+            "stats": { "cross": 0, "entities": 0 },
+            "reason": "no GeoKG node is configured",
+        })));
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        let call = node::execute(&geokg, json!({ "skill": "kg.stats", "params": {} }));
+        if !call.ok {
+            return Err(call.error.unwrap_or_else(|| "kg.stats failed".into()));
+        }
+        let outputs = call
+            .result
+            .get("outputs")
+            .cloned()
+            .unwrap_or_else(|| call.result.clone());
+        Ok(outputs.get("outputs").cloned().unwrap_or(outputs))
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the lookup could not be scheduled"))?;
+
+    match outcome {
+        Ok(stats) => {
+            let types = stats
+                .get("types")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let (cross, entities) = bridges::edges_for(&types, 5);
+            Ok(Json(json!({
+                "cross": cross,
+                "entities": entities,
+                "stats": { "cross": cross.len(), "entities": entities.len() },
+            })))
+        }
+        Err(error) => Ok(Json(json!({
+            "cross": [],
+            "entities": [],
+            "stats": { "cross": 0, "entities": 0 },
+            "reason": error,
+        }))),
+    }
 }
 
 /// `GET /api/kg/geo/entity/{id}`: one GeoKG entity. The node refuses without a

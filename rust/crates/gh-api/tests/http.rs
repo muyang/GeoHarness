@@ -1377,8 +1377,14 @@ async fn kg_stats_and_bridges_say_what_the_graph_holds() {
     assert!(stats["nodes"].as_u64().unwrap() > 80);
 
     let (_, _, bridges) = send(&f.app, with_cookie("GET", "/api/kg/bridges", &cookie, None)).await;
-    assert_eq!(bridges["stats"]["cross"], 0);
-    assert!(bridges["reason"].as_str().unwrap().contains("GeoKG"));
+    // Either the node answered (mapped types produce cross edges) or it did not,
+    // and then the reason must say so — an empty list alone would be ambiguous.
+    let stats = &bridges["stats"];
+    if stats["cross"].as_u64().unwrap_or(0) == 0 {
+        assert!(bridges.get("reason").is_some(), "a zero must be explained: {bridges}");
+    } else {
+        assert!(bridges["cross"].as_array().unwrap().iter().all(|e| e["x"] == true));
+    }
 }
 
 // ── model providers ─────────────────────────────────────────────────────
