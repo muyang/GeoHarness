@@ -2378,8 +2378,9 @@ async fn a_question_that_does_not_point_back_ignores_the_last_run() {
 async fn searching_a_canonical_concept_finds_cards_tagged_with_its_alias() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
-    // A card that carries the node's word for surface water.
-    let (status, _, created) = send(
+    // A card that carries the node's word for surface water: this exercises the
+    // acquire path too, but only the search result is asserted here.
+    let (status, _, _) = send(
         &f.app,
         with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
             "semantic": "water.surface",
