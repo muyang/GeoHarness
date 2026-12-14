@@ -156,7 +156,23 @@ pub fn capabilities(node: &Node) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
-/// `geo.health`: liveness and the node's self-checks.
+/// `geo.describe`: the cards a node publishes, with their full contracts.
+///
+/// Public: a node answers this without a credential, which is what lets a peer's
+/// catalogue be browsed before anyone decides to run it.
+pub fn describe(node: &Node) -> Result<Value, String> {
+    let transport = StdHttpTransport::with_timeout(Duration::from_secs(30));
+    let client = match &node.key {
+        Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
+        None => GeoMcpClient::new(&node.url, &transport),
+    };
+    client
+        .describe(geonexus_core::Json::object(Vec::<(String, geonexus_core::Json)>::new()))
+        .map(|json| value::from_sdk(&json))
+        .map_err(|e| e.to_string())
+}
+
+/// `geo.capabilities`: liveness and the node's self-checks.
 pub fn health(node: &Node) -> Result<Value, String> {
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(10));
     let client = GeoMcpClient::new(&node.url, &transport);
@@ -192,6 +208,96 @@ pub fn skill_of(card: &Value) -> Option<String> {
     (!tool.is_empty()).then(|| tool.to_string())
 }
 
+/// A node's GeoCard, in the platform's dialect.
+///
+/// The two shapes differ on purpose: a node publishes `geocard_version` with a
+/// flat `name`/`description`; this platform's cards carry `discoverable` and a
+/// `gc:<type>/<name>` id. A peer's cards are converted once on import, so the
+/// catalogue, the search and the marketplace only ever see one dialect.
+pub fn from_geonode_card(raw: &Value, node: &Node) -> Option<Value> {
+    let sdk = raw.get("id").and_then(Value::as_str)?;
+    // `gh.data.ggpg.worldpop-1km-2020` → `gc:data/ggpg.worldpop-1km-2020`
+    let local = sdk.strip_prefix("gh.")?;
+    let (kind, name) = local.split_once('.')?;
+    let platform_type = match raw.get("type").and_then(Value::as_str).unwrap_or(kind) {
+        "data" | "model" | "skill" | "agent" | "workflow" | "knowledge" => {
+            raw.get("type").and_then(Value::as_str).unwrap_or(kind)
+        }
+        "compute" => "operator",
+        _ => "data",
+    };
+    let text = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let keywords: Vec<String> = raw
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    // A tag that is a GeoKG concept ("population.count") is used as one.
+    let concepts: Vec<String> = keywords
+        .iter()
+        .filter(|tag| tag.contains('.') && !tag.contains('/'))
+        .cloned()
+        .collect();
+    let bbox = raw
+        .get("spatial")
+        .and_then(|s| s.get("bbox"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let mut discoverable = serde_json::json!({
+        "name": { "en": text("name").unwrap_or_else(|| name.to_string()) },
+        "summary": { "en": text("description").unwrap_or_else(|| text("name").unwrap_or_default()) },
+        "provider": { "id": node.id, "name": node.label, "node": node.id },
+        "topics": [],
+        "concepts": concepts,
+        "keywords": keywords,
+    });
+    if !bbox.is_null() {
+        discoverable["coverage"] = serde_json::json!({ "bbox": bbox });
+    }
+    if let Some(license) = text("license") {
+        discoverable["license"] = serde_json::json!(license);
+    }
+
+    Some(serde_json::json!({
+        "id": format!("gc:{kind}/{name}"),
+        "version": raw
+            .get("geocard_version")
+            .and_then(Value::as_str)
+            .map(|v| if v.contains('.') && v.matches('.').count() >= 2 { v.to_string() } else { format!("{v}.0") })
+            .unwrap_or_else(|| "1.0.0".to_string()),
+        "type": platform_type,
+        "source": "public",
+        "status": "public",
+        "discoverable": discoverable,
+        "invocable": {
+            "binding": {
+                "protocol": "geomcp",
+                "uri": format!("geomcp://{}/{name}", node.id),
+            },
+            "auth": "public",
+            "inputs": [],
+            "outputs": [{
+                "name": "value",
+                "kind": if keywords.iter().any(|k| k == "raster") { "raster" } else { "vector" },
+                "semantic": concepts.first().cloned().unwrap_or_else(|| "data.generic".to_string()),
+            }],
+            "params": [],
+        },
+        "evaluation": { "runs": 0, "ratings": 0 },
+    }))
+}
+
 /// The card id as a node knows it: `gc:data/osm-bus-stops` → `gh.data.osm-bus-stops`.
 ///
 /// The platform's ids are `gc:<type>/<name>`; the nodes' registry uses
@@ -216,7 +322,46 @@ pub fn sdk_id(card_id: &str) -> String {
 pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
     let call = execute(node, serde_json::json!({ "skill": "catalog.cards", "params": {} }));
     if !call.ok {
-        return Err(call.error.unwrap_or_else(|| "the node refused the call".into()));
+        // A node that serves a public `geo.describe` but refuses the keyed
+        // `catalog.cards` still publishes its cards: read them that way, and
+        // convert them, rather than reporting an empty catalogue.
+        let described = describe(node)?;
+        let cards = described
+            .get("geocards")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if cards.is_empty() {
+            return Err(call.error.unwrap_or_else(|| "the node refused the call".into()));
+        }
+        let mut state = store.state.lock().expect("store lock");
+        let mut imported = 0usize;
+        let mut rejected: Vec<String> = Vec::new();
+        for raw in &cards {
+            match from_geonode_card(raw, node) {
+                Some(card) => {
+                    let id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    match state
+                        .cards
+                        .iter()
+                        .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                    {
+                        Some(index) => state.cards[index] = card,
+                        None => state.cards.push(card),
+                    }
+                    imported += 1;
+                }
+                None => rejected.push(
+                    raw.get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?")
+                        .to_string()
+                        + ": not a card id this platform can name",
+                ),
+            }
+        }
+        store.save(&state).map_err(|e| e.to_string())?;
+        return Ok(serde_json::json!({ "node": node.id, "imported": imported, "rejected": rejected, "via": "geo.describe" }));
     }
     // A node returns its catalogue inside the execute envelope: `outputs.cards`
     // for the OGE bridge, `geocards` for nodes that follow the SDK's naming, and

@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod cards;
 pub mod collab;
+pub mod kg;
 pub mod knowledge;
 pub mod node;
 pub mod planner;
@@ -42,14 +43,19 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
         .route("/api/nodes", get(list_nodes))
-        .route("/api/nodes/{id}", axum::routing::patch(patch_node))
+        .route("/api/nodes/{id}", axum::routing::patch(patch_node).delete(remove_node))
         .route("/api/nodes/{id}/check", post(check_node))
         .route("/api/nodes/{id}/reload", post(reload_node))
+        .route("/api/nodes/broadcast", post(broadcast_card))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/metrics", get(get_metrics))
         .route("/api/oge/status", get(oge_status))
         .route("/api/oge/account", axum::routing::put(oge_account))
         .route("/api/kg", get(kg_concepts))
+        .route("/api/kg/ontology", get(kg_ontology))
+        .route("/api/kg/layers", get(kg_layers))
+        .route("/api/kg/graph", get(kg_graph))
+        .route("/api/kg/node/{id}", get(kg_node))
         .route("/api/goals", get(list_goals))
         .route("/api/peers/{id}/import", post(import_peer))
         .route("/api/runs/summary", get(runs_summary))
@@ -347,8 +353,25 @@ fn registry_status() -> Value {
 
 /// `GET /api/nodes`: peers with live health, in the shape the Network page reads.
 async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
+    let removed_ids: Vec<String> = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .extra
+            .get("nodeAdmin")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, v)| v.get("removed").and_then(Value::as_bool).unwrap_or(false))
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let mut nodes: Vec<Value> = Vec::new();
     for peer in node::configured() {
+        if removed_ids.iter().any(|id| id == &peer.id) {
+            continue;
+        }
         let probe = tokio::task::spawn_blocking({
             let peer = peer.clone();
             move || node::health(&peer)
@@ -1193,6 +1216,129 @@ async fn oge_account(
         }
     }
     oge_status(State(store), headers).await
+}
+
+
+/// `DELETE /api/nodes/{id}`: take a node out of the network.
+///
+/// Nothing is deleted from the catalogue: the cards a node published stay, with
+/// their provenance, because a finished run's evidence must keep pointing at
+/// something. What changes is that the node leaves the network list.
+async fn remove_node(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin changes the network"));
+    }
+    let hosted = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .cards
+            .iter()
+            .filter(|c| {
+                c.get("invocable")
+                    .and_then(|i| i.get("binding"))
+                    .and_then(|b| b.get("uri"))
+                    .and_then(Value::as_str)
+                    .map(|u| u.starts_with(&format!("geomcp://{id}/")))
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    let mut state = store.state.lock().expect("store lock");
+    let registry = state
+        .extra
+        .entry("nodeAdmin".to_string())
+        .or_insert_with(|| json!({}));
+    let entry = registry
+        .as_object_mut()
+        .expect("nodeAdmin is an object")
+        .entry(id.clone())
+        .or_insert_with(|| json!({}));
+    entry["removed"] = json!(true);
+    entry["by"] = json!(user.name);
+    entry["at"] = json!(gh_core::now_iso());
+    store.save(&state)?;
+    Ok(Json(json!({ "ok": true, "id": id, "withdrawn": hosted })))
+}
+
+/// `POST /api/nodes/broadcast`: which nodes a public card reaches.
+///
+/// Like the TypeScript server, this reports the nodes that would take the card
+/// (the ones answering right now) rather than pushing a copy: publishing to a
+/// node's own registry is that node's decision, not this deployment's.
+async fn broadcast_card(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin broadcasts cards"));
+    }
+    let card_id = body.get("cardId").and_then(Value::as_str).unwrap_or("");
+    let card = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .cards
+            .iter()
+            .chain(state.user_cards.iter())
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(card_id))
+            .cloned()
+    }
+    .ok_or_else(|| ApiError::not_found(format!("unknown card {card_id}")))?;
+    let status = card.get("status").and_then(Value::as_str).unwrap_or("");
+    if status != "public" {
+        return Err(ApiError::bad_request(format!(
+            "only public cards can be broadcast (status: {status})"
+        )));
+    }
+    let mut reached: Vec<String> = Vec::new();
+    for peer in node::configured() {
+        let probe = tokio::task::spawn_blocking({
+            let peer = peer.clone();
+            move || node::health(&peer).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if probe {
+            reached.push(peer.id);
+        }
+    }
+    Ok(Json(json!({ "cardId": card_id, "reached": reached })))
+}
+
+
+/// `GET /api/kg/ontology`: the classes and relations the graph can contain.
+async fn kg_ontology() -> Json<Value> {
+    Json(kg::ontology())
+}
+
+/// `GET /api/kg/layers`: what each layer holds, and whether it can be drawn.
+async fn kg_layers(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(kg::layers(&store)))
+}
+
+/// `GET /api/kg/graph`: the knowledge graph, optionally narrowed by `q`.
+async fn kg_graph(
+    State(store): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    Json(kg::graph(&store, query.get("q").map(String::as_str)))
+}
+
+/// `GET /api/kg/node/{id}`: one node and its neighbourhood.
+async fn kg_node(
+    State(store): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    kg::node_detail(&store, &id)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("unknown node"))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
