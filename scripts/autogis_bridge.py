@@ -135,6 +135,86 @@ def _post(http: httpx.Client, path: str, body: dict) -> dict:
     return response.json()
 
 
+def _read_input(http: httpx.Client, value: str) -> tuple[bytes, str]:
+    """Bytes of a platform file, however it is addressed."""
+    if value.startswith("http://") or value.startswith("https://"):
+        r = httpx.get(value, verify=False, trust_env=False, timeout=120.0)
+        r.raise_for_status()
+        return r.content, value.rsplit("/", 1)[-1] or "input.geojson"
+    # `/api/files/...` is the platform's own address for a run or source file.
+    if value.startswith("/api/files/"):
+        r = httpx.get(f"http://127.0.0.1:{os.environ.get('GH_WEB_PORT', '8188')}{value}",
+                      trust_env=False, timeout=120.0)
+        r.raise_for_status()
+        return r.content, value.rsplit("/", 1)[-1]
+    path = Path(value)
+    if not path.is_file():
+        raise ValueError(f"input {value!r} is not a readable file")
+    return path.read_bytes(), path.name
+
+
+def _upload(http: httpx.Client, value: str) -> str:
+    """Put a platform file on the node and return its `ds_…` id.
+
+    AutoGIS takes data through its own `/v1/datasets`; a platform path means
+    nothing to it. This is the step that makes "platform data → node operator"
+    a real pipeline instead of two systems side by side.
+    """
+    body, name = _read_input(http, value)
+    files = {"file": (name, body, "application/geo+json" if name.endswith(".geojson") else "application/octet-stream")}
+    response = http.post("/v1/datasets", files=files)
+    if response.status_code >= 400:
+        raise RuntimeError(f"upload {name!r}: HTTP {response.status_code} {response.text[:200]}")
+    payload = response.json()
+    dataset_id = payload.get("id") or payload.get("dataset_id")
+    if not dataset_id:
+        raise RuntimeError(f"upload {name!r} returned no id: {payload}")
+    return str(dataset_id)
+
+
+def _upload_geojson(http: httpx.Client, geojson: dict, name: str) -> str:
+    body = json.dumps(geojson).encode()
+    files = {"file": (name, body, "application/geo+json")}
+    response = http.post("/v1/datasets", files=files)
+    if response.status_code >= 400:
+        raise RuntimeError(f"upload {name!r}: HTTP {response.status_code} {response.text[:200]}")
+    payload = response.json()
+    dataset_id = payload.get("id") or payload.get("dataset_id")
+    if not dataset_id:
+        raise RuntimeError(f"upload {name!r} returned no id: {payload}")
+    return str(dataset_id)
+
+
+def _resolve_inputs(http: httpx.Client, inputs: dict) -> dict:
+    """Turn whatever the platform passes into a `ds_…` the node understands.
+
+    A step's output is an object: `path` may point at a file this process cannot
+    read (a node's own filesystem), while `preview.geojson` carries the geometry
+    itself. Both are accepted — the readable file first, the inline geometry
+    when the file is out of reach, `ds_…` passed through untouched.
+    """
+    resolved: dict[str, Any] = {}
+    for key, value in (inputs or {}).items():
+        if isinstance(value, dict):
+            preview = value.get("preview")
+            inline = (preview or {}).get("geojson") if isinstance(preview, dict) else value.get("geojson")
+            path = value.get("path")
+            if isinstance(path, str) and Path(path).is_file():
+                resolved[key] = _upload(http, path)
+            elif isinstance(inline, dict) and inline.get("type") in {"FeatureCollection", "Feature"}:
+                resolved[key] = _upload_geojson(http, inline, f"{key}.geojson")
+            else:
+                raise ValueError(
+                    f"input {key!r} gives neither a readable file nor inline geometry "
+                    f"(path={path!r})"
+                )
+        elif isinstance(value, str) and ("/" in value or value.endswith((".geojson", ".tif", ".tiff", ".json"))):
+            resolved[key] = _upload(http, value)
+        else:
+            resolved[key] = value
+    return resolved
+
+
 # ── skills ──────────────────────────────────────────────────────────────
 
 
@@ -174,8 +254,8 @@ def submit(params: dict, context) -> dict:
     query = str(params.get("query", "")).strip()
     if not query:
         raise ValueError("query is required")
-    inputs = params.get("inputs") or {}
     with client() as http:
+        inputs = _resolve_inputs(http, params.get("inputs") or {})
         return _post(http, "/v1/jobs", {"query": query, "inputs": inputs})
 
 
@@ -196,7 +276,8 @@ def run(params: dict, context) -> dict:
     interval = float(params.get("poll_s", 2))
     started = time.time()
     with client() as http:
-        created = _post(http, "/v1/jobs", {"query": query, "inputs": params.get("inputs") or {}})
+        inputs = _resolve_inputs(http, params.get("inputs") or {})
+        created = _post(http, "/v1/jobs", {"query": query, "inputs": inputs})
         job_id = created.get("job_id")
         if not job_id:
             return {"submitted": created, "status": "unknown"}
@@ -231,6 +312,16 @@ def artifact(params: dict, context) -> dict:
     target = OUT_DIR / f"{job_id}-{artifact_id}{suffix}"
     target.write_bytes(response.content)
     return {"path": str(target), "bytes": len(response.content)}
+
+
+def upload(params: dict, context) -> dict:
+    """Upload one platform file and return the node's dataset id."""
+    value = str(params.get("path", "")).strip()
+    if not value:
+        raise ValueError("path is required")
+    with client() as http:
+        dataset_id = _upload(http, value)
+    return {"dataset_id": dataset_id}
 
 
 def dataset(params: dict, context) -> dict:
@@ -401,6 +492,7 @@ def main() -> None:
     node.register_skill(name="autogis.health", handler=health, description="AutoGIS liveness", input_schema={"required": []})
     node.register_skill(name="autogis.dataset", handler=dataset, description="Download one demo dataset", input_schema={"required": ["name"]})
     node.register_skill(name="autogis.demo", handler=demo, description="Precomputed demo (case 1 or 2)", input_schema={"required": []})
+    node.register_skill(name="autogis.upload", handler=upload, description="Upload a platform file as a dataset", input_schema={"required": ["path"]})
     node.register_skill(name="autogis.submit", handler=submit, description="Submit an analysis job", input_schema={"required": ["query"]})
     node.register_skill(name="autogis.job", handler=job, description="Poll a job", input_schema={"required": ["job_id"]})
     node.register_skill(name="autogis.run", handler=run, description="Submit and wait for the result", input_schema={"required": ["query"]})
