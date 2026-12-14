@@ -188,7 +188,23 @@ pub fn search_cards(
             .and_then(Value::as_str)
             .filter(|t| *t != "all"),
     };
-    let terms = parsed.q.map(tokenize).unwrap_or_default();
+    let mut terms = parsed.q.map(tokenize).unwrap_or_default();
+
+    // Alias expansion: a node's word for a concept ("water.river") and this
+    // catalogue's word ("water.surface") must find the same cards. The alias
+    // table is curated, so this adds synonyms — never an equivalence claim.
+    {
+        let mut extra: Vec<String> = Vec::new();
+        for term in terms.clone() {
+            let canonical = crate::aliases::canonical(&term).unwrap_or(term.as_str()).to_string();
+            for name in crate::aliases::names_of(&canonical) {
+                if !terms.contains(&name) {
+                    extra.push(name);
+                }
+            }
+        }
+        terms.extend(extra);
+    }
 
     // Concept expansion: a query term matched against concept labels pulls in its
     // relatives (recall only — never an equivalence claim).

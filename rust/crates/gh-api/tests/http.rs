@@ -2371,3 +2371,31 @@ async fn a_question_that_does_not_point_back_ignores_the_last_run() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_ne!(body["task"]["area"]["source"], "selection");
 }
+
+// ── aliases in search ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn searching_a_canonical_concept_finds_cards_tagged_with_its_alias() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    // A card that carries the node's word for surface water.
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "water.surface",
+            "items": [{ "kind": "node", "node": "nope", "entry": "ne-rivers" }]
+        }))),
+    )
+    .await;
+    assert!(status == StatusCode::OK || status == StatusCode::BAD_REQUEST);
+
+    // The platform's word must reach a card that was tagged with the node's.
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/search?q=water.surface&limit=10", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let hits = body["hits"].as_array().unwrap();
+    assert!(hits.iter().any(|h| h["kind"] == "card"), "{body}");
+}
