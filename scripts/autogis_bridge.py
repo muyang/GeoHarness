@@ -29,7 +29,10 @@ import httpx
 
 BASE = os.environ.get("GEO_AUTOGIS_URL", "https://8.153.200.144")
 TOKEN_FILE = Path.home() / ".config" / "geonexus" / "autogis.token"
-OUT_DIR = Path(os.environ.get("GEO_AUTOGIS_OUT", "data/autogis"))
+# Files are written where the platform already serves them (`/api/files/sources/…`),
+# so a result is a link the UI can open rather than a path only this process knows.
+OUT_DIR = Path(os.environ.get("GEO_AUTOGIS_OUT", "data/sources/autogis"))
+WEB_PREFIX = "/api/files/sources/autogis"
 
 
 def token() -> str:
@@ -58,6 +61,48 @@ def client() -> httpx.Client:
         timeout=httpx.Timeout(60.0, connect=15.0),
         headers={"Authorization": f"Bearer {token()}"} if token() else {},
     )
+
+
+EXT_BY_KIND = {"vector": ".geojson", "raster": ".tif", "image": ".png", "json": ".json", "table": ".csv"}
+
+
+def _collect(http: httpx.Client, job_id: str, artifacts: list) -> dict:
+    """Download every artifact and shape it as the ports this platform reads."""
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    outputs: dict[str, Any] = {}
+    files: list[dict] = []
+    for art in artifacts or []:
+        art_id = art.get("id")
+        kind = art.get("kind") or "json"
+        if not art_id:
+            continue
+        try:
+            response = http.get(f"/v1/jobs/{urllib.parse.quote(str(job_id))}/artifacts/{urllib.parse.quote(str(art_id))}")
+            if response.status_code >= 400:
+                files.append({"id": art_id, "kind": kind, "error": f"HTTP {response.status_code}"})
+                continue
+        except httpx.HTTPError as error:
+            files.append({"id": art_id, "kind": kind, "error": str(error)[:160]})
+            continue
+        suffix = EXT_BY_KIND.get(kind, ".bin")
+        name = f"{job_id}-{art_id}{suffix}"
+        (OUT_DIR / name).write_bytes(response.content)
+        entry = {"id": art_id, "kind": kind, "file": f"{WEB_PREFIX}/{name}", "bytes": len(response.content)}
+        files.append(entry)
+        # A GeoJSON artifact is inlined: the map can draw it without a second fetch.
+        if kind == "vector":
+            try:
+                parsed = response.json()
+                if isinstance(parsed, dict) and parsed.get("type") in {"FeatureCollection", "Feature"}:
+                    outputs["geojson"] = parsed
+            except ValueError:
+                pass
+        # A preview image is what the map panel can actually show.
+        if kind == "image":
+            outputs["raster"] = entry["file"]
+    if files:
+        outputs["files"] = files
+    return outputs
 
 
 def _require_token() -> None:
@@ -107,12 +152,20 @@ def demo(params: dict, context) -> dict:
         raise ValueError("case must be \"1\" or \"2\"")
     with client() as http:
         result = _post(http, "/v1/demos", {"case": case})
-    return {
-        "case": case,
-        "mode": result.get("mode"),
-        "values": result.get("values"),
-        "datasets": result.get("datasets"),
-    }
+        outputs: dict[str, Any] = {
+            "case": case,
+            "mode": result.get("mode"),
+            "values": result.get("values"),
+            "datasets": result.get("datasets"),
+        }
+        # The datasets are described, not downloaded here: a COG can be tens of
+        # megabytes and the node serves one request at a time, so fetching them
+        # inline would block every other call. `autogis.dataset` fetches one.
+        outputs["files"] = [
+            {"name": d.get("name"), "format": d.get("format"), "download_url": d.get("download_url")}
+            for d in (result.get("datasets") or [])
+        ]
+    return outputs
 
 
 def submit(params: dict, context) -> dict:
@@ -149,7 +202,10 @@ def run(params: dict, context) -> dict:
             state = _get(http, f"/v1/jobs/{urllib.parse.quote(job_id)}")
             status = state.get("status")
             if status in {"succeeded", "failed", "cancelled"}:
-                return {"job_id": job_id, "status": status, "elapsed_s": round(time.time() - started, 1), "result": state.get("result"), "error": state.get("error")}
+                out = {"job_id": job_id, "status": status, "elapsed_s": round(time.time() - started, 1), "result": state.get("result"), "error": state.get("error")}
+                if status == "succeeded":
+                    out.update(_collect(http, job_id, (state.get("result") or {}).get("artifacts") or []))
+                return out
             if status == "needs_input":
                 return {"job_id": job_id, "status": status, "missing": state.get("missing")}
             time.sleep(interval)
@@ -173,6 +229,47 @@ def artifact(params: dict, context) -> dict:
     target = OUT_DIR / f"{job_id}-{artifact_id}{suffix}"
     target.write_bytes(response.content)
     return {"path": str(target), "bytes": len(response.content)}
+
+
+def dataset(params: dict, context) -> dict:
+    """Download one demo dataset (a small vector file, or a named raster)."""
+    case = str(params.get("case", "1"))
+    name = str(params.get("name", "")).strip()
+    if not name:
+        raise ValueError("name is required (e.g. \"zones\")")
+    with client() as http:
+        meta = _post(http, "/v1/demos", {"case": case})
+        items = meta.get("datasets") or []
+        # A dataset is named by `name` or by `id` depending on the release.
+        item = next((d for d in items if str(d.get("name") or d.get("id")) == name), None)
+        if item is None:
+            available = [str(d.get("name") or d.get("id")) for d in items]
+            raise ValueError(f"case {case} has no dataset {name!r}; it has: {available}")
+        url = item.get("download_url")
+        if not url:
+            raise ValueError(f"dataset {name!r} has no download_url")
+        response = http.get(url, timeout=180.0)
+        if response.status_code >= 400:
+            raise RuntimeError(f"download {url}: HTTP {response.status_code}")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    fmt = str(item.get("format") or "").upper()
+    suffix = ".geojson" if fmt == "GEOJSON" else ".tif" if fmt == "COG" else ".bin"
+    filename = f"demo{case}-{name}{suffix}"
+    (OUT_DIR / filename).write_bytes(response.content)
+    out: dict[str, Any] = {
+        "name": name,
+        "format": fmt,
+        "file": f"{WEB_PREFIX}/{filename}",
+        "bytes": len(response.content),
+    }
+    if suffix == ".geojson":
+        try:
+            parsed = response.json()
+            if isinstance(parsed, dict) and parsed.get("type") == "FeatureCollection":
+                out["geojson"] = parsed
+        except ValueError:
+            pass
+    return out
 
 
 # ── cards ───────────────────────────────────────────────────────────────
@@ -213,6 +310,18 @@ CARDS = [
         "skill": "demo",
         "skill_full": "autogis.demo",
         "semantic": "landcover.class",
+    },
+    {
+        "id": "gc:operator/autogis.dataset",
+        "type": "operator",
+        "name": {"en": "AutoGIS: fetch a demo dataset", "zh-CN": "AutoGIS：取演示数据集"},
+        "summary": {
+            "en": "Download one spatial dataset from the precomputed demos (zones, change regions, index rasters).",
+            "zh-CN": "下载预计算演示中的一份空间数据集（分区、变化斑块、指数栅格）。",
+        },
+        "skill": "dataset",
+        "skill_full": "autogis.dataset",
+        "semantic": "cartography.features",
     },
     {
         "id": "gc:operator/autogis.buffer",
@@ -277,6 +386,7 @@ def main() -> None:
 
     node = GeoNode(name=args.name, port=args.port)
     node.register_skill(name="autogis.health", handler=health, description="AutoGIS liveness", input_schema={"required": []})
+    node.register_skill(name="autogis.dataset", handler=dataset, description="Download one demo dataset", input_schema={"required": ["name"]})
     node.register_skill(name="autogis.demo", handler=demo, description="Precomputed demo (case 1 or 2)", input_schema={"required": []})
     node.register_skill(name="autogis.submit", handler=submit, description="Submit an analysis job", input_schema={"required": ["query"]})
     node.register_skill(name="autogis.job", handler=job, description="Poll a job", input_schema={"required": ["job_id"]})
