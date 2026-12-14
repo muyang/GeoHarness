@@ -8,7 +8,9 @@
 
 pub mod auth;
 pub mod cards;
+pub mod board;
 pub mod collab;
+pub mod interpret;
 pub mod kg;
 pub mod llm;
 pub mod knowledge;
@@ -16,6 +18,7 @@ pub mod node;
 pub mod planner;
 pub mod retrieval;
 pub mod diagnose;
+pub mod contract;
 pub mod error;
 pub mod files;
 pub mod executor;
@@ -63,6 +66,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/favorites", get(list_favorites))
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
         .route("/api/cases", get(list_cases))
+        .route("/api/board", get(board_list).post(board_create))
+        .route("/api/board/{id}", get(board_detail).patch(board_patch))
+        .route("/api/board/{id}/claim", post(board_claim))
         .route("/api/resources", get(list_resources))
         .route("/api/expert-skills", get(list_expert_skills))
         .route("/api/plan/repair", post(repair_plan_endpoint))
@@ -758,8 +764,39 @@ async fn parse_task(
     }
     let map = planner::MapContext::from_json(body.get("map"));
     let lang = body.get("lang").and_then(Value::as_str);
-    let task = planner::parse_task_rules(&store, &utterance, &map, lang);
-    Ok(Json(json!({ "task": task, "followUp": false })))
+    let mut task = planner::parse_task_rules(&store, &utterance, &map, lang);
+
+    // A configured model may fill what the rules left open. It runs on the
+    // blocking pool (it is a blocking HTTP call) and every failure is reported
+    // rather than swallowed: the task then stays exactly as the rules left it.
+    let mut llm_error: Option<String> = None;
+    if llm::enabled(&store) {
+        let outcome = tokio::task::spawn_blocking({
+            let store = store.clone();
+            let utterance = utterance.clone();
+            let mut probe = task.clone();
+            move || {
+                let applied = interpret::refine(&store, &mut probe, &utterance);
+                (applied, probe)
+            }
+        })
+        .await;
+        match outcome {
+            Ok((Ok(applied), refined)) => {
+                task = refined;
+                if let Some(interpretation) = task.get_mut("interpretation") {
+                    interpretation["applied"] = json!(applied);
+                }
+            }
+            Ok((Err(error), _)) => llm_error = Some(error),
+            Err(_) => llm_error = Some("the model call could not be scheduled".into()),
+        }
+    }
+    let mut view = json!({ "task": task, "followUp": false });
+    if let Some(error) = llm_error {
+        view["llmError"] = json!(error);
+    }
+    Ok(Json(view))
 }
 
 
@@ -1941,12 +1978,11 @@ async fn list_expert_skills(
 /// `POST /api/plan/repair`: validate, then insert the steps that make the plan
 /// pass.
 ///
-/// The repairs the TypeScript server applies are driven by *contract* issues —
-/// a CRS mismatch, two rasters at different resolutions — and this port's
-/// validator only implements the structural half. So the honest answer is: the
-/// plan comes back validated, with `applied` empty and the repairs that have no
-/// rule behind them named in `unsupported`. Returning a rewritten plan that was
-/// not actually checked would be worse than saying so.
+/// The repairs are driven by contract issues — a CRS mismatch gets a reproject,
+/// two rasters on different grids get an align — and only ever *insert*: a plan
+/// that already runs is never rewritten. A fix whose card is missing from the
+/// catalogue is not attached to the issue in the first place, so `applied` never
+/// names a step that cannot run.
 async fn repair_plan_endpoint(
     State(store): State<Shared>,
     headers: HeaderMap,
@@ -1957,13 +1993,71 @@ async fn repair_plan_endpoint(
     if !plan.is_object() {
         return Err(ApiError::bad_request("plan is required"));
     }
-    let report = validator::validate_plan(&store, &plan, body.get("task"));
+    let task = body.get("task").cloned();
+    let (repaired, applied) = contract::repair(&store, &plan, task.as_ref(), 3);
+    let report = validator::validate_plan(&store, &repaired, task.as_ref());
     Ok(Json(json!({
-        "plan": plan,
-        "applied": [],
+        "plan": repaired,
+        "applied": applied,
         "report": report,
-        "unsupported": ["CRS_MISMATCH", "RESOLUTION_MISMATCH"],
     })))
+}
+
+
+/// `GET /api/board`: the project's task board.
+async fn board_list(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::board_view(&store, &project.id, &user)))
+}
+
+/// `POST /api/board`: create a task, optionally pinned to a task and plan.
+async fn board_create(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::create(&store, &project.id, &user, &body)?))
+}
+
+/// `GET /api/board/{id}`: one task with its events, plan and spec.
+async fn board_detail(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::detail(&store, &project.id, &id, &user)?))
+}
+
+/// `PATCH /api/board/{id}`: title, brief, status, dependencies.
+async fn board_patch(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::patch(&store, &project.id, &id, &user, &body)?))
+}
+
+/// `POST /api/board/{id}/claim`: take it, assign it, or release it.
+async fn board_claim(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::claim(&store, &project.id, &id, &user, &body)?))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

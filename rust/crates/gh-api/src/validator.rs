@@ -6,10 +6,11 @@
 //! exist; its inputs are connected; it is a DAG within the step limit; and the
 //! task has no blocking gap.
 //!
-//! The contract half is not here yet: temporal overlap, CRS compatibility,
-//! value-kind rules and node availability are their own tables in the TypeScript
-//! validator. A plan can therefore be reported `ok` here and still fail when it
-//! runs — the report never claims more than it checked.
+//! The contract half — CRS compatibility, raster resolution, temporal coverage —
+//! lives in `contract.rs` and is folded into this report. What is still not
+//! checked here: value-kind rules between ports, and node availability (that
+//! depends on the network, not the plan). The report never claims more than it
+//! checked.
 
 use serde_json::{json, Map, Value};
 
@@ -212,6 +213,19 @@ pub fn validate_plan(store: &Shared, plan: &Value, task: Option<&Value>) -> Valu
                 passed.insert(step_id.to_string(), json!([]));
             }
         }
+    }
+
+    // The contract half: CRS, resolution and temporal. Kept in its own module
+    // because the rules are value-level, not wiring-level.
+    let contract = crate::contract::issues(&cards, &steps, task);
+    for issue in &contract {
+        if let (Some(step), Some(input)) = (
+            issue.get("stepId").and_then(Value::as_str),
+            issue.get("input").and_then(Value::as_str),
+        ) {
+            edges.insert(format!("{step}.{input}"), json!("incompatible"));
+        }
+        issues.push(issue.clone());
     }
 
     let ok = issues

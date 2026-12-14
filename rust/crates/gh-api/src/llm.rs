@@ -489,6 +489,14 @@ pub fn list_models(store: &Shared, provider_id: &str) -> Option<Vec<String>> {
 mod tests {
     use super::*;
 
+    /// `GH_SECRETS_DIR` is process-wide: the tests that set it take this lock so
+    /// a parallel test cannot observe a key another one just wrote.
+    static SECRETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn secrets_guard() -> std::sync::MutexGuard<'static, ()> {
+        SECRETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn store() -> Shared {
         std::sync::Arc::new(crate::store::SharedState::new(
             gh_store::State::fresh(),
@@ -498,6 +506,7 @@ mod tests {
 
     #[test]
     fn every_provider_reports_a_shape_the_form_can_render() {
+        let _guard = secrets_guard();
         let list = status(&store(), true);
         assert_eq!(list.len(), PROVIDERS.len());
         for entry in &list {
@@ -512,6 +521,7 @@ mod tests {
     fn keys_are_saved_privately_and_never_returned() {
         // GH_SECRETS_DIR is process-wide and tests run in parallel: one test owns
         // it, so the saved-key and no-key cases cannot race each other.
+        let _guard = secrets_guard();
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("GH_SECRETS_DIR", dir.path());
 

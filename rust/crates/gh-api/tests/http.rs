@@ -1,5 +1,9 @@
 //! End-to-end checks over the HTTP surface, in-process (no port, no network).
 
+// The secret-store tests serialise on a std mutex on purpose: `GH_SECRETS_DIR`
+// is process-wide, and the guard must outlive the awaits that use it.
+#![allow(clippy::await_holding_lock)]
+
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use gh_api::{app, store::SharedState};
@@ -7,6 +11,7 @@ use gh_store::State;
 use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
+
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -223,11 +228,18 @@ async fn login_then_logout_ends_the_session() {
 }
 
 #[tokio::test]
-async fn unknown_routes_say_they_are_not_ported() {
+async fn routes_that_are_still_missing_say_so() {
     let f = fixture();
+    // Board splitting needs the sweep machinery; until it is ported the route
+    // must say that, not pretend to have split anything.
     let (status, _, body) = send(
         &f.app,
-        Request::builder().uri("/api/board").body(Body::empty()).unwrap(),
+        Request::builder()
+            .method("POST")
+            .uri("/api/board/x/split")
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
@@ -1361,6 +1373,7 @@ async fn kg_stats_and_bridges_say_what_the_graph_holds() {
 #[tokio::test]
 async fn the_settings_page_can_see_and_change_the_model_configuration() {
     let f = fixture();
+    let _guard = lock_secrets();
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("GH_SECRETS_DIR", dir.path());
     let admin = sign_in(&f.app, "ann").await;
@@ -1421,6 +1434,7 @@ async fn the_settings_page_can_see_and_change_the_model_configuration() {
 #[tokio::test]
 async fn a_model_test_without_a_key_reports_that_instead_of_pretending() {
     let f = fixture();
+    let _guard = lock_secrets();
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("GH_SECRETS_DIR", dir.path());
     let admin = sign_in(&f.app, "ann").await;
@@ -1508,31 +1522,253 @@ async fn expert_skills_only_advertise_goals_and_cards_that_exist() {
 }
 
 #[tokio::test]
-async fn repair_returns_the_plan_it_checked_and_names_what_it_cannot_fix() {
+async fn repair_inserts_the_step_a_grid_mismatch_calls_for() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
+    // The flood mask is 10 m in EPSG:32649, WorldPop is 100 m in EPSG:4326, and
+    // exposure-overlay reads both. The overlay accepts any CRS but cannot combine
+    // two grids, so a repair has to insert the align step.
     let (status, _, body) = send(
         &f.app,
         with_cookie("POST", "/api/plan/repair", &cookie, Some(serde_json::json!({
             "plan": {
-                "id": "plan_1",
-                "origin": "template",
-                "attempt": 1,
-                "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }],
-                "assumptions": []
+                "id": "plan_grid", "origin": "manual", "attempt": 1, "assumptions": [],
+                "steps": [
+                    { "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} },
+                    { "id": "s2", "cardId": "gc:data/worldpop-2020", "inputs": {}, "params": {} },
+                    { "id": "s3", "cardId": "gc:operator/exposure-overlay",
+                      "inputs": { "hazard": "step:s1.mask", "population": "step:s2.population" }, "params": {} }
+                ]
             }
         }))),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["plan"]["id"], "plan_1", "the plan comes back unchanged");
-    assert!(body["applied"].as_array().unwrap().is_empty());
-    assert!(body["report"]["ok"].is_boolean());
-    let unsupported: Vec<&str> = body["unsupported"]
+    assert_eq!(body["applied"][0], "RESOLUTION_MISMATCH@s3", "{}", body["applied"]);
+    let steps = body["plan"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4, "the align step was inserted");
+    let align = steps.iter().find(|s| s["cardId"] == "gc:operator/raster-align").unwrap();
+    assert!(align["inputs"]["source"].as_str().unwrap().starts_with("step:s"));
+    assert!(align["inputs"]["reference"].as_str().unwrap().starts_with("step:s"));
+    // And the repaired plan no longer carries the issue.
+    let codes: Vec<&str> = body["report"]["issues"].as_array().unwrap().iter().filter_map(|i| i["code"].as_str()).collect();
+    assert!(!codes.contains(&"RESOLUTION_MISMATCH"), "{codes:?}");
+}
+
+#[tokio::test]
+async fn a_card_that_does_not_cover_the_period_is_reported() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan/repair", &cookie, Some(serde_json::json!({
+            "task": { "time": { "value": { "start": "1990-01-01", "end": "1990-12-31" } } },
+            "plan": {
+                "id": "plan_time", "origin": "manual", "attempt": 1, "assumptions": [],
+                "steps": [{ "id": "s1", "cardId": "gc:data/worldpop-2020", "inputs": {}, "params": {} }]
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let report = &body["report"];
+    let temporal = report["issues"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert!(unsupported.contains(&"CRS_MISMATCH"));
+        .find(|i| i["code"] == "TEMPORAL_MISMATCH")
+        .expect("a temporal issue");
+    assert_eq!(temporal["params"]["card"], "gc:data/worldpop-2020");
+    assert_eq!(report["ok"], false);
+    assert!(body["applied"].as_array().unwrap().is_empty(), "no step fixes a period");
+}
+
+// ── the model in the parse path ─────────────────────────────────────────
+
+/// `GH_SECRETS_DIR` is process-wide and tests run in parallel, so every test
+/// that points the secret store somewhere takes this lock first.
+static SECRETS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_secrets() -> std::sync::MutexGuard<'static, ()> {
+    SECRETS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A stand-in model endpoint: it answers every call with the same text, so the
+/// test exercises the real HTTP path, prompt construction and JSON handling
+/// without an API key or a network.
+async fn mock_model(reply: &'static str) -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        post(move || async move {
+            Json(serde_json::json!({
+                "choices": [{ "message": { "content": reply } }]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+async fn enable_mock_model(f: &Fixture, admin: &str, url: &str) {
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings/llm/key", admin, Some(serde_json::json!({
+            "provider": "muse", "key": "sk-mock-1234567890"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings", admin, Some(serde_json::json!({
+            "llm": { "enabled": true, "provider": "muse", "baseUrls": { "muse": url }, "models": { "muse": "muse" } }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["llm"]["available"], true, "the mock must be callable");
+}
+
+#[tokio::test]
+async fn the_model_fills_a_missing_area_and_says_so() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(
+        r#"{"goal": null, "area": {"name": "Wuhan", "bbox": [113.7, 29.9, 114.6, 30.9]}, "period": null, "outputs": [], "assumptions": ["Read Wuhan as the prefecture-level city."]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "how many bus stops are there", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = &body["task"];
+    assert_eq!(task["area"]["value"]["name"], "Wuhan");
+    assert_eq!(task["area"]["source"], "llm");
+    assert_eq!(task["interpretation"]["by"], "llm");
+    assert!(body.get("llmError").is_none(), "a successful call reports no error");
+}
+
+#[tokio::test]
+async fn a_model_that_answers_nonsense_leaves_the_rules_task_untouched() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model("Sure! Here is what I think you mean.").await;
+    enable_mock_model(&f, &admin, &url).await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "how many bus stops are there", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["interpretation"]["by"], "rules", "the rules keep authority");
+    assert!(body["llmError"].as_str().unwrap().contains("JSON"));
+}
+
+#[tokio::test]
+async fn a_model_that_is_off_stays_off() {
+    let f = fixture();
+    let admin = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "how many bus stops are there", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["interpretation"]["by"], "rules");
+    assert!(body.get("llmError").is_none(), "no model was configured, so nothing failed");
+}
+
+// ── board ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_board_creates_claims_and_closes_tasks() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/board", &cookie, Some(serde_json::json!({
+            "title": "Map the flood", "brief": "Wuhan, July"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["status"], "open");
+    assert_eq!(created["createdByName"], "ann");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, _, listed) = send(&f.app, with_cookie("GET", "/api/board", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+    assert!(!listed["events"].as_array().unwrap().is_empty(), "creating posts an event");
+
+    let (status, _, claimed) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/claim"), &cookie, Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{claimed}");
+    assert_eq!(claimed["mine"], true);
+    assert_eq!(claimed["assigneeName"], "ann");
+
+    let (status, _, closed) = send(
+        &f.app,
+        with_cookie("PATCH", &format!("/api/board/{id}"), &cookie, Some(serde_json::json!({ "status": "done" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["status"], "done");
+
+    let (status, _, detail) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/board/{id}"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["task"]["id"], id);
+    assert!(detail["events"].as_array().unwrap().len() >= 2);
+}
+
+#[tokio::test]
+async fn an_unknown_board_task_is_a_404_not_an_empty_shell() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/board/bt_nope", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "unknown task");
+
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PATCH", "/api/board/bt_nope", &cookie, Some(serde_json::json!({ "status": "done" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
