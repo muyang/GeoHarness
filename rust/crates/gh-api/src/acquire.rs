@@ -247,18 +247,12 @@ pub fn acquire(
     body: &Value,
 ) -> Result<Value, ApiError> {
     let semantic = body.get("semantic").and_then(Value::as_str).unwrap_or("");
-    let known = {
-        let state = store.lock();
-        state
-            .extra
-            .get("concepts")
-            .and_then(Value::as_array)
-            .map(|list| list.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(semantic)))
-            .unwrap_or(false)
-    };
-    if !known {
+    // A node's name for a concept may differ from ours: the alias table is what
+    // lets "water.river" mean "water.surface" instead of being refused.
+    let Some(canonical) = crate::aliases::resolve(store, semantic) else {
         return Err(ApiError::bad_request(format!("unknown concept {semantic}")));
-    }
+    };
+    let semantic = canonical.as_str();
     let items = body
         .get("items")
         .and_then(Value::as_array)
@@ -304,7 +298,9 @@ pub fn acquire(
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(semantic);
-        if !known_semantic(store, item_semantic) {
+        let item_semantic = crate::aliases::resolve(store, item_semantic)
+            .unwrap_or_else(|| item_semantic.to_string());
+        if !known_semantic(store, &item_semantic) {
             results.push(json!({
                 "kind": "url", "url": url, "status": "refused",
                 "error": format!("unknown concept {item_semantic}"),
@@ -323,7 +319,7 @@ pub fn acquire(
 
         // Store the bytes, then describe them in a card.
         let file = file_name(url, matches!(kind_of, Fetched::GeoJson { .. }));
-        let relative = format!("sources/{}/{}", slug(item_semantic), file);
+        let relative = format!("sources/{}/{}", slug(&item_semantic), file);
         let root = crate::files::data_dir();
         let path = root.join(&relative);
         if let Some(parent) = path.parent() {
@@ -360,7 +356,7 @@ pub fn acquire(
                 "summary": { "en": format!("Acquired from {url} on {}. {hint}.", gh_core::now_iso()) },
                 "provider": { "id": "acquired", "name": "Acquired source" },
                 "topics": [],
-                "concepts": [item_semantic],
+                "concepts": [item_semantic.clone()],
                 "keywords": ["acquired"],
                 "coverage": coverage,
             },
@@ -511,13 +507,7 @@ pub fn fetch_from_node(semantic: &str, node_id: &str, entry: &str) -> Result<Val
 }
 
 fn known_semantic(store: &Shared, semantic: &str) -> bool {
-    let state = store.lock();
-    state
-        .extra
-        .get("concepts")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(semantic)))
-        .unwrap_or(false)
+    crate::aliases::resolve(store, semantic).is_some()
 }
 
 /// `GET /api/gaps/acquire/{id}`: the job, if it belongs to this user.

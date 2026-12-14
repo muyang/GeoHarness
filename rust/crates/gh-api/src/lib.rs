@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod cards;
 pub mod acquire;
+pub mod aliases;
 pub mod board;
 pub mod collab;
 pub mod interpret;
@@ -2476,9 +2477,13 @@ async fn gap_suggest(
             })
             .unwrap_or(false)
     };
-    if !known {
-        return Err(ApiError::bad_request(format!("unknown concept {semantic}")));
-    }
+    // A node's name for a concept may differ from ours; the alias table is what
+    // lets "water.river" mean "water.surface" instead of being refused.
+    let semantic = match aliases::resolve(&store, semantic) {
+        Some(canonical) => canonical.as_str().to_string(),
+        None => return Err(ApiError::bad_request(format!("unknown concept {semantic}"))),
+    };
+    let semantic = semantic.as_str();
     let directory: Vec<Value> = {
         let state = store.lock();
         state
