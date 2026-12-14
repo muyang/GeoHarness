@@ -12,6 +12,8 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CARDS, CONCEPTS, GEO, NODES, STUDY_AREA } from '../server/seed.ts';
 import { GOALS } from '../server/planner/taskparse.ts';
+import { RESOURCES } from '../server/resources.ts';
+import { expertSkills } from '../server/expert/index.ts';
 
 const out = new URL('../rust/crates/gh-store/seed/seed.json', import.meta.url).pathname;
 const payload = {
@@ -41,8 +43,12 @@ const payload = {
     outputs: g.outputs,
     acceptance: g.acceptance,
   })),
+  // The resource directory and the expert skills are prose tables too: one
+  // definition in TypeScript, dumped for the Rust port to serve unchanged.
+  resources: RESOURCES,
+  expertSkills: expertSkills(),
 };
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(payload));
 const kb = (JSON.stringify(payload).length / 1024).toFixed(1);
-console.log(`seed: ${CARDS.length} cards, ${CONCEPTS.length} concepts, ${NODES.length} nodes, ${payload.goals.length} goals -> ${out} (${kb} KB)`);
+console.log(`seed: ${CARDS.length} cards, ${CONCEPTS.length} concepts, ${NODES.length} nodes, ${payload.goals.length} goals, ${payload.resources.length} resources, ${payload.expertSkills.length} expert skills -> ${out} (${kb} KB)`);

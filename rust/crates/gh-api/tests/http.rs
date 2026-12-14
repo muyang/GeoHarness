@@ -1451,3 +1451,88 @@ async fn only_an_admin_changes_model_settings() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+// ── resources and expert skills ─────────────────────────────────────────
+
+#[tokio::test]
+async fn the_resource_directory_is_served_and_can_be_narrowed() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/resources", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let all = body["resources"].as_array().unwrap();
+    assert!(all.len() > 40, "resources: {}", all.len());
+    for field in ["id", "name", "provider", "concepts", "license", "access"] {
+        assert!(all[0].get(field).is_some(), "missing {field}");
+    }
+
+    let (_, _, narrowed) = send(
+        &f.app,
+        with_cookie("GET", "/api/resources?q=population", &cookie, None),
+    )
+    .await;
+    let hits = narrowed["resources"].as_array().unwrap();
+    assert!(hits.len() < all.len(), "a search must narrow the list");
+    assert!(hits.len() <= 12);
+}
+
+#[tokio::test]
+async fn expert_skills_only_advertise_goals_and_cards_that_exist() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/expert-skills", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let skills = body["skills"].as_array().unwrap();
+    assert!(!skills.is_empty());
+    let cards: Vec<String> = {
+        let (_, _, listing) = send(&f.app, with_cookie("GET", "/api/cards?view=list", &cookie, None)).await;
+        listing["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["id"].as_str().map(str::to_string))
+            .collect()
+    };
+    for skill in skills {
+        for operator in skill["operators"].as_array().unwrap() {
+            assert!(
+                cards.contains(&operator.as_str().unwrap().to_string()),
+                "skill points at a missing card: {operator}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn repair_returns_the_plan_it_checked_and_names_what_it_cannot_fix() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan/repair", &cookie, Some(serde_json::json!({
+            "plan": {
+                "id": "plan_1",
+                "origin": "template",
+                "attempt": 1,
+                "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }],
+                "assumptions": []
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["plan"]["id"], "plan_1", "the plan comes back unchanged");
+    assert!(body["applied"].as_array().unwrap().is_empty());
+    assert!(body["report"]["ok"].is_boolean());
+    let unsupported: Vec<&str> = body["unsupported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(unsupported.contains(&"CRS_MISMATCH"));
+}

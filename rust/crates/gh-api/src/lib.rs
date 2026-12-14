@@ -63,6 +63,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/favorites", get(list_favorites))
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
         .route("/api/cases", get(list_cases))
+        .route("/api/resources", get(list_resources))
+        .route("/api/expert-skills", get(list_expert_skills))
+        .route("/api/plan/repair", post(repair_plan_endpoint))
         .route("/api/oge/status", get(oge_status))
         .route("/api/oge/account", axum::routing::put(oge_account))
         .route("/api/kg", get(kg_concepts))
@@ -1823,6 +1826,144 @@ async fn llm_test(
     .await
     .map_err(|_| ApiError::new(500, "model test failed"))?;
     Ok(Json(outcome))
+}
+
+
+/// `GET /api/resources`: the resource directory, optionally narrowed by concept
+/// or search term.
+async fn list_resources(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let all = store
+        .state
+        .lock()
+        .expect("store lock")
+        .extra
+        .get("resources")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let concept = query.get("concept").filter(|c| !c.is_empty());
+    let needle = query.get("q").filter(|q| !q.is_empty()).map(|q| q.to_lowercase());
+    if concept.is_none() && needle.is_none() {
+        return Ok(Json(json!({ "resources": all })));
+    }
+    let mut hits: Vec<Value> = all
+        .into_iter()
+        .filter(|resource| {
+            let matches_concept = concept
+                .map(|c| {
+                    resource
+                        .get("concepts")
+                        .and_then(Value::as_array)
+                        .map(|list| list.iter().any(|v| v.as_str() == Some(c)))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(true);
+            let matches_text = needle
+                .as_ref()
+                .map(|n| {
+                    ["name", "provider", "coverage", "formats", "license", "note"]
+                        .iter()
+                        .filter_map(|key| resource.get(*key).and_then(Value::as_str))
+                        .any(|text| text.to_lowercase().contains(n))
+                })
+                .unwrap_or(true);
+            matches_concept && matches_text
+        })
+        .collect();
+    hits.truncate(12);
+    // Nothing is guessed: an empty list means the directory has no entry for it.
+    Ok(Json(json!({ "resources": hits })))
+}
+
+/// `GET /api/expert-skills`: the skills the planner may consult, with the goals
+/// and operators that still exist — a skill pointing at a removed card would be
+/// worse than no skill.
+async fn list_expert_skills(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let state = store.state.lock().expect("store lock");
+    let known_goals: std::collections::HashSet<String> = state
+        .extra
+        .get("goals")
+        .and_then(Value::as_array)
+        .map(|goals| {
+            goals
+                .iter()
+                .filter_map(|g| g.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let known_cards: std::collections::HashSet<String> = state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let skills: Vec<Value> = state
+        .extra
+        .get("expertSkills")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|skill| {
+                    let mut view = skill.clone();
+                    let keep = |key: &str, known: &std::collections::HashSet<String>| -> Vec<Value> {
+                        skill
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter(|v| v.as_str().map(|s| known.contains(s)).unwrap_or(false))
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    view["goals"] = json!(keep("goals", &known_goals));
+                    view["operators"] = json!(keep("operators", &known_cards));
+                    view
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Json(json!({ "skills": skills })))
+}
+
+
+/// `POST /api/plan/repair`: validate, then insert the steps that make the plan
+/// pass.
+///
+/// The repairs the TypeScript server applies are driven by *contract* issues —
+/// a CRS mismatch, two rasters at different resolutions — and this port's
+/// validator only implements the structural half. So the honest answer is: the
+/// plan comes back validated, with `applied` empty and the repairs that have no
+/// rule behind them named in `unsupported`. Returning a rewritten plan that was
+/// not actually checked would be worse than saying so.
+async fn repair_plan_endpoint(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let plan = body.get("plan").cloned().unwrap_or(Value::Null);
+    if !plan.is_object() {
+        return Err(ApiError::bad_request("plan is required"));
+    }
+    let report = validator::validate_plan(&store, &plan, body.get("task"));
+    Ok(Json(json!({
+        "plan": plan,
+        "applied": [],
+        "report": report,
+        "unsupported": ["CRS_MISMATCH", "RESOLUTION_MISMATCH"],
+    })))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

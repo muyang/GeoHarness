@@ -26,6 +26,12 @@ pub struct Seed {
     /// The static goal templates (labels live in prose, so they are dumped).
     #[serde(default)]
     pub goals: Vec<Value>,
+    /// The resource directory: tables and archives a data gap can point at.
+    #[serde(default)]
+    pub resources: Vec<Value>,
+    /// The expert skills the planner may consult, with the operators they use.
+    #[serde(rename = "expertSkills", default)]
+    pub expert_skills: Vec<Value>,
 }
 
 pub fn seed() -> &'static Seed {

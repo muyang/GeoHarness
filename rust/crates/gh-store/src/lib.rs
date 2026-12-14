@@ -112,6 +112,8 @@ impl State {
         extra.insert("concepts".to_string(), Value::Array(seed.concepts.clone()));
         extra.insert("geo".to_string(), seed.geo.clone());
         extra.insert("studyArea".to_string(), seed.study_area.clone());
+        extra.insert("resources".to_string(), Value::Array(seed.resources.clone()));
+        extra.insert("expertSkills".to_string(), Value::Array(seed.expert_skills.clone()));
         Self {
             cards: seed.cards.clone(),
             nodes: seed.nodes.clone(),
