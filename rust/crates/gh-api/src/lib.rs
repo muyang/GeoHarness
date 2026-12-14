@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod cards;
+pub mod acquire;
 pub mod board;
 pub mod collab;
 pub mod interpret;
@@ -2427,34 +2428,36 @@ async fn gap_suggest(
     }
 }
 
-/// `POST /api/gaps/acquire`: fetch the chosen sources into the catalogue.
-///
-/// Not implemented: acquiring needs to download from a node's data list or fetch
-/// a remote file, verify it, and turn it into a card — several subsystems that
-/// this build does not have. Refusing says so; inventing a card from a URL that
-/// may not resolve would put a broken card in the marketplace.
+/// `POST /api/gaps/acquire`: fetch each chosen source into the catalogue.
 async fn gap_acquire(
     State(store): State<Shared>,
     headers: HeaderMap,
-    Json(_body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    caller(&store, &headers)?;
-    Err(ApiError::new(
-        501,
-        "not ported yet: acquiring a source (node download or remote fetch, then card creation) is not implemented in this build",
-    ))
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let job = tokio::task::spawn_blocking({
+        let store = store.clone();
+        let user = user.clone();
+        let project_id = project.id.clone();
+        let body = body.clone();
+        move || acquire::acquire(&store, &user, &project_id, &body)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the acquisition could not be scheduled"))??;
+    Ok(Json(json!({ "job": job })))
 }
 
-/// `GET /api/gaps/acquire/{id}`: progress of an acquisition.
+/// `GET /api/gaps/acquire/{id}`: progress of an acquisition this user started.
 async fn gap_acquire_status(
     State(store): State<Shared>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    caller(&store, &headers)?;
-    Err(ApiError::not_found(format!(
-        "no such acquisition ({id}): acquiring sources is not implemented in this build"
-    )))
+    let user = caller(&store, &headers)?;
+    acquire::status(&store, &user, &id)
+        .map(|job| Json(json!({ "job": job })))
+        .ok_or_else(|| ApiError::not_found("no such acquisition"))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

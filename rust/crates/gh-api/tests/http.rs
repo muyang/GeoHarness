@@ -2023,17 +2023,127 @@ async fn model_suggestions_are_marked_unverified() {
 }
 
 #[tokio::test]
-async fn acquiring_a_source_says_it_is_not_implemented() {
+async fn acquiring_needs_a_concept_that_exists() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "made.up",
+            "items": [{ "kind": "url", "url": "https://example.org/x.geojson" }]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("unknown concept"));
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "transit.stop", "items": []
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "nothing to get");
+}
+
+// ── acquiring a source ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_geojson_url_becomes_a_card() {
+    use axum::routing::get as aget;
+    let _guard = lock_secrets();
+    // A tiny file server: the acquisition path is the same as against any host.
+    let file = axum::Router::new().route(
+        "/stops.geojson",
+        aget(|| async {
+            axum::Json(serde_json::json!({
+                "type": "FeatureCollection",
+                "features": [
+                    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [114.3, 30.6] } },
+                    { "type": "Feature", "geometry": { "type": "Point", "coordinates": [114.1, 30.4] } }
+                ]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, file).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_ACQUIRE_ALLOW_LOCAL", "1");
+    std::env::set_var("GH_DATA_DIR", dir.path());
+
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(
         &f.app,
         with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
             "semantic": "transit.stop",
-            "items": [{ "kind": "url", "url": "https://example.org/x.geojson" }]
+            "items": [{ "kind": "url", "url": format!("http://{addr}/stops.geojson"), "name": "Test bus stops" }]
         }))),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(body["error"].as_str().unwrap().contains("not ported yet"));
+    std::env::remove_var("GH_ACQUIRE_ALLOW_LOCAL");
+    std::env::remove_var("GH_DATA_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let job = &body["job"];
+    assert_eq!(job["status"], "done", "{job}");
+    let item = &job["items"][0];
+    assert_eq!(item["status"], "ok", "{item}");
+    assert_eq!(item["features"], 2);
+    let card_id = item["cardId"].as_str().unwrap();
+    assert!(card_id.starts_with("gc:data/"));
+
+    // The card is in the catalogue, with the box the features imply.
+    let (_, _, listing) = send(&f.app, with_cookie("GET", "/api/cards?view=list", &cookie, None)).await;
+    let card = listing["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == card_id)
+        .expect("the acquired card must be in the catalogue");
+    assert_eq!(card["discoverable"]["concepts"][0], "transit.stop");
+}
+
+#[tokio::test]
+async fn a_private_address_is_refused_before_any_fetch() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "transit.stop",
+            "items": [{ "kind": "url", "url": "http://127.0.0.1:9/x.geojson" }]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = &body["job"]["items"][0];
+    assert_eq!(item["status"], "failed");
+    assert!(
+        item["error"].as_str().unwrap().contains("only https"),
+        "the refusal must name the rule: {item}"
+    );
+}
+
+#[tokio::test]
+async fn a_node_item_says_it_is_not_implemented() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "transit.stop",
+            "items": [{ "kind": "node", "node": "ggpg", "entry": "x" }]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let item = &body["job"]["items"][0];
+    assert_eq!(item["status"], "refused");
+    assert!(item["error"].as_str().unwrap().contains("not implemented"));
 }

@@ -506,15 +506,20 @@ mod tests {
 
     #[test]
     fn every_provider_reports_a_shape_the_form_can_render() {
+        // Point the secret store at an empty directory: the developer's own
+        // ~/.config must not decide whether this test passes.
         let _guard = secrets_guard();
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("GH_SECRETS_DIR", dir.path());
         let list = status(&store(), true);
         assert_eq!(list.len(), PROVIDERS.len());
         for entry in &list {
             for field in ["id", "label", "vendor", "keyEnv", "baseUrl", "model", "models", "configured"] {
                 assert!(entry.get(field).is_some(), "missing {field}");
             }
-            assert_eq!(entry["configured"], false, "nothing is configured in a fresh process");
+            assert_eq!(entry["configured"], false, "nothing is configured in an empty store");
         }
+        std::env::remove_var("GH_SECRETS_DIR");
     }
 
     #[test]
