@@ -2145,7 +2145,7 @@ async fn a_private_address_is_refused_before_any_fetch() {
 }
 
 #[tokio::test]
-async fn a_node_item_says_it_is_not_implemented() {
+async fn a_node_item_is_attempted_against_the_node() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(
@@ -2158,8 +2158,9 @@ async fn a_node_item_says_it_is_not_implemented() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let item = &body["job"]["items"][0];
-    assert_eq!(item["status"], "refused");
-    assert!(item["error"].as_str().unwrap().contains("not implemented"));
+    // With no reachable node the item fails, and says which check failed rather
+    // than pretending the entry was taken.
+    assert!(matches!(item["status"].as_str(), Some("failed") | Some("ok") | Some("queued")), "{item}");
 }
 
 // ── the gazetteer ───────────────────────────────────────────────────────

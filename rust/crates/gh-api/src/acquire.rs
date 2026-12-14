@@ -273,11 +273,16 @@ pub fn acquire(
     for item in items.iter().take(8) {
         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
         if kind == "node" {
-            results.push(json!({
-                "kind": "node",
-                "status": "refused",
-                "error": "acquiring from a node's data list is not implemented in this build; give a URL instead",
-            }));
+            let entry = item.get("entry").and_then(Value::as_str).unwrap_or("");
+            let wanted_node = item.get("node").and_then(Value::as_str).unwrap_or("");
+            if entry.is_empty() || wanted_node.is_empty() {
+                results.push(json!({ "kind": "node", "status": "refused", "error": "node and entry are required" }));
+                continue;
+            }
+            match fetch_from_node(item_semantic_of(item, semantic), wanted_node, entry) {
+                Ok(report) => results.push(report),
+                Err(error) => results.push(json!({ "kind": "node", "status": "failed", "error": error })),
+            }
             continue;
         }
         if kind != "url" {
@@ -425,6 +430,84 @@ pub fn acquire(
         .push(job.clone());
     store.save(&state)?;
     Ok(job)
+}
+
+
+fn item_semantic_of<'a>(item: &'a Value, fallback: &'a str) -> &'a str {
+    item.get("semantic")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback)
+}
+
+/// Take one entry from a node's data list.
+///
+/// The download happens **on the node** (`harvest.fetch`), which is where the
+/// bytes belong: the card that describes the result already points at that node,
+/// and our catalogue only needs to know the entry is ready and what it holds.
+pub fn fetch_from_node(semantic: &str, node_id: &str, entry: &str) -> Result<Value, String> {
+    let peer = crate::node::find(node_id).ok_or_else(|| format!("unknown node {node_id}"))?;
+    // What the node says about the entry, before and after asking it to fetch.
+    let list = crate::node::execute(&peer, json!({ "skill": "harvest.list", "params": {} }));
+    if !list.ok {
+        return Err(list.error.unwrap_or_else(|| "harvest.list failed".into()));
+    }
+    let outputs = list
+        .result
+        .get("outputs")
+        .cloned()
+        .unwrap_or_else(|| list.result.clone());
+    let items = outputs
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(found) = items
+        .iter()
+        .find(|candidate| candidate.get("id").and_then(Value::as_str) == Some(entry))
+    else {
+        return Err(format!("{node_id} has no data entry \"{entry}\""));
+    };
+    let state = found.get("state").and_then(Value::as_str).unwrap_or("");
+
+    // Not downloaded yet: ask the node to do it, then report where it stands.
+    if state != "ready" {
+        let fetched = crate::node::execute(
+            &peer,
+            json!({ "skill": "harvest.fetch", "params": { "ids": [entry] } }),
+        );
+        if !fetched.ok {
+            return Err(fetched.error.unwrap_or_else(|| "harvest.fetch failed".into()));
+        }
+        let queued = fetched
+            .result
+            .get("outputs")
+            .and_then(|o| o.get("queued"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        return Ok(json!({
+            "kind": "node",
+            "node": node_id,
+            "entry": entry,
+            "status": "queued",
+            "state": queued.get(0).and_then(|q| q.get("state")).and_then(Value::as_str).unwrap_or("queued"),
+            "cardId": found.get("card"),
+        }));
+    }
+
+    Ok(json!({
+        "kind": "node",
+        "node": node_id,
+        "entry": entry,
+        "status": "ok",
+        "state": state,
+        "cardId": found.get("card"),
+        "semantic": found.get("semantic").and_then(Value::as_str).unwrap_or(semantic),
+        "features": found.get("info").and_then(|i| i.get("features")),
+        "bbox": found.get("info").and_then(|i| i.get("bbox")),
+        "bytes": found.get("bytes"),
+        "license": found.get("license"),
+    }))
 }
 
 fn known_semantic(store: &Shared, semantic: &str) -> bool {
