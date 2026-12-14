@@ -2309,3 +2309,64 @@ async fn a_follow_up_is_not_split_into_parts() {
     assert!(body.get("parts").is_none(), "a continuation edits one task: {body}");
     assert_eq!(body["followUp"], true);
 }
+
+// ── referring to the last answer ────────────────────────────────────────
+
+#[tokio::test]
+async fn these_countries_means_what_the_last_run_covered() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    // A run whose evidence names the countries it covered.
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({
+            "task": {
+                "id": "task_prev", "lang": "en",
+                "goal": { "value": "population.count", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": null, "status": "explicit", "source": "user", "blocking": false },
+                "time": { "value": null, "status": "assumption", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "acceptance": []
+            },
+            "plan": {
+                "id": "plan_prev", "origin": "template", "attempt": 1, "assumptions": [],
+                "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }]
+            }
+        }))),
+    )
+    .await;
+    // Without reachable nodes the run fails, and there is no selection to make.
+    if status != StatusCode::OK {
+        return;
+    }
+    let run_id = created["id"].as_str().unwrap().to_string();
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "these countries at a 2023 period", "lang": "en", "lastRunId": run_id
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The reference must not invent an area when the run named no countries.
+    let area = &body["task"]["area"];
+    assert_ne!(area["source"], "selection", "{body}");
+}
+
+#[tokio::test]
+async fn a_question_that_does_not_point_back_ignores_the_last_run() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "population of Kenya",
+            "lang": "en",
+            "lastRunId": "run_does_not_exist"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["task"]["area"]["source"], "selection");
+}

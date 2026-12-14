@@ -20,6 +20,7 @@ pub mod places;
 pub mod plan_llm;
 pub mod planner;
 pub mod retrieval;
+pub mod selection;
 pub mod diagnose;
 pub mod composite;
 pub mod contract;
@@ -844,6 +845,30 @@ async fn parse_task(
 
     let mut task = planner::parse_task_rules(&store, &utterance, &map, lang);
 
+    // "这些国家" means what the last answer covered, not a new guess. The
+    // selection is read from that run's own evidence, so what gets answered is
+    // what the user was looking at.
+    if let Some(run_id) = body.get("lastRunId").and_then(Value::as_str) {
+        if selection::refers_back(&utterance) {
+            let run = runs_of(&store)
+                .into_iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(run_id));
+            if let Some(run) = run {
+                let picked = selection::from_run(&run);
+                if !picked.is_empty() {
+                    if let Some(area) = selection::area(&store, &picked, lang.unwrap_or("en")) {
+                        task["area"] = area;
+                        task["selectionFrom"] = json!({
+                            "runId": run_id,
+                            "card": picked.from,
+                            "countries": picked.countries,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     // The gazetteer fills the area when the request names a place: a resolved
     // box beats a guessed one, and it is what makes "换个区看看" possible later.
     let mut place_error: Option<String> = None;
@@ -853,6 +878,11 @@ async fn parse_task(
         .and_then(Value::as_str)
         .map(|status| status != "explicit")
         .unwrap_or(true)
+        && task
+            .get("area")
+            .and_then(|a| a.get("source"))
+            .and_then(Value::as_str)
+            != Some("selection")
     {
         match places::fill_area(&store, &mut task, &utterance, lang.unwrap_or("en")) {
             Some(_) => {}

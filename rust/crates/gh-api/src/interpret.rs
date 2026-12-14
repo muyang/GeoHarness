@@ -152,13 +152,13 @@ fn valid_date(value: &Value) -> Option<String> {
 }
 
 fn is_open(field: Option<&Value>) -> bool {
-    // A value the gazetteer resolved is not a guess: it came from a real lookup
-    // with a stable key, and a model echoing it back would only lose the key.
-    if field
-        .and_then(|f| f.get("source"))
-        .and_then(Value::as_str)
-        == Some("gazetteer")
-    {
+    // A value that came from a resolver is not a guess: the gazetteer and the
+    // last run's selection both carry machine-readable keys (a place id, a list
+    // of ISO codes), and a model echoing them back would only lose them.
+    if matches!(
+        field.and_then(|f| f.get("source")).and_then(Value::as_str),
+        Some("gazetteer") | Some("selection") | Some("user")
+    ) {
         return false;
     }
     match field.and_then(|f| f.get("status")).and_then(Value::as_str) {
@@ -356,6 +356,18 @@ mod tests {
         assert!(applied.is_empty(), "the model must not overwrite a resolved place");
         assert_eq!(task["area"]["value"]["place"], "osm:R3076268");
         assert_eq!(task["area"]["value"]["bbox"][1], 29.97, "the box is untouched");
+    }
+
+    #[test]
+    fn a_selection_area_is_not_open_for_the_model_to_redo() {
+        let mut task = rules_task();
+        task["area"] = json!({
+            "value": { "name": "Six countries", "countries": ["ETH", "KEN"], "bbox": [33.9, -4.7, 41.9, 5.5] },
+            "status": "assumption", "source": "selection", "blocking": false
+        });
+        let answer = json!({ "area": { "name": "East Africa", "bbox": [34.0, -5.0, 42.0, 6.0] } });
+        assert!(merge(&mut task, &answer, &[]).is_empty());
+        assert_eq!(task["area"]["value"]["countries"][1], "KEN", "the ISO list must survive");
     }
 
     #[test]
