@@ -2400,3 +2400,60 @@ async fn searching_a_canonical_concept_finds_cards_tagged_with_its_alias() {
     let hits = body["hits"].as_array().unwrap();
     assert!(hits.iter().any(|h| h["kind"] == "card"), "{body}");
 }
+
+// ── conversation memory ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_second_question_in_the_same_session_continues_the_first() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, first) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "population density in Wuhan",
+            "lang": "en",
+            "sessionId": "conv_1"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_area = first["task"]["area"]["value"].clone();
+
+    // No `prev`: the session is the only link between the two utterances.
+    let (status, _, second) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "now do 2023",
+            "lang": "en",
+            "sessionId": "conv_1"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["followUp"], true, "{}", second);
+    assert_eq!(second["changed"][0], "time");
+    assert_eq!(second["task"]["area"]["value"], first_area, "the area is remembered");
+    assert_eq!(second["task"]["time"]["value"]["start"], "2023-01-01");
+}
+
+#[tokio::test]
+async fn a_different_session_starts_fresh() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "population density in Wuhan", "lang": "en", "sessionId": "conv_a"
+        }))),
+    )
+    .await;
+    let (_, _, other) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "now do 2023", "lang": "en", "sessionId": "conv_b"
+        }))),
+    )
+    .await;
+    // Nothing to continue in conv_b, so it is read as a new question.
+    assert_ne!(other["followUp"], true, "{other}");
+}

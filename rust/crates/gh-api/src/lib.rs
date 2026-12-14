@@ -800,6 +800,42 @@ async fn runs_summary(State(store): State<Shared>, headers: HeaderMap) -> Result
 }
 
 
+/// The last task a conversation resolved.
+///
+/// A client may send `prev` explicitly; when it sends only a `sessionId`, this is
+/// what the next utterance continues. It lives in the store (not in memory) so a
+/// restart does not forget the conversation mid-sentence.
+fn session_task(store: &Shared, session_id: &str) -> Option<Value> {
+    let state = store.lock();
+    state
+        .extra
+        .get("sessionTasks")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(session_id))
+        .cloned()
+}
+
+fn remember_session_task(store: &Shared, session_id: &str, task: &Value) -> Result<(), ApiError> {
+    let mut state = store.lock();
+    let map = state
+        .extra
+        .entry("sessionTasks".to_string())
+        .or_insert_with(|| json!({}));
+    let map = map.as_object_mut().expect("sessionTasks is an object");
+    map.insert(session_id.to_string(), task.clone());
+    // The cap bounds the file, not the conversation: 200 is far more than a
+    // working session needs and keeps the store from growing without limit.
+    if map.len() > 200 {
+        let excess = map.len() - 200;
+        let keys: Vec<String> = map.keys().take(excess).cloned().collect();
+        for key in keys {
+            map.remove(&key);
+        }
+    }
+    store.save(&state)?;
+    Ok(())
+}
+
 /// `POST /api/tasks/parse`, rules only.
 ///
 /// The TypeScript server tries a language model first and falls back to these
@@ -822,11 +858,27 @@ async fn parse_task(
     }
     let map = planner::MapContext::from_json(body.get("map"));
     let lang = body.get("lang").and_then(Value::as_str);
+    let session_id = body
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    // The previous task is either sent by the client or remembered from this
+    // conversation: a client that only knows its session id can still say "换成
+    // 2023 年" and have it mean the last thing it asked for.
+    let previous = body
+        .get("prev")
+        .filter(|p| p.is_object())
+        .cloned()
+        .or_else(|| session_id.as_deref().and_then(|id| session_task(&store, id)));
 
     // A follow-up edits the previous task instead of starting a new one: same
     // goal, one field replaced, everything else carried over.
-    if let Some(previous) = body.get("prev").filter(|p| p.is_object()) {
+    if let Some(previous) = previous.as_ref() {
         if let Some((task, changed)) = followup::apply(&store, previous, &utterance, lang, &map) {
+            if let Some(id) = &session_id {
+                remember_session_task(&store, id, &task)?;
+            }
             return Ok(Json(json!({
                 "task": task,
                 "followUp": true,
@@ -837,7 +889,7 @@ async fn parse_task(
 
     // A compound question is several questions: each part gets its own task, so
     // each gets its own area, period and checks.
-    if body.get("prev").and_then(Value::as_object).is_none() {
+    if previous.is_none() {
         let parts = composite::tasks(&store, &utterance, lang, &map);
         if parts.len() > 1 {
             let first = parts[0].clone();
@@ -926,6 +978,9 @@ async fn parse_task(
             Ok((Err(error), _)) => llm_error = Some(error),
             Err(_) => llm_error = Some("the model call could not be scheduled".into()),
         }
+    }
+    if let Some(id) = &session_id {
+        remember_session_task(&store, id, &task)?;
     }
     let mut view = json!({ "task": task, "followUp": false });
     if let Some(error) = llm_error {
