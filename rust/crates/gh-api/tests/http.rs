@@ -1077,3 +1077,86 @@ async fn an_async_run_returns_a_finished_job_that_can_be_polled() {
     assert_eq!(polled["job"]["id"], job_id.as_str());
     assert_eq!(polled["job"]["status"], "done");
 }
+
+// ── network ─────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn nodes_come_back_in_the_shape_the_network_page_reads() {
+    let f = fixture();
+    // One peer, so the test does not depend on the deployment's configuration.
+    std::env::set_var("GH_PEERS", "probe-node=http://127.0.0.1:9");
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/nodes").body(Body::empty()).unwrap(),
+    )
+    .await;
+    std::env::remove_var("GH_PEERS");
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let node = &body["nodes"][0];
+    for field in ["id", "role", "endpoint", "status", "compute", "broadcast", "hosted"] {
+        assert!(node.get(field).is_some(), "missing {field}: {node}");
+    }
+    assert!(node["hosted"].is_array(), "hosted must be an array: {node}");
+    assert_eq!(node["status"], "offline", "an unreachable node is offline");
+    assert!(body["registry"].is_object());
+    assert!(body["removed"].is_array());
+
+    // The catalogue rules are still served with their handlers intact.
+    let (status, _, health) = send(
+        &f.app,
+        Request::builder().uri("/api/health").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(health["registry"]["cards"].as_u64().unwrap() >= 30);
+}
+
+#[tokio::test]
+async fn settings_are_readable_and_only_an_admin_can_change_them() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/settings").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["settings"]["planning"].is_object());
+    assert_eq!(body["llm"]["available"], false);
+
+    // The first account is the admin.
+    let admin = sign_in(&f.app, "ann").await;
+    let (status, _, updated) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings", &admin, Some(serde_json::json!({
+            "planning": { "useKg": false }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["settings"]["planning"]["useKg"], false);
+    assert_eq!(updated["settings"]["planning"]["knownCardsOnly"], true, "untouched keys stay");
+
+    let member = sign_in(&f.app, "bob").await;
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings", &member, Some(serde_json::json!({
+            "planning": { "useKg": true }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn metrics_count_the_runs_on_record() {
+    let f = fixture();
+    let (status, _, body) = send(
+        &f.app,
+        Request::builder().uri("/api/metrics").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["execution"]["total"], 0);
+    assert!(body["failures"].is_object());
+}

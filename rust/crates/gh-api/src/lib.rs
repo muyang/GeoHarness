@@ -42,6 +42,13 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
         .route("/api/nodes", get(list_nodes))
+        .route("/api/nodes/{id}", axum::routing::patch(patch_node))
+        .route("/api/nodes/{id}/check", post(check_node))
+        .route("/api/nodes/{id}/reload", post(reload_node))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/metrics", get(get_metrics))
+        .route("/api/oge/status", get(oge_status))
+        .route("/api/oge/account", axum::routing::put(oge_account))
         .route("/api/kg", get(kg_concepts))
         .route("/api/goals", get(list_goals))
         .route("/api/peers/{id}/import", post(import_peer))
@@ -268,51 +275,198 @@ async fn get_card(
     Ok(Json(knowledge::card_detail(&store, user.as_ref(), &card)))
 }
 
-/// `GET /api/nodes`: the nodes the platform may send work to, each with the
-/// health the node reports right now. A node that does not answer is listed as
-/// unreachable rather than hidden — an empty list would look like "no nodes".
-async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
-    let mut nodes: Vec<Value> = Vec::new();
-    for configured in node::configured() {
-        let probe = tokio::task::spawn_blocking({
-            let node = configured.clone();
-            move || node::health(&node)
-        })
-        .await
-        .unwrap_or_else(|_| Err("probe task failed".to_string()));
-        let (status, detail) = match probe {
-            Ok(health) => (
-                health
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("ok")
-                    .to_string(),
-                health,
-            ),
-            Err(error) => ("unreachable".to_string(), json!({ "error": error })),
-        };
-        nodes.push(json!({
-            "id": configured.id,
-            "label": configured.label,
-            "url": configured.url,
-            "protocol": "geomcp",
-            "status": status,
-            "health": detail,
-            "credential": configured.key.is_some(),
-        }));
-    }
+/// One node in the shape the Network page renders (`GeoNode` in the schema).
+///
+/// The fields matter: the page joins `hosted` and reads `status`, `role` and
+/// `catalog`; a node without them crashes the table. Everything here comes from
+/// what the deployment actually knows — configured peers, their health, and which
+/// catalogue cards bind to each.
+fn node_view(store: &Shared, node: &node::Node, reachable: bool) -> Value {
     let state = store.state.lock().expect("store lock");
-    for seeded in &state.nodes {
-        if let Some(id) = seeded.get("id").and_then(Value::as_str) {
-            if !nodes.iter().any(|n| n.get("id").and_then(Value::as_str) == Some(id)) {
-                nodes.push(seeded.clone());
-            }
-        }
-    }
+    let hosted: Vec<String> = state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .filter(|card| {
+            card.get("invocable")
+                .and_then(|i| i.get("binding"))
+                .and_then(|b| b.get("uri"))
+                .and_then(Value::as_str)
+                .map(|uri| uri.starts_with(&format!("geomcp://{}/", node.id)))
+                .unwrap_or(false)
+        })
+        .filter_map(|card| card.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let admin = state
+        .extra
+        .get("nodeAdmin")
+        .and_then(|m| m.get(&node.id))
+        .cloned()
+        .unwrap_or(Value::Null);
     drop(state);
-    Json(json!({ "nodes": nodes }))
+
+    let local = node.url.contains("127.0.0.1") || node.url.contains("localhost");
+    let hosted_count = hosted.len();
+    let mut view = json!({
+        "id": node.id,
+        "role": if local { "owner" } else { "peer" },
+        "endpoint": node.url,
+        "status": if reachable { "online" } else { "offline" },
+        "compute": ["cpu"],
+        "broadcast": "private",
+        "hosted": hosted,
+        "keyed": node.key.is_some(),
+        "disabled": admin.get("disabled").and_then(Value::as_bool).unwrap_or(false),
+    });
+    if let Some(org) = admin.get("org").and_then(Value::as_str) {
+        view["org"] = json!(org);
+    }
+    if hosted_count > 0 {
+        view["catalog"] = json!({ "cards": hosted_count, "live": true, "rejected": 0 });
+    }
+    view
 }
 
+fn registry_status() -> Value {
+    let url = std::env::var("GH_REGISTRY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return json!({ "url": "", "reachable": false, "error": "no registry configured" });
+    }
+    // A registry is not a GeoNode: it answers a plain GET /health, not GeoMCP.
+    use geonexus_core::transport::{HttpRequest, StdHttpTransport, Transport};
+    let transport = StdHttpTransport::with_timeout(std::time::Duration::from_secs(5));
+    let request = HttpRequest::new("GET", format!("{}/health", url.trim_end_matches('/')));
+    match transport.request(&request) {
+        Ok(response) if (200..300).contains(&response.status) => {
+            json!({ "url": url, "reachable": true, "checkedAt": gh_core::now_iso() })
+        }
+        Ok(response) => json!({ "url": url, "reachable": false, "error": format!("HTTP {}", response.status) }),
+        Err(error) => json!({ "url": url, "reachable": false, "error": error.to_string() }),
+    }
+}
+
+/// `GET /api/nodes`: peers with live health, in the shape the Network page reads.
+async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
+    let mut nodes: Vec<Value> = Vec::new();
+    for peer in node::configured() {
+        let probe = tokio::task::spawn_blocking({
+            let peer = peer.clone();
+            move || node::health(&peer)
+        })
+        .await;
+        let reachable = matches!(probe, Ok(Ok(_)));
+        nodes.push(node_view(&store, &peer, reachable));
+    }
+    let registry = tokio::task::spawn_blocking(registry_status)
+        .await
+        .unwrap_or_else(|_| json!({ "url": "", "reachable": false, "error": "probe failed" }));
+    let removed: Vec<Value> = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .extra
+            .get("nodeAdmin")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, v)| v.get("removed").and_then(Value::as_bool).unwrap_or(false))
+                    .map(|(id, v)| json!({ "id": id, "at": v.get("at").cloned().unwrap_or(Value::Null) }))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Json(json!({
+        "nodes": nodes,
+        "removed": removed,
+        "adapter": "sdk",
+        "registry": registry,
+    }))
+}
+
+/// `POST /api/nodes/{id}/check`: probe one node and count what it offers.
+async fn check_node(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let peer = node::find(&id).ok_or_else(|| ApiError::not_found(format!("unknown node {id}")))?;
+    let started = std::time::Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || {
+        node::health(&peer)?;
+        Ok::<_, String>(node::capabilities(&peer).unwrap_or(Value::Null))
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "probe task failed"))?;
+    match outcome {
+        Ok(capabilities) => Ok(Json(json!({
+            "ok": true,
+            "latencyMs": started.elapsed().as_millis() as u64,
+            "skills": capabilities.get("skills").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+            "cards": capabilities.get("cards").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
+        }))),
+        Err(error) => Ok(Json(json!({
+            "ok": false,
+            "latencyMs": started.elapsed().as_millis() as u64,
+            "error": error,
+        }))),
+    }
+}
+
+/// `POST /api/nodes/{id}/reload`: re-import a peer's published cards.
+async fn reload_node(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let peer = node::find(&id).ok_or_else(|| ApiError::not_found(format!("unknown node {id}")))?;
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || node::import_catalog(&store, &peer)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "import task failed"))?;
+    match outcome {
+        Ok(report) => Ok(Json(json!({
+            "cards": report.get("imported").cloned().unwrap_or(json!(0)),
+            "rejected": report.get("rejected").cloned().unwrap_or(json!([])),
+        }))),
+        Err(message) => Err(ApiError::new(502, format!("{id}: {message}"))),
+    }
+}
+
+/// `PATCH /api/nodes/{id}`: disable, re-enable, or name the owning organisation.
+async fn patch_node(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin changes the network"));
+    }
+    let mut state = store.state.lock().expect("store lock");
+    let registry = state
+        .extra
+        .entry("nodeAdmin".to_string())
+        .or_insert_with(|| json!({}));
+    let entry = registry
+        .as_object_mut()
+        .expect("nodeAdmin is an object")
+        .entry(id.clone())
+        .or_insert_with(|| json!({}));
+    if let Some(disabled) = body.get("disabled").and_then(Value::as_bool) {
+        entry["disabled"] = json!(disabled);
+    }
+    if let Some(org) = body.get("org").and_then(Value::as_str) {
+        entry["org"] = json!(org);
+    }
+    entry["by"] = json!(user.name);
+    entry["at"] = json!(gh_core::now_iso());
+    store.save(&state)?;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
 
 // ── projects ────────────────────────────────────────────────────────────
 
@@ -852,6 +1006,193 @@ async fn get_job(
         })
         .ok_or_else(|| ApiError::not_found("unknown job"))?;
     Ok(Json(json!({ "job": job })))
+}
+
+
+/// `GET /api/settings`: the stored settings and what the model layer can do.
+async fn get_settings(State(store): State<Shared>) -> Json<Value> {
+    let settings = store.state.lock().expect("store lock").settings.clone();
+    Json(json!({
+        "settings": settings,
+        // No model is configured in this port, and saying so is the honest answer:
+        // the rules parse and plan on their own.
+        "llm": { "available": false, "credential": false, "providers": [] },
+    }))
+}
+
+/// `PUT /api/settings`: merge the sections the form sends (admin only).
+async fn put_settings(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin changes settings"));
+    }
+    let mut state = store.state.lock().expect("store lock");
+    let settings = state.settings.as_object_mut().expect("settings is an object");
+    if let Some(sections) = body.as_object() {
+        for (section, values) in sections {
+            if section == "llm" {
+                continue;
+            }
+            match settings.get_mut(section) {
+                Some(Value::Object(current)) => {
+                    if let Some(incoming) = values.as_object() {
+                        for (key, value) in incoming {
+                            current.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                _ => {
+                    settings.insert(section.clone(), values.clone());
+                }
+            }
+        }
+    }
+    let stored = state.settings.clone();
+    store.save(&state)?;
+    Ok(Json(json!({
+        "settings": stored,
+        "llm": { "available": false, "credential": false, "providers": [] },
+    })))
+}
+
+/// `GET /api/metrics`: counters for the network page, from the runs on record.
+async fn get_metrics(State(store): State<Shared>) -> Json<Value> {
+    let state = store.state.lock().expect("store lock");
+    let runs = state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let total = runs.len();
+    let ok = runs
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.get("status").and_then(Value::as_str),
+                Some("succeeded") | Some("accepted")
+            )
+        })
+        .count();
+    let accepted = runs
+        .iter()
+        .filter(|r| r.get("status").and_then(Value::as_str) == Some("accepted"))
+        .count();
+    let reviewed = runs
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.get("status").and_then(Value::as_str),
+                Some("accepted") | Some("rejected")
+            )
+        })
+        .count();
+    Json(json!({
+        "discovery": { "ok": 0, "total": 0 },
+        "composability": { "ok": 0, "total": 0 },
+        "execution": { "ok": ok, "total": total },
+        "acceptance": { "ok": accepted, "total": reviewed },
+        "failures": {},
+    }))
+}
+
+
+/// `GET /api/oge/status`: what the OGE bridge says about itself and its account.
+async fn oge_status(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let Some(bridge) = node::find("oge") else {
+        return Ok(Json(json!({ "url": "", "account": false, "signed_in": false, "cards": 0 })));
+    };
+    let cards = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .cards
+            .iter()
+            .filter(|c| {
+                c.get("invocable")
+                    .and_then(|i| i.get("binding"))
+                    .and_then(|b| b.get("uri"))
+                    .and_then(Value::as_str)
+                    .map(|u| u.starts_with("geomcp://oge/"))
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        node::execute(&bridge, json!({ "skill": "oge.status", "params": {} }))
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "status task failed"))?;
+    if !outcome.ok {
+        // A bridge that is down is reported, not hidden: the page shows the reason.
+        return Ok(Json(json!({
+            "url": "",
+            "account": false,
+            "signed_in": false,
+            "cards": cards,
+            "error": outcome.error,
+        })));
+    }
+    // Skills answer either with their outputs directly (`outputs.<field>`) or one
+    // level down (`outputs.outputs.<field>`); take whichever is there.
+    let envelope = outcome
+        .result
+        .get("outputs")
+        .cloned()
+        .unwrap_or_else(|| outcome.result.clone());
+    let mut view = envelope
+        .get("outputs")
+        .cloned()
+        .unwrap_or(envelope);
+    view["cards"] = json!(cards);
+    Ok(Json(view))
+}
+
+/// `PUT /api/oge/account`: store (or clear) the OGE account the bridge signs in with.
+///
+/// The password is written to the server's own config file with 0600 and never
+/// returned; the response says whether an account is now configured.
+async fn oge_account(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin sets the OGE account"));
+    }
+    let username = body.get("username").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let password = body.get("password").and_then(Value::as_str).unwrap_or("").to_string();
+    let home = std::env::var("HOME").map_err(|_| ApiError::new(500, "no HOME"))?;
+    let path = std::path::PathBuf::from(format!("{home}/.config/geonexus/oge-account.json"));
+    if username.is_empty() && password.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        if username.is_empty() || password.is_empty() {
+            return Err(ApiError::bad_request("username and password are required"));
+        }
+        if username.chars().count() > 120 || password.chars().count() > 256 {
+            return Err(ApiError::bad_request("username or password is too long"));
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| ApiError::new(500, e.to_string()))?;
+        }
+        std::fs::write(
+            &path,
+            json!({ "username": username, "password": password }).to_string(),
+        )
+        .map_err(|e| ApiError::new(500, e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    oge_status(State(store), headers).await
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
