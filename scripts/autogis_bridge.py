@@ -94,12 +94,14 @@ def _collect(http: httpx.Client, job_id: str, artifacts: list) -> dict:
             try:
                 parsed = response.json()
                 if isinstance(parsed, dict) and parsed.get("type") in {"FeatureCollection", "Feature"}:
-                    outputs["geojson"] = parsed
+                    # The port value is an object the UI reads keys from
+                    # (`o.geojson`), not the geometry itself.
+                    outputs["layer"] = {"kind": "vector", "geojson": parsed, "path": entry["file"]}
             except ValueError:
                 pass
         # A preview image is what the map panel can actually show.
         if kind == "image":
-            outputs["raster"] = entry["file"]
+            outputs["preview"] = {"kind": "image", "raster": entry["file"], "path": entry["file"]}
     if files:
         outputs["files"] = files
     return outputs
@@ -266,7 +268,16 @@ def dataset(params: dict, context) -> dict:
         try:
             parsed = response.json()
             if isinstance(parsed, dict) and parsed.get("type") == "FeatureCollection":
-                out["geojson"] = parsed
+                # Wrapped, because the map reads `outputs[port].geojson`.
+                out = {
+                    "name": name,
+                    "layer": {
+                        "kind": "vector",
+                        "geojson": parsed,
+                        "path": f"{WEB_PREFIX}/{filename}",
+                        "bytes": len(response.content),
+                    },
+                }
         except ValueError:
             pass
     return out

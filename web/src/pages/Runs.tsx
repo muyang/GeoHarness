@@ -74,6 +74,12 @@ function RunView({ id }: { id: string }) {
   useEffect(() => { load(); }, [id]);
 
   const layers = useMemo(() => (data ? runLayers(data.run, cards, pick, data.plan) : []), [data, cards, lang]);
+  // Dev-only: an empty map has two very different causes — no layer was built, or
+  // a layer was built and never added. This says which, without guessing.
+  useEffect(() => {
+    // Console output is not always observable in a headless page; the handle is.
+    if (import.meta.env.DEV) (window as unknown as { __ghLayers?: unknown }).__ghLayers = (layers as { id: string; style: string }[]).map((l) => `${l.id}:${l.style}`);
+  }, [layers]);
   if (!data) return msg ? <div className="notice bad">{msg.text}</div> : <p className="muted">{t('common.loading')}</p>;
   const { run, task } = data;
   const result = [...layers].reverse().find((l) => l.style === 'choropleth');
@@ -180,7 +186,7 @@ function RunView({ id }: { id: string }) {
 
         <aside className="stack" style={{ flex: '2 1 360px' }}>
           <section className="card" style={{ overflow: 'hidden' }}>
-            <div style={{ padding: 6 }}><MapView layers={layers} bbox={(mappedSteps(run, data.plan) ? layerBbox(result) : undefined) ?? task?.area.value?.bbox} height={300} /></div>
+            <div style={{ padding: 6 }}><MapView layers={layers} bbox={(mappedSteps(run, data.plan) ? layerBbox(result) : undefined) ?? layers.map(layerBbox).find(Boolean) ?? task?.area.value?.bbox} height={300} /></div>
             {features.length > 0 && (
               <div className="pad stack-s">
                 {!isRatio && <span className="tag warn" style={{ alignSelf: 'flex-start', whiteSpace: 'normal' }}>{t('ac.estimateBadge')}</span>}
