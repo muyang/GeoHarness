@@ -21,6 +21,9 @@ uuid = { version = "1", features = ["v4"] }
 # The goal matchers are the TypeScript regexes verbatim; a few use lookarounds,
 # which the `regex` crate does not support.
 fancy-regex = "0.14"
+# The model providers are HTTPS endpoints, and the SDK's transport deliberately
+# ships no TLS. rustls keeps the build free of a system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "blocking"] }
 # The GeoNexus Rust SDK: GeoCard validation, the GeoMCP envelope and the
 # protocol's method/error tables. Pinned to the v1.2.0 commit so a build is
 # reproducible; the crate has no dependencies of its own.

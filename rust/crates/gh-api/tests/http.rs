@@ -1355,3 +1355,99 @@ async fn kg_stats_and_bridges_say_what_the_graph_holds() {
     assert_eq!(bridges["stats"]["cross"], 0);
     assert!(bridges["reason"].as_str().unwrap().contains("GeoKG"));
 }
+
+// ── model providers ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_settings_page_can_see_and_change_the_model_configuration() {
+    let f = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/settings", &admin, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let providers = body["llm"]["providers"].as_array().unwrap();
+    assert_eq!(providers.len(), 8);
+    assert_eq!(body["llm"]["available"], false);
+    assert!(providers.iter().all(|p| p["configured"] == false));
+
+    // Enabling without a key must not claim availability.
+    let (_, _, enabled) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings", &admin, Some(serde_json::json!({
+            "llm": { "enabled": true, "provider": "deepseek", "model": "deepseek-chat" }
+        }))),
+    )
+    .await;
+    assert_eq!(enabled["settings"]["llm"]["enabled"], true);
+    assert_eq!(enabled["llm"]["available"], false, "no key, so not available");
+
+    // Saving a key makes that provider configured and keeps the key out of the view.
+    let (status, _, saved) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings/llm/key", &admin, Some(serde_json::json!({
+            "provider": "deepseek", "key": "sk-test-abcdef123456"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let deepseek = saved["llm"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "deepseek")
+        .unwrap()
+        .clone();
+    assert_eq!(deepseek["configured"], true);
+    assert_eq!(deepseek["key"]["source"], "saved");
+    assert_eq!(deepseek["key"]["hint"], "…3456");
+    assert!(deepseek["key"].get("key").is_none());
+    assert_eq!(saved["llm"]["available"], true, "enabled + key = available");
+
+    // A key that cannot be one is refused before it is stored.
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings/llm/key", &admin, Some(serde_json::json!({
+            "provider": "deepseek", "key": "short"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    std::env::remove_var("GH_SECRETS_DIR");
+}
+
+#[tokio::test]
+async fn a_model_test_without_a_key_reports_that_instead_of_pretending() {
+    let f = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/settings/llm/test", &admin, Some(serde_json::json!({
+            "provider": "openai"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], false);
+    assert!(body["error"].as_str().unwrap().contains("no API key"));
+}
+
+#[tokio::test]
+async fn only_an_admin_changes_model_settings() {
+    let f = fixture();
+    let _admin = sign_in(&f.app, "ann").await;
+    let member = sign_in(&f.app, "bob").await;
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", "/api/settings/llm/key", &member, Some(serde_json::json!({
+            "provider": "deepseek", "key": "sk-test-abcdef123456"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

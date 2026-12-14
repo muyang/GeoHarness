@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cards;
 pub mod collab;
 pub mod kg;
+pub mod llm;
 pub mod knowledge;
 pub mod node;
 pub mod planner;
@@ -49,6 +50,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/nodes/{id}/reload", post(reload_node))
         .route("/api/nodes/broadcast", post(broadcast_card))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/settings/llm/key", axum::routing::put(set_llm_key))
+        .route("/api/settings/llm/models", get(llm_models))
+        .route("/api/settings/llm/test", post(llm_test))
         .route("/api/metrics", get(get_metrics))
         .route("/api/search", get(global_search))
         .route("/api/files/{*path}", get(serve_file))
@@ -1046,14 +1050,12 @@ async fn get_job(
 
 
 /// `GET /api/settings`: the stored settings and what the model layer can do.
-async fn get_settings(State(store): State<Shared>) -> Json<Value> {
+async fn get_settings(State(store): State<Shared>, headers: HeaderMap) -> Json<Value> {
+    let admin = auth::current_user(&store, cookie_of(&headers).as_deref())
+        .map(|u| u.role == gh_core::Role::Admin)
+        .unwrap_or(false);
     let settings = store.state.lock().expect("store lock").settings.clone();
-    Json(json!({
-        "settings": settings,
-        // No model is configured in this port, and saying so is the honest answer:
-        // the rules parse and plan on their own.
-        "llm": { "available": false, "credential": false, "providers": [] },
-    }))
+    Json(json!({ "settings": settings, "llm": llm::view(&store, admin) }))
 }
 
 /// `PUT /api/settings`: merge the sections the form sends (admin only).
@@ -1071,6 +1073,30 @@ async fn put_settings(
     if let Some(sections) = body.as_object() {
         for (section, values) in sections {
             if section == "llm" {
+                // The model layer merges key by key: `{enabled}` alone must not
+                // wipe the provider, model or base URLs already chosen.
+                let current = settings
+                    .entry("llm".to_string())
+                    .or_insert_with(|| json!({}));
+                if let (Some(current), Some(incoming)) = (current.as_object_mut(), values.as_object()) {
+                    for (key, value) in incoming {
+                        if key == "keys" {
+                            continue;
+                        }
+                        if matches!(key.as_str(), "baseUrls" | "models") {
+                            if let (Some(target), Some(patch)) = (
+                                current.get_mut(key).and_then(Value::as_object_mut),
+                                value.as_object(),
+                            ) {
+                                for (id, v) in patch {
+                                    target.insert(id.clone(), v.clone());
+                                }
+                                continue;
+                            }
+                        }
+                        current.insert(key.clone(), value.clone());
+                    }
+                }
                 continue;
             }
             match settings.get_mut(section) {
@@ -1089,10 +1115,9 @@ async fn put_settings(
     }
     let stored = state.settings.clone();
     store.save(&state)?;
-    Ok(Json(json!({
-        "settings": stored,
-        "llm": { "available": false, "credential": false, "providers": [] },
-    })))
+    drop(state);
+    let admin = user.role == gh_core::Role::Admin;
+    Ok(Json(json!({ "settings": stored, "llm": llm::view(&store, admin) })))
 }
 
 /// `GET /api/metrics`: counters for the network page, from the runs on record.
@@ -1725,6 +1750,79 @@ async fn kg_geo_entity(
         return Err(ApiError::new(502, outcome.error.unwrap_or_else(|| "the node refused the call".into())));
     }
     Ok(Json(outcome.result))
+}
+
+
+/// `PUT /api/settings/llm/key`: store or clear one provider's key (admin).
+async fn set_llm_key(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin sets model keys"));
+    }
+    let id = body.get("provider").and_then(Value::as_str).unwrap_or("");
+    if llm::provider(id).is_none() {
+        return Err(ApiError::bad_request("unknown provider"));
+    }
+    let key = body.get("key").and_then(Value::as_str).unwrap_or("").trim();
+    if !key.is_empty() {
+        let chars = key.chars().count();
+        if !(8..=512).contains(&chars) || key.chars().any(char::is_whitespace) {
+            return Err(ApiError::bad_request("that does not look like an API key"));
+        }
+    }
+    llm::set_key(id, (!key.is_empty()).then_some(key))
+        .map_err(|e| ApiError::new(500, format!("could not save the key: {e}")))?;
+    let settings = store.state.lock().expect("store lock").settings.clone();
+    Ok(Json(json!({ "settings": settings, "llm": llm::view(&store, true) })))
+}
+
+/// `GET /api/settings/llm/models`: what the provider offers, when it will say.
+async fn llm_models(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let id = query.get("provider").map(String::as_str).unwrap_or("");
+    if llm::provider(id).is_none() {
+        return Err(ApiError::bad_request("unknown provider"));
+    }
+    let provider = id.to_string();
+    let found = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || llm::list_models(&store, &provider)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "model lookup failed"))?;
+    Ok(Json(json!({ "provider": id, "models": found })))
+}
+
+/// `POST /api/settings/llm/test`: one round trip to the provider (admin).
+async fn llm_test(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin tests the model connection"));
+    }
+    let id = body.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+    if llm::provider(&id).is_none() {
+        return Err(ApiError::bad_request("unknown provider"));
+    }
+    let model = body.get("model").and_then(Value::as_str).map(str::to_string);
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || llm::test(&store, &id, model.as_deref())
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "model test failed"))?;
+    Ok(Json(outcome))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
