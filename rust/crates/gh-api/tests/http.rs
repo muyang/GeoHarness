@@ -1245,3 +1245,113 @@ async fn removing_a_node_keeps_its_cards_but_takes_it_off_the_network() {
     assert_eq!(status, StatusCode::OK, "{removed}");
     assert_eq!(removed["ok"], true);
 }
+
+// ── files, users, reviews, kg stats ─────────────────────────────────────
+
+#[tokio::test]
+async fn users_are_admin_only_and_roles_can_change() {
+    let f = fixture();
+    let admin = sign_in(&f.app, "ann").await;
+    let member = sign_in(&f.app, "bob").await;
+
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/users", &admin, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let users = body["users"].as_array().unwrap();
+    assert_eq!(users.len(), 2);
+    assert!(users.iter().all(|u| u.get("passwordHash").is_none() && u.get("password_hash").is_none()));
+
+    let (status, _, _) = send(&f.app, with_cookie("GET", "/api/users", &member, None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let bob_id = users.iter().find(|u| u["name"] == "bob").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _, updated) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/users/{bob_id}"), &admin, Some(serde_json::json!({
+            "role": "reviewer"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["role"], "reviewer");
+
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/users/{bob_id}"), &admin, Some(serde_json::json!({
+            "role": "superuser"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_last_admin_cannot_demote_themselves() {
+    let f = fixture();
+    let admin = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &admin, None)).await;
+    let id = me["user"]["id"].as_str().unwrap().to_string();
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/users/{id}"), &admin, Some(serde_json::json!({
+            "role": "member"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "keep at least one admin");
+}
+
+#[tokio::test]
+async fn files_refuse_traversal_and_unknown_types() {
+    let f = fixture();
+    for path in ["../Cargo.toml", "runs/../../etc/passwd", "sources/nothing.png"] {
+        let (status, _, _) = send(
+            &f.app,
+            Request::builder()
+                .uri(format!("/api/files/{path}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn reviews_need_a_reviewer_and_a_waiting_card() {
+    let f = fixture();
+    // The first account is the admin; the second is a plain member.
+    let admin = sign_in(&f.app, "ann").await;
+    let member = sign_in(&f.app, "bob").await;
+    let (status, _, _) = send(&f.app, with_cookie("GET", "/api/reviews", &member, None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/reviews", &admin, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["pending"].as_array().unwrap().is_empty());
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/reviews/gc%3Adata%2Fnothing", &member, Some(serde_json::json!({
+            "decision": "approve"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn kg_stats_and_bridges_say_what_the_graph_holds() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, stats) = send(&f.app, with_cookie("GET", "/api/kg/stats", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(stats["nodes"].as_u64().unwrap() > 80);
+
+    let (_, _, bridges) = send(&f.app, with_cookie("GET", "/api/kg/bridges", &cookie, None)).await;
+    assert_eq!(bridges["stats"]["cross"], 0);
+    assert!(bridges["reason"].as_str().unwrap().contains("GeoKG"));
+}

@@ -16,6 +16,7 @@ pub mod planner;
 pub mod retrieval;
 pub mod diagnose;
 pub mod error;
+pub mod files;
 pub mod executor;
 pub mod store;
 pub mod validator;
@@ -50,6 +51,11 @@ pub fn app(store: Shared) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/metrics", get(get_metrics))
         .route("/api/search", get(global_search))
+        .route("/api/files/{*path}", get(serve_file))
+        .route("/api/users", get(list_users))
+        .route("/api/users/{id}", axum::routing::put(update_user))
+        .route("/api/reviews", get(list_reviews))
+        .route("/api/reviews/{id}", post(review_card))
         .route("/api/favorites", get(list_favorites))
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
         .route("/api/cases", get(list_cases))
@@ -60,6 +66,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/kg/layers", get(kg_layers))
         .route("/api/kg/graph", get(kg_graph))
         .route("/api/kg/node/{id}", get(kg_node))
+        .route("/api/kg/stats", get(kg_stats))
+        .route("/api/kg/bridges", get(kg_bridges))
+        .route("/api/kg/geo/entity/{id}", get(kg_geo_entity))
         .route("/api/goals", get(list_goals))
         .route("/api/peers/{id}/import", post(import_peer))
         .route("/api/runs/summary", get(runs_summary))
@@ -1494,6 +1503,228 @@ async fn drop_favorite(
 async fn list_cases(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     Ok(Json(json!([])))
+}
+
+
+/// `GET /api/files/{*path}`: previews and result files written by the nodes.
+async fn serve_file(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(path): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    files::serve(store, headers, path).await
+}
+
+/// `GET /api/users`: the account list (admin only; hashes never leave the store).
+async fn list_users(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "requires role: admin"));
+    }
+    let users = {
+        let state = store.state.lock().expect("store lock");
+        state.users.iter().map(gh_core::public_user).collect::<Vec<_>>()
+    };
+    Ok(Json(json!({ "users": users })))
+}
+
+/// `PUT /api/users/{id}`: change a role, keeping at least one admin.
+async fn update_user(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let admin = caller(&store, &headers)?;
+    if admin.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "requires role: admin"));
+    }
+    let role = match body.get("role").and_then(Value::as_str) {
+        Some("admin") => gh_core::Role::Admin,
+        Some("reviewer") => gh_core::Role::Reviewer,
+        Some("member") => gh_core::Role::Member,
+        _ => return Err(ApiError::bad_request("role must be admin, reviewer or member")),
+    };
+    let mut state = store.state.lock().expect("store lock");
+    let admins = state
+        .users
+        .iter()
+        .filter(|u| u.role == gh_core::Role::Admin)
+        .count();
+    let target = state
+        .users
+        .iter_mut()
+        .find(|u| u.id == id)
+        .ok_or_else(|| ApiError::not_found("unknown user"))?;
+    if target.id == admin.id && role != gh_core::Role::Admin && admins <= 1 {
+        return Err(ApiError::new(409, "keep at least one admin"));
+    }
+    target.role = role;
+    let updated = gh_core::public_user(target);
+    store.save(&state)?;
+    Ok(Json(updated))
+}
+
+/// `GET /api/reviews`: cards waiting for review, and what was decided already.
+async fn list_reviews(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if !matches!(user.role, gh_core::Role::Admin | gh_core::Role::Reviewer) {
+        return Err(ApiError::new(403, "requires role: reviewer or admin"));
+    }
+    let (pending, history) = {
+        let state = store.state.lock().expect("store lock");
+        let names: HashMap<String, String> = state
+            .users
+            .iter()
+            .map(|u| (u.id.clone(), u.name.clone()))
+            .collect();
+        let pending: Vec<Value> = state
+            .user_cards
+            .iter()
+            .filter(|c| c.get("status").and_then(Value::as_str) == Some("review"))
+            .map(|card| {
+                let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+                let owner = state.ownership.get(id);
+                let checked = cards::check_card(card);
+                let mut with_level = card.clone();
+                with_level["level"] = json!(checked.level);
+                json!({
+                    "card": with_level,
+                    "owner": owner.and_then(|o| names.get(&o.user_id).cloned()),
+                    "ownerId": owner.map(|o| o.user_id.clone()),
+                    "checks": checked.checks.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let history: Vec<Value> = state
+            .extra
+            .get("reviews")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .rev()
+                    .take(50)
+                    .map(|review| {
+                        let mut r = review.clone();
+                        r["byName"] = json!(review
+                            .get("by")
+                            .and_then(Value::as_str)
+                            .and_then(|id| names.get(id).cloned()));
+                        r
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (pending, history)
+    };
+    Ok(Json(json!({ "pending": pending, "history": history })))
+}
+
+/// `POST /api/reviews/{id}`: approve or reject a submitted card.
+async fn review_card(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if !matches!(user.role, gh_core::Role::Admin | gh_core::Role::Reviewer) {
+        return Err(ApiError::new(403, "requires role: reviewer or admin"));
+    }
+    let decision = body.get("decision").and_then(Value::as_str).unwrap_or("");
+    if !matches!(decision, "approve" | "reject") {
+        return Err(ApiError::bad_request("decision must be approve or reject"));
+    }
+    let note = body.get("note").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if decision == "reject" && note.is_empty() {
+        return Err(ApiError::bad_request("say why when rejecting"));
+    }
+
+    let mut state = store.state.lock().expect("store lock");
+    let position = state
+        .user_cards
+        .iter()
+        .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| ApiError::not_found("unknown card"))?;
+    if state.user_cards[position].get("status").and_then(Value::as_str) != Some("review") {
+        return Err(ApiError::new(409, "card is not waiting for review"));
+    }
+    if state
+        .ownership
+        .get(&id)
+        .map(|o| o.user_id == user.id)
+        .unwrap_or(false)
+    {
+        return Err(ApiError::new(403, "you cannot review your own card"));
+    }
+    let status = if decision == "approve" { "public" } else { "draft" };
+    state.user_cards[position]["status"] = json!(status);
+    let version = state.user_cards[position]
+        .get("version")
+        .cloned()
+        .unwrap_or(Value::Null);
+    state
+        .extra
+        .entry("reviews".to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .expect("reviews is an array")
+        .push(json!({
+            "cardId": id,
+            "version": version,
+            "decision": decision,
+            "note": note,
+            "by": user.id,
+            "at": gh_core::now_iso(),
+        }));
+    store.save(&state)?;
+    // Writing the decision back to the node's registry is not implemented here;
+    // the record is local and says so rather than claiming a remote update.
+    Ok(Json(json!({ "status": status, "registry": "recorded" })))
+}
+
+/// `GET /api/kg/stats`: the platform graph's counts by class.
+async fn kg_stats(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(kg::layers(&store)["platform"].clone()))
+}
+
+/// `GET /api/kg/bridges`: cross-layer edges. The geo layer needs the GeoKG node,
+/// so there are none — and the reason is part of the answer.
+async fn kg_bridges(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(json!({
+        "cross": [],
+        "entities": [],
+        "stats": { "cross": 0, "entities": 0 },
+        "reason": "the GeoKG node needs a credential this deployment does not have",
+    })))
+}
+
+/// `GET /api/kg/geo/entity/{id}`: one GeoKG entity. The node refuses without a
+/// credential, and the refusal is reported as such.
+async fn kg_geo_entity(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let Some(geokg) = node::find("geokg") else {
+        return Err(ApiError::not_found("no GeoKG node is configured"));
+    };
+    let entity = id.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        node::execute(
+            &geokg,
+            json!({ "skill": "kg.entity", "params": { "id": entity } }),
+        )
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "kg task failed"))?;
+    if !outcome.ok {
+        return Err(ApiError::new(502, outcome.error.unwrap_or_else(|| "the node refused the call".into())));
+    }
+    Ok(Json(outcome.result))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is
