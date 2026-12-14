@@ -86,11 +86,12 @@ pub fn app(store: Shared) -> Router {
         .route("/api/files/{*path}", get(serve_file))
         .route("/api/users", get(list_users))
         .route("/api/users/{id}", axum::routing::put(update_user))
+        .route("/api/runs/{id}/publish", post(publish_run))
         .route("/api/reviews", get(list_reviews))
         .route("/api/reviews/{id}", post(review_card))
         .route("/api/favorites", get(list_favorites))
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
-        .route("/api/cases", get(list_cases))
+        .route("/api/cases", get(list_cases_live))
         .route("/api/board", get(board_list).post(board_create))
         .route("/api/board/{id}", get(board_detail).patch(board_patch))
         .route("/api/board/{id}/claim", post(board_claim))
@@ -1838,6 +1839,238 @@ async fn list_cases(State(store): State<Shared>, headers: HeaderMap) -> Result<J
     Ok(Json(json!([])))
 }
 
+
+
+/// `POST /api/runs/{id}/publish`: turn a run that worked into a case.
+///
+/// A case is not a TaskSpec. A TaskSpec is one instance — this area, this period —
+/// and a case is the *recipe* that instance demonstrated: the steps, the slots a
+/// reader may change, and the evidence that it really ran. So the case is built
+/// from the plan plus the task's slot values, and it keeps the run id as provenance.
+async fn publish_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let run = runs_of(&store)
+        .into_iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| ApiError::not_found("unknown run"))?;
+    let status = run.get("status").and_then(Value::as_str).unwrap_or("");
+    if !matches!(status, "succeeded" | "accepted") {
+        return Err(ApiError::new(
+            400,
+            "only a run that succeeded can become a case",
+        ));
+    }
+    // The recipe is the plan; the slots come from the task that instantiated it.
+    let (task, plan) = {
+        let state = store.lock();
+        let task = state
+            .extra
+            .get("tasks")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|t| t.get("id") == run.get("taskId")).cloned())
+            .unwrap_or(Value::Null);
+        let plan = state
+            .extra
+            .get("plans")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|p| p.get("id") == run.get("planId")).cloned())
+            .unwrap_or(Value::Null);
+        (task, plan)
+    };
+    let steps = plan
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if steps.is_empty() {
+        return Err(ApiError::new(400, "this run has no plan to publish"));
+    }
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("Reusable case");
+    let id = format!("gc:workflow/{}", gh_core::new_id("case"));
+    let evidence: Vec<Value> = run
+        .get("evidence")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let nodes: Vec<String> = {
+        let mut seen: Vec<String> = Vec::new();
+        for e in &evidence {
+            if let Some(n) = e.get("nodeId").and_then(Value::as_str) {
+                if !seen.iter().any(|s| s == n) {
+                    seen.push(n.to_string());
+                }
+            }
+        }
+        seen
+    };
+    let deliverables: Vec<Value> = evidence
+        .iter()
+        .flat_map(|e| {
+            e.get("outputs")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .map(|(port, value)| {
+                            json!({
+                                "step": e.get("stepId"),
+                                "port": port,
+                                "kind": value.get("kind"),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let card = json!({
+        "id": id,
+        "version": "1.0.0",
+        "type": "workflow",
+        "source": "community",
+        "status": "review",
+        "owner": user.id,
+        "discoverable": {
+            "name": { "en": name, "zh-CN": name },
+            "summary": {
+                "en": format!("{} steps, all executed on real nodes.", steps.len()),
+                "zh-CN": format!("{} 个步骤，全部在真实节点上执行过。", steps.len()),
+            },
+            "provider": { "id": user.id, "name": user.name, "node": nodes.first().cloned().unwrap_or_default() },
+            "topics": ["case"],
+            "concepts": [task.get("goal").and_then(|g| g.get("value")).cloned().unwrap_or(Value::Null)],
+            "keywords": nodes.clone(),
+            "coverage": {},
+        },
+        "invocable": {
+            "binding": { "protocol": "catalog", "uri": "catalog://workflow" },
+            "auth": "public",
+            "inputs": [],
+            "outputs": [],
+            "params": [],
+        },
+        "extensions": {
+            // Everything a reader needs to judge the case, and to reproduce it.
+            "case": {
+                "runId": run.get("id"),
+                "taskId": run.get("taskId"),
+                "planId": run.get("planId"),
+                "steps": steps,
+                "area": task.get("area"),
+                "time": task.get("time"),
+                "goal": task.get("goal"),
+                "nodes": nodes,
+                "deliverables": deliverables,
+            }
+        },
+        "evaluation": { "runs": 1, "accepted": if status == "accepted" { 1 } else { 0 } },
+    });
+    {
+        let mut state = store.lock();
+        state.user_cards.push(card.clone());
+        state.ownership.insert(
+            id.clone(),
+            gh_store::Ownership {
+                user_id: user.id.clone(),
+                project_id: run
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            },
+        );
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "card": card })))
+}
+
+/// `GET /api/cases`: the cases a reader may reproduce.
+///
+/// Only published ones: a run that has not been reviewed is a draft, not a case.
+async fn list_cases_live(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let state = store.lock();
+    let names: std::collections::HashMap<String, String> =
+        state.users.iter().map(|u| (u.id.clone(), u.name.clone())).collect();
+    let cases: Vec<Value> = state
+        .user_cards
+        .iter()
+        .filter(|c| c.get("type").and_then(Value::as_str) == Some("workflow"))
+        .filter(|c| c.get("status").and_then(Value::as_str) == Some("public"))
+        .filter_map(|card| {
+            let case = card.get("extensions").and_then(|e| e.get("case"))?.clone();
+            let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = card.get("discoverable").and_then(|d| d.get("name")).cloned().unwrap_or(Value::Null);
+            let steps = case.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+            let nodes = case.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
+            let area = case.get("area").and_then(|a| a.get("value")).cloned().unwrap_or(Value::Null);
+            let time = case.get("time").and_then(|t| t.get("value")).cloned().unwrap_or(Value::Null);
+            let mut params: Vec<Value> = Vec::new();
+            if let Some(bbox) = area.get("bbox").and_then(Value::as_array) {
+                params.push(json!({
+                    "key": "area",
+                    "type": "bbox",
+                    "default": bbox,
+                    "label": { "en": "Area", "zh-CN": "区域" },
+                }));
+            }
+            if let Some(start) = time.get("start").and_then(Value::as_str) {
+                params.push(json!({
+                    "key": "period",
+                    "type": "period",
+                    "default": start,
+                    "label": { "en": "Period", "zh-CN": "时段" },
+                }));
+            }
+            let chapters: Vec<Value> = steps
+                .iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    json!({
+                        "id": format!("s{}", i + 1),
+                        "title": {
+                            "en": step.get("cardId").and_then(Value::as_str).unwrap_or("step"),
+                            "zh-CN": step.get("cardId").and_then(Value::as_str).unwrap_or("step"),
+                        },
+                        "steps": [step.get("id").cloned().unwrap_or(Value::Null)],
+                        "reruns": true,
+                    })
+                })
+                .collect();
+            Some(json!({
+                "id": id,
+                "workflowId": id,
+                "title": name,
+                "subtitle": {
+                    "en": format!("{} steps · {} nodes", steps.len(), nodes.len()),
+                    "zh-CN": format!("{} 个步骤 · {} 个节点", steps.len(), nodes.len()),
+                },
+                "question": {
+                    "en": "Reproduce this case with your own area and period.",
+                    "zh-CN": "用你自己的区域和时段复现这个案例。",
+                },
+                "source": case.get("runId").cloned().unwrap_or(Value::Null),
+                "params": params,
+                "chapters": chapters,
+                "node": { "id": nodes.first().cloned().unwrap_or_default(), "url": "", "status": "online", "cards": steps.len() },
+                "panels": [],
+            }))
+        })
+        .collect();
+    drop(names);
+    Ok(Json(json!(cases)))
+}
 
 /// `GET /api/files/{*path}`: previews and result files written by the nodes.
 async fn serve_file(
