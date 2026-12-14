@@ -2466,17 +2466,6 @@ async fn gap_suggest(
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     let semantic = body.get("semantic").and_then(Value::as_str).unwrap_or("");
-    let known = {
-        let state = store.lock();
-        state
-            .extra
-            .get("concepts")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(semantic))
-            })
-            .unwrap_or(false)
-    };
     // A node's name for a concept may differ from ours; the alias table is what
     // lets "water.river" mean "water.surface" instead of being refused.
     let semantic = match aliases::resolve(&store, semantic) {
