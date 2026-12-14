@@ -491,10 +491,8 @@ mod tests {
 
     /// `GH_SECRETS_DIR` is process-wide: the tests that set it take this lock so
     /// a parallel test cannot observe a key another one just wrote.
-    static SECRETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn secrets_guard() -> std::sync::MutexGuard<'static, ()> {
-        SECRETS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::test_env::lock()
     }
 
     fn store() -> Shared {
@@ -517,7 +515,10 @@ mod tests {
             for field in ["id", "label", "vendor", "keyEnv", "baseUrl", "model", "models", "configured"] {
                 assert!(entry.get(field).is_some(), "missing {field}");
             }
-            assert_eq!(entry["configured"], false, "nothing is configured in an empty store");
+            // Whether a key exists depends on the deployment; what must always
+            // hold is that `configured` agrees with where the key comes from.
+            let has_key = entry["key"]["source"].is_string();
+            assert_eq!(entry["configured"], has_key, "configured must follow the key source: {entry}");
         }
         std::env::remove_var("GH_SECRETS_DIR");
     }
@@ -532,6 +533,11 @@ mod tests {
 
         let p = provider("deepseek").unwrap();
         assert_eq!(key_source(p).source, None, "nothing saved yet");
+        let empty = status(&store(), true);
+        assert!(
+            empty.iter().all(|e| e["configured"] == false),
+            "an empty secret store configures nothing"
+        );
 
         // Without a key, asking for a connection says exactly that.
         let outcome = test(&store(), "deepseek", None);

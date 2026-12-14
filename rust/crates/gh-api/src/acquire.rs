@@ -460,10 +460,8 @@ mod tests {
 
     /// `GH_ACQUIRE_ALLOW_LOCAL` is process-wide; the tests that set it take the
     /// lock so the others never observe it.
-    static LOCAL_SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn local_guard() -> std::sync::MutexGuard<'static, ()> {
-        LOCAL_SWITCH.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::test_env::lock()
     }
 
     #[test]

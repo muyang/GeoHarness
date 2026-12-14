@@ -16,6 +16,7 @@ pub mod kg;
 pub mod llm;
 pub mod knowledge;
 pub mod node;
+pub mod places;
 pub mod plan_llm;
 pub mod planner;
 pub mod retrieval;
@@ -24,6 +25,22 @@ pub mod contract;
 pub mod error;
 pub mod files;
 pub mod executor;
+/// A process-wide lock for tests that change the environment.
+///
+/// `GH_PEERS`, `GH_SECRETS_DIR` and friends belong to the process, not the test,
+/// so two tests that touch them run one after the other — otherwise one test's
+/// teardown becomes another test's failure.
+#[cfg(test)]
+pub mod test_env {
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV: Mutex<()> = Mutex::new(());
+
+    pub fn lock() -> MutexGuard<'static, ()> {
+        ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 pub mod store;
 pub mod sweep;
 pub mod validator;
@@ -75,6 +92,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/board/{id}/split", post(board_split))
         .route("/api/runs/sweep", post(run_sweep))
         .route("/api/gaps/suggest", post(gap_suggest))
+        .route("/api/places/find", get(place_find))
+        .route("/api/places/groups", get(place_groups))
+        .route("/api/places/{key}/shape", get(place_shape))
         .route("/api/gaps/acquire", post(gap_acquire))
         .route("/api/gaps/acquire/{id}", get(gap_acquire_status))
         .route("/api/resources", get(list_resources))
@@ -795,6 +815,27 @@ async fn parse_task(
     let lang = body.get("lang").and_then(Value::as_str);
     let mut task = planner::parse_task_rules(&store, &utterance, &map, lang);
 
+    // The gazetteer fills the area when the request names a place: a resolved
+    // box beats a guessed one, and it is what makes "换个区看看" possible later.
+    let mut place_error: Option<String> = None;
+    if task
+        .get("area")
+        .and_then(|a| a.get("status"))
+        .and_then(Value::as_str)
+        .map(|status| status != "explicit")
+        .unwrap_or(true)
+    {
+        match places::fill_area(&store, &mut task, &utterance, lang.unwrap_or("en")) {
+            Some(_) => {}
+            None => {
+                // Only worth reporting when the question actually names a place.
+                if let Err(error) = places::find(&store, &utterance) {
+                    place_error = Some(error);
+                }
+            }
+        }
+    }
+
     // A configured model may fill what the rules left open. It runs on the
     // blocking pool (it is a blocking HTTP call) and every failure is reported
     // rather than swallowed: the task then stays exactly as the rules left it.
@@ -824,6 +865,9 @@ async fn parse_task(
     let mut view = json!({ "task": task, "followUp": false });
     if let Some(error) = llm_error {
         view["llmError"] = json!(error);
+    }
+    if let Some(error) = place_error {
+        view["placeError"] = json!(error);
     }
     Ok(Json(view))
 }
@@ -1492,7 +1536,41 @@ async fn global_search(
     }
     let (results, concepts, _related) =
         retrieval::search_cards(&store, &Value::Object(query_values), Some(&user));
-    let hits: Vec<Value> = results
+    // Places come from the gazetteer node; when it cannot answer, the reason is
+    // reported instead of an empty list that looks like "no such place".
+    let mut place_errors = serde_json::Map::new();
+    let mut place_hits: Vec<Value> = Vec::new();
+    match places::find(&store, q) {
+        Ok(found) => {
+            for place in found.iter().take(6) {
+                let name = place
+                    .get("name_en")
+                    .and_then(Value::as_str)
+                    .or_else(|| place.get("name_zh").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                place_hits.push(json!({
+                    "kind": "place",
+                    "id": place.get("key"),
+                    "type": place.get("kind"),
+                    "name": name,
+                    "sub": place.get("kind"),
+                    "score": 0.9,
+                    "from": "gazetteer",
+                    "bbox": place.get("bbox"),
+                }));
+            }
+        }
+        Err(error) => {
+            place_errors.insert("place".into(), json!(error));
+        }
+    }
+    // A place named in the query is often what the user wants first.
+    let mut hits: Vec<Value> = place_hits;
+    hits.extend(results
         .iter()
         .take(limit)
         .map(|card| {
@@ -1518,16 +1596,16 @@ async fn global_search(
                 "bbox": discoverable.get("coverage").and_then(|c| c.get("bbox")).cloned(),
             })
         })
-        .collect();
+        .collect::<Vec<_>>());
+    if !place_errors.contains_key("place") {
+        place_errors.insert("knowledge".into(), json!("no knowledge node is configured"));
+    }
     Ok(Json(json!({
         "q": q,
         "hits": hits,
         "concepts": concepts,
         // Said plainly instead of looking like "nothing found there".
-        "errors": {
-            "place": "the gazetteer is not part of this build",
-            "knowledge": "no knowledge node is configured",
-        },
+        "errors": place_errors,
     })))
 }
 
@@ -2458,6 +2536,71 @@ async fn gap_acquire_status(
     acquire::status(&store, &user, &id)
         .map(|job| Json(json!({ "job": job })))
         .ok_or_else(|| ApiError::not_found("no such acquisition"))
+}
+
+
+/// `GET /api/places/find?text=`: what the gazetteer makes of a name.
+async fn place_find(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let text = query.get("text").map(|t| t.trim()).unwrap_or("");
+    if text.is_empty() {
+        return Err(ApiError::bad_request("text is required"));
+    }
+    let text = text.to_string();
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || places::find(&store, &text)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the lookup could not be scheduled"))?;
+    match outcome {
+        Ok(places) => Ok(Json(json!({ "places": places }))),
+        // Not an empty list: a gazetteer that cannot answer must not look like
+        // a place that does not exist.
+        Err(error) => Err(ApiError::new(502, error)),
+    }
+}
+
+/// `GET /api/places/groups`: the country groups the gazetteer knows.
+async fn place_groups(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || places::groups(&store)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the lookup could not be scheduled"))?;
+    match outcome {
+        Ok(groups) => Ok(Json(json!({ "groups": groups }))),
+        Err(error) => Err(ApiError::new(502, error)),
+    }
+}
+
+/// `GET /api/places/{key}/shape`: a place's outline, for the map.
+async fn place_shape(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let outcome = tokio::task::spawn_blocking({
+        let store = store.clone();
+        move || places::shape(&store, &key)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the lookup could not be scheduled"))?;
+    match outcome {
+        Ok(Some(geojson)) => Ok(Json(json!({ "geojson": geojson }))),
+        Ok(None) => Err(ApiError::not_found("no such place")),
+        Err(error) => Err(ApiError::new(502, error)),
+    }
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

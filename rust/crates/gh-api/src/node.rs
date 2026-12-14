@@ -447,7 +447,9 @@ mod tests {
 
     #[test]
     fn peers_come_from_the_environment_and_get_a_default_oauth_free_key_lookup() {
-        // The environment is process-wide; this test owns these variables.
+        // The environment is process-wide; take the shared lock so no other
+        // test sets or clears these variables underneath this one.
+        let _guard = crate::test_env::lock();
         std::env::set_var("GH_PEERS", "ggpg=http://127.0.0.1:9");
         std::env::set_var("GH_NODES", r#"[{"id":"tmp","url":"http://127.0.0.1:8","label":"T"}]"#);
         std::env::set_var("GH_NODE_KEY_GGPG", "secret-key");

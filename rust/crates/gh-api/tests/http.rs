@@ -1094,6 +1094,7 @@ async fn an_async_run_returns_a_finished_job_that_can_be_polled() {
 
 #[tokio::test]
 async fn nodes_come_back_in_the_shape_the_network_page_reads() {
+    let _guard = lock_secrets();
     let f = fixture();
     // One peer, so the test does not depend on the deployment's configuration.
     std::env::set_var("GH_PEERS", "probe-node=http://127.0.0.1:9");
@@ -1245,6 +1246,7 @@ async fn no_case_node_means_an_empty_list_not_a_fake_card() {
 
 #[tokio::test]
 async fn removing_a_node_keeps_its_cards_but_takes_it_off_the_network() {
+    let _guard = lock_secrets();
     let f = fixture();
     std::env::set_var("GH_PEERS", "gone-node=http://127.0.0.1:9");
     let cookie = sign_in(&f.app, "ann").await;
@@ -1806,6 +1808,7 @@ async fn a_sweep_runs_one_variant_per_value() {
 
 #[tokio::test]
 async fn a_sweep_with_bad_values_is_refused_before_running() {
+    let _guard = lock_secrets();
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let plan = serde_json::json!({
@@ -2146,4 +2149,26 @@ async fn a_node_item_says_it_is_not_implemented() {
     let item = &body["job"]["items"][0];
     assert_eq!(item["status"], "refused");
     assert!(item["error"].as_str().unwrap().contains("not implemented"));
+}
+
+// ── the gazetteer ───────────────────────────────────────────────────────
+
+
+#[tokio::test]
+async fn without_a_gazetteer_the_lookup_says_why() {
+    let _guard = lock_secrets();
+    std::env::remove_var("GH_PEERS");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/places/find?text=Wuhan", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("gazetteer") || error.contains("credential"),
+        "the reason must name what is missing: {error}"
+    );
 }
