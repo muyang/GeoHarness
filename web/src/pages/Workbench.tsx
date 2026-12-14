@@ -613,7 +613,8 @@ export function Workbench() {
   const viewBtns = (
     <>
       <button className={`iconbtn sm ${split ? 'on' : ''}`} disabled={!canSplit} aria-pressed={split} onClick={() => ws.set({ split: !ws.split })} title={t(canSplit ? 'wb.split' : 'wb.noRun')} aria-label={t('wb.split')}><Icon name="split" size={15} /></button>
-      {ws.chatShut && <button className="iconbtn sm" onClick={() => ws.set({ chatShut: false })} title={t('wb.showChat')} aria-label={t('wb.showChat')}><Icon name="chat" size={15} /></button>}
+      {/* An icon among icons is not findable: once the chat is shut this says so in words. */}
+      {ws.chatShut && <button className="btn sm" onClick={() => ws.set({ chatShut: false })} title={t('wb.showChat')} aria-label={t('wb.showChat')}><Icon name="chat" size={13} />{t('wb.showChat')}</button>}
     </>
   );
   const resSwitch = (compact = false) => <ResultSwitch results={results} current={lastRun?.id} compact={compact} onOpen={(id) => void openRun(id)} />;

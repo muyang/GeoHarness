@@ -25,6 +25,9 @@ const GROUPS: { key: string; items: NavItem[] }[] = [
   { key: 'nav.g.analyze', items: [
     { id: 'workbench', key: 'nav.workbench', icon: 'workbench' },
     { id: 'project', key: 'nav.projects', icon: 'team' },
+    // Runs had no door of its own: it was reachable only from the workbench's
+    // chat toolbar or by typing the URL.
+    { id: 'runs', key: 'nav.runs', icon: 'runs' },
   ] },
   { key: 'nav.g.resources', items: [
     { id: 'market', key: 'nav.market', icon: 'market' },
