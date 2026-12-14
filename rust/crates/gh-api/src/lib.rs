@@ -49,6 +49,10 @@ pub fn app(store: Shared) -> Router {
         .route("/api/nodes/broadcast", post(broadcast_card))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/metrics", get(get_metrics))
+        .route("/api/search", get(global_search))
+        .route("/api/favorites", get(list_favorites))
+        .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
+        .route("/api/cases", get(list_cases))
         .route("/api/oge/status", get(oge_status))
         .route("/api/oge/account", axum::routing::put(oge_account))
         .route("/api/kg", get(kg_concepts))
@@ -1339,6 +1343,157 @@ async fn kg_node(
     kg::node_detail(&store, &id)
         .map(Json)
         .ok_or_else(|| ApiError::not_found("unknown node"))
+}
+
+
+/// `GET /api/search`: one query across the catalogue, in the shape the search
+/// box renders (`Hit`). Places and knowledge need the gazetteer and the case
+/// node; both are reported as errors rather than silently missing.
+async fn global_search(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let q = query.get("q").map(|v| v.trim()).unwrap_or("");
+    if q.is_empty() {
+        return Err(ApiError::bad_request("q is required"));
+    }
+    let limit: usize = query
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(12)
+        .min(50);
+    let card_type = query.get("type").filter(|t| !t.is_empty() && *t != "all");
+    let mut query_values = serde_json::Map::new();
+    query_values.insert("q".into(), json!(q));
+    if let Some(kind) = card_type {
+        query_values.insert("type".into(), json!(kind));
+    }
+    let (results, concepts, _related) =
+        retrieval::search_cards(&store, &Value::Object(query_values), Some(&user));
+    let hits: Vec<Value> = results
+        .iter()
+        .take(limit)
+        .map(|card| {
+            let discoverable = card.get("discoverable").cloned().unwrap_or(Value::Null);
+            let pick = |key: &str| {
+                discoverable
+                    .get(key)
+                    .and_then(|v| v.get("en").or_else(|| v.get("zh-CN")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
+            json!({
+                "kind": "card",
+                "id": card.get("id"),
+                "type": card.get("type"),
+                "name": pick("name"),
+                "sub": pick("summary").chars().take(120).collect::<String>(),
+                "score": card.get("level").and_then(Value::as_u64).unwrap_or(1) as f64,
+                "from": "cards",
+                "provider": discoverable.get("provider").and_then(|p| p.get("name")).cloned(),
+                "concept": discoverable.get("concepts").and_then(Value::as_array).and_then(|c| c.first()).cloned(),
+                "bbox": discoverable.get("coverage").and_then(|c| c.get("bbox")).cloned(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "q": q,
+        "hits": hits,
+        "concepts": concepts,
+        // Said plainly instead of looking like "nothing found there".
+        "errors": {
+            "place": "the gazetteer is not part of this build",
+            "knowledge": "no knowledge node is configured",
+        },
+    })))
+}
+
+/// `GET /api/favorites`: the cards this user starred.
+async fn list_favorites(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let ids = {
+        let state = store.state.lock().expect("store lock");
+        state
+            .extra
+            .get("favorites")
+            .and_then(|f| f.get(&user.id))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    Ok(Json(json!({ "ids": ids })))
+}
+
+fn known_card(store: &Shared, id: &str) -> bool {
+    let state = store.state.lock().expect("store lock");
+    state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .any(|c| c.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// `PUT /api/favorites/{id}`: star a card (newest first, at most 500).
+async fn add_favorite(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if !known_card(&store, &id) {
+        return Err(ApiError::not_found(format!("unknown card {id}")));
+    }
+    let mut state = store.state.lock().expect("store lock");
+    let favorites = state
+        .extra
+        .entry("favorites".to_string())
+        .or_insert_with(|| json!({}));
+    let mine = favorites
+        .as_object_mut()
+        .expect("favorites is an object")
+        .entry(user.id.clone())
+        .or_insert_with(|| json!([]));
+    let list = mine.as_array_mut().expect("favorites are arrays");
+    list.retain(|value| value.as_str() != Some(id.as_str()));
+    list.insert(0, json!(id));
+    list.truncate(500);
+    let ids = mine.clone();
+    store.save(&state)?;
+    Ok(Json(json!({ "ids": ids })))
+}
+
+/// `DELETE /api/favorites/{id}`: unstar.
+async fn drop_favorite(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let mut state = store.state.lock().expect("store lock");
+    let favorites = state
+        .extra
+        .entry("favorites".to_string())
+        .or_insert_with(|| json!({}));
+    let mine = favorites
+        .as_object_mut()
+        .expect("favorites is an object")
+        .entry(user.id.clone())
+        .or_insert_with(|| json!([]));
+    let list = mine.as_array_mut().expect("favorites are arrays");
+    list.retain(|value| value.as_str() != Some(id.as_str()));
+    let ids = mine.clone();
+    store.save(&state)?;
+    Ok(Json(json!({ "ids": ids })))
+}
+
+/// `GET /api/cases`: the published case studies a node serves. None is
+/// configured here, and an empty list is the honest answer — not a fake card.
+async fn list_cases(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    Ok(Json(json!([])))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

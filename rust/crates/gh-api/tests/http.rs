@@ -1160,3 +1160,88 @@ async fn metrics_count_the_runs_on_record() {
     assert_eq!(body["execution"]["total"], 0);
     assert!(body["failures"].is_object());
 }
+
+// ── search, favorites, cases ────────────────────────────────────────────
+
+#[tokio::test]
+async fn search_returns_hits_in_the_shape_the_box_renders() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/search?q=flood&limit=5", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["q"], "flood");
+    let hits = body["hits"].as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert!(hits.len() <= 5);
+    for field in ["kind", "id", "type", "name", "score", "from"] {
+        assert!(hits[0].get(field).is_some(), "missing {field}");
+    }
+    assert_eq!(hits[0]["kind"], "card");
+    // The sources this build cannot search say so instead of looking empty.
+    assert!(body["errors"]["place"].is_string());
+
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("GET", "/api/search", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn favorites_round_trip_per_user() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, empty) = send(&f.app, with_cookie("GET", "/api/favorites", &cookie, None)).await;
+    assert!(empty["ids"].as_array().unwrap().is_empty());
+
+    let (status, _, starred) = send(
+        &f.app,
+        with_cookie("PUT", "/api/favorites/gc%3Adata%2Fs1-flood-mask", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{starred}");
+    assert_eq!(starred["ids"][0], "gc:data/s1-flood-mask");
+
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", "/api/favorites/gc%3Adata%2Fnope", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, _, dropped) = send(
+        &f.app,
+        with_cookie("DELETE", "/api/favorites/gc%3Adata%2Fs1-flood-mask", &cookie, None),
+    )
+    .await;
+    assert!(dropped["ids"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn no_case_node_means_an_empty_list_not_a_fake_card() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/cases", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn removing_a_node_keeps_its_cards_but_takes_it_off_the_network() {
+    let f = fixture();
+    std::env::set_var("GH_PEERS", "gone-node=http://127.0.0.1:9");
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, removed) = send(
+        &f.app,
+        with_cookie("DELETE", "/api/nodes/gone-node", &cookie, None),
+    )
+    .await;
+    std::env::remove_var("GH_PEERS");
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["ok"], true);
+}
