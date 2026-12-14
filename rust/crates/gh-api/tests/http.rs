@@ -230,13 +230,13 @@ async fn login_then_logout_ends_the_session() {
 #[tokio::test]
 async fn routes_that_are_still_missing_say_so() {
     let f = fixture();
-    // The knowledge-page bridges and the gap-acquisition endpoints are still
-    // unported; they must say so rather than pretend to have done anything.
+    // The workspace subsystem is still unported; it must say so rather than
+    // pretend to have done anything.
     let (status, _, body) = send(
         &f.app,
         Request::builder()
             .method("POST")
-            .uri("/api/gaps/acquire/nothing")
+            .uri("/api/workspace/nothing")
             .header("content-type", "application/json")
             .body(Body::from("{}"))
             .unwrap(),
@@ -1897,4 +1897,143 @@ async fn a_sweep_job_can_be_polled_like_any_other() {
         assert_eq!(polled["job"]["id"], id);
         assert_eq!(polled["job"]["kind"], "sweep");
     }
+}
+
+#[tokio::test]
+async fn a_model_plan_that_does_not_validate_is_thrown_away() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    // A proposal that names a card which does not exist: plausible JSON, useless
+    // plan. The contract plan must survive and the reason must be reported.
+    let url = mock_model(r#"{"steps":[{"id":"s1","cardId":"gc:data/invented","inputs":{}}],"why":"because"}"#).await;
+    enable_mock_model(&f, &admin, &url).await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &admin, Some(serde_json::json!({
+            "task": {
+                "id": "task_m", "lang": "en",
+                "goal": { "value": "indicator.population", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": null, "status": "missing", "blocking": true },
+                "time": { "value": null, "status": "assumption", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "acceptance": []
+            }
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("llmError").is_some(), "the refusal must be reported: {body}");
+    assert_ne!(body["by"], "llm", "the model's plan must not be adopted");
+    // Nothing from the proposal may leak into the answer, not even the id.
+    let steps = body["plan"]["steps"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !steps.iter().any(|s| s["cardId"] == "gc:data/invented"),
+        "the invented card must not appear in the plan: {steps:?}"
+    );
+}
+
+#[tokio::test]
+async fn without_a_model_the_contract_plan_is_returned_unchanged() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &cookie, Some(serde_json::json!({
+            "task": {
+                "id": "task_m2", "lang": "en",
+                "goal": { "value": "indicator.population", "status": "explicit", "source": "user", "blocking": false },
+                "area": { "value": null, "status": "missing", "blocking": true },
+                "time": { "value": null, "status": "assumption", "blocking": false },
+                "outputs": { "value": [], "status": "missing", "blocking": false },
+                "acceptance": []
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("llmError").is_none(), "no model configured, so nothing failed");
+}
+
+// ── data gaps ───────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn suggestions_come_from_the_directory_when_no_model_is_configured() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/suggest", &cookie, Some(serde_json::json!({
+            "semantic": "population.count"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["llm"], false, "no model, and it says so");
+    assert!(body["suggestions"].as_array().unwrap().is_empty());
+    let directory = body["directory"].as_array().unwrap();
+    assert!(!directory.is_empty(), "the curated directory must still answer");
+}
+
+#[tokio::test]
+async fn an_unknown_concept_is_refused() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/suggest", &cookie, Some(serde_json::json!({
+            "semantic": "made.up"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("unknown concept"));
+}
+
+#[tokio::test]
+async fn model_suggestions_are_marked_unverified() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(
+        r#"{"suggestions":[{"name":"City open data","provider":"City","url":"https://example.org/data","why":"holds the stops","formats":"GeoJSON","license":"CC-BY","access":"open"}]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/suggest", &admin, Some(serde_json::json!({
+            "semantic": "transit.stop"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let list = body["suggestions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["verified"], false, "a model's lead is not a verified source");
+    assert_eq!(list[0]["url"], "https://example.org/data");
+}
+
+#[tokio::test]
+async fn acquiring_a_source_says_it_is_not_implemented() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/gaps/acquire", &cookie, Some(serde_json::json!({
+            "semantic": "transit.stop",
+            "items": [{ "kind": "url", "url": "https://example.org/x.geojson" }]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body["error"].as_str().unwrap().contains("not ported yet"));
 }

@@ -157,6 +157,62 @@ pub fn issues(cards: &[Value], steps: &[Value], task: Option<&Value>) -> Vec<Val
             }
         }
 
+        // ── valueKind and unit ─────────────────────────────────────────
+        // A count cannot be averaged post-hoc into a share, and a boolean cannot
+        // fill a port that expects numbers: these are the mistakes that produce a
+        // map which looks right and is wrong.
+        for port in ports(card, "inputs") {
+            let Some(name) = port.get("name").and_then(Value::as_str) else { continue };
+            let Some(reference) = bound.iter().find(|(n, _)| n == name).map(|(_, r)| r.clone()) else {
+                continue;
+            };
+            let Some((source_card, source_port)) = source_of(cards, steps, &reference) else {
+                continue;
+            };
+            let Some(emitted) = port_named(source_card, "outputs", &source_port) else {
+                continue;
+            };
+            let want = port.get("valueKind").and_then(Value::as_str).unwrap_or("");
+            let have = emitted.get("valueKind").and_then(Value::as_str).unwrap_or("");
+            if !want.is_empty() && !have.is_empty() && want != "none" && want != have {
+                let aggregation = card
+                    .get("composable")
+                    .and_then(|c| c.get("aggregation"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                out.push(at(
+                    json!({
+                        "severity": "error",
+                        "code": "AGGREGATION_INVALID",
+                        "params": { "from": have, "to": want, "aggregation": aggregation },
+                        "message": format!(
+                            "Step {step_id}: \"{{name}}\" receives {have} values but expects {want}{}.",
+                            if aggregation.is_empty() { String::new() } else { format!(" (aggregated by {aggregation})") }
+                        )
+                        .replace("{{name}}", name),
+                    }),
+                    step_id,
+                    Some(name),
+                ));
+            }
+            // A unit mismatch is a warning: converting is possible, but someone
+            // has to decide to do it.
+            let want_unit = port.get("unit").and_then(Value::as_str).unwrap_or("");
+            let have_unit = emitted.get("unit").and_then(Value::as_str).unwrap_or("");
+            if !want_unit.is_empty() && !have_unit.is_empty() && want_unit != have_unit {
+                out.push(at(
+                    json!({
+                        "severity": "warning",
+                        "code": "UNIT_MISMATCH",
+                        "params": { "from": have_unit, "to": want_unit },
+                        "message": format!("Step {step_id}: \"{name}\" is in {have_unit}, the input expects {want_unit}; a conversion is needed."),
+                    }),
+                    step_id,
+                    Some(name),
+                ));
+            }
+        }
+
         // ── resolution ─────────────────────────────────────────────────
         // An align step exists precisely to take two grids, so it is exempt:
         // otherwise every repair would call for another repair.
@@ -543,6 +599,71 @@ mod tests {
         let task = serde_json::json!({ "time": { "value": { "start": "2026-07-01", "end": "2026-07-31" } } });
         let found = issues(&catalogue, &steps, Some(&task));
         assert!(found.is_empty(), "overlapping period must pass: {found:?}");
+    }
+
+    #[test]
+    fn a_count_feeding_a_share_port_is_a_value_kind_mismatch() {
+        let catalogue = serde_json::json!([
+            {
+                "id": "gc:data/counts",
+                "invocable": { "outputs": [{ "name": "v", "kind": "raster", "valueKind": "count", "unit": "people" }] }
+            },
+            {
+                "id": "gc:operator/wants-share",
+                "composable": { "aggregation": "sum" },
+                "invocable": {
+                    "inputs": [{ "name": "share", "kind": "raster", "valueKind": "share" }],
+                    "outputs": [{ "name": "out", "kind": "raster" }]
+                }
+            }
+        ])
+        .as_array()
+        .unwrap()
+        .clone();
+        let steps = serde_json::json!([
+            { "id": "s1", "cardId": "gc:data/counts", "inputs": {}, "params": {} },
+            { "id": "s2", "cardId": "gc:operator/wants-share", "inputs": { "share": "step:s1.v" }, "params": {} }
+        ])
+        .as_array()
+        .unwrap()
+        .clone();
+        let found = issues(&catalogue, &steps, None);
+        let kind = found
+            .iter()
+            .find(|i| i["code"] == "AGGREGATION_INVALID")
+            .expect("a value-kind issue");
+        assert_eq!(kind["params"]["from"], "count");
+        assert_eq!(kind["params"]["to"], "share");
+        assert_eq!(kind["params"]["aggregation"], "sum");
+        assert_eq!(kind["severity"], "error");
+    }
+
+    #[test]
+    fn a_different_unit_is_a_warning_not_an_error() {
+        let catalogue = serde_json::json!([
+            { "id": "gc:data/metres", "invocable": { "outputs": [{ "name": "v", "kind": "raster", "unit": "m" }] } },
+            {
+                "id": "gc:operator/wants-km",
+                "invocable": {
+                    "inputs": [{ "name": "distance", "kind": "raster", "unit": "km" }],
+                    "outputs": [{ "name": "out", "kind": "raster" }]
+                }
+            }
+        ])
+        .as_array()
+        .unwrap()
+        .clone();
+        let steps = serde_json::json!([
+            { "id": "s1", "cardId": "gc:data/metres", "inputs": {}, "params": {} },
+            { "id": "s2", "cardId": "gc:operator/wants-km", "inputs": { "distance": "step:s1.v" }, "params": {} }
+        ])
+        .as_array()
+        .unwrap()
+        .clone();
+        let found = issues(&catalogue, &steps, None);
+        let unit = found.iter().find(|i| i["code"] == "UNIT_MISMATCH").expect("a unit issue");
+        assert_eq!(unit["severity"], "warning");
+        assert!(found.iter().all(|i| i["severity"] != "error"), "a unit mismatch must not block a run");
     }
 
     #[test]
