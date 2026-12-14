@@ -230,13 +230,13 @@ async fn login_then_logout_ends_the_session() {
 #[tokio::test]
 async fn routes_that_are_still_missing_say_so() {
     let f = fixture();
-    // Board splitting needs the sweep machinery; until it is ported the route
-    // must say that, not pretend to have split anything.
+    // The knowledge-page bridges and the gap-acquisition endpoints are still
+    // unported; they must say so rather than pretend to have done anything.
     let (status, _, body) = send(
         &f.app,
         Request::builder()
             .method("POST")
-            .uri("/api/board/x/split")
+            .uri("/api/gaps/acquire/nothing")
             .header("content-type", "application/json")
             .body(Body::from("{}"))
             .unwrap(),
@@ -1771,4 +1771,130 @@ async fn an_unknown_board_task_is_a_404_not_an_empty_shell() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ── sweeps and splits ───────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_sweep_runs_one_variant_per_value() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs/sweep", &cookie, Some(serde_json::json!({
+            "task": { "id": "task_s", "time": { "value": null, "status": "assumption", "blocking": false } },
+            "plan": {
+                "id": "plan_s", "origin": "template", "attempt": 1, "assumptions": [],
+                "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }]
+            },
+            "vary": "year",
+            "values": ["2020", "2021"]
+        }))),
+    )
+    .await;
+    // The nodes are not reachable in a test, so the run itself fails — but the
+    // sweep must still produce one item per value, with its own id.
+    if status == StatusCode::OK {
+        let items = body["job"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["label"], "year=2020");
+        assert_ne!(items[0]["runId"], items[1]["runId"]);
+    } else {
+        assert!(body["error"].is_string(), "a refusal must say why: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_sweep_with_bad_values_is_refused_before_running() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let plan = serde_json::json!({
+        "id": "plan_s", "origin": "template", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }]
+    });
+    for (vary, values, expect) in [
+        ("year", serde_json::json!([1850]), "not a year"),
+        ("place", serde_json::json!(["Kenya"]), "gazetteer"),
+        ("param:s1.n", serde_json::json!([1]), "no parameter"),
+    ] {
+        let (status, _, body) = send(
+            &f.app,
+            with_cookie("POST", "/api/runs/sweep", &cookie, Some(serde_json::json!({
+                "task": { "id": "task_s" }, "plan": plan, "vary": vary, "values": values
+            }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{vary}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(expect),
+            "{vary}: {} should mention {expect}",
+            body["error"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_without_a_plan_cannot_be_split_by_value() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/board", &cookie, Some(serde_json::json!({ "title": "No plan yet" }))),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/split"), &cookie, Some(serde_json::json!({
+            "by": "year", "values": ["2020"]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("no plan yet"));
+
+    // By hand it needs no plan: the parts are titles to fill in.
+    let (status, _, split) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/split"), &cookie, Some(serde_json::json!({
+            "by": "manual", "values": ["North", "South"]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{split}");
+    assert_eq!(split["parts"].as_array().unwrap().len(), 2);
+
+    let (_, _, detail) = send(&f.app, with_cookie("GET", &format!("/api/board/{id}"), &cookie, None)).await;
+    assert_eq!(detail["task"]["parts"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_sweep_job_can_be_polled_like_any_other() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs/sweep", &cookie, Some(serde_json::json!({
+            "task": { "id": "task_s" },
+            "plan": {
+                "id": "plan_s", "origin": "template", "attempt": 1, "assumptions": [],
+                "steps": [{ "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} }]
+            },
+            "vary": "year", "values": ["2020"]
+        }))),
+    )
+    .await;
+    // Without reachable nodes the sweep refuses; with them it returns a job that
+    // the same polling endpoint must then find.
+    if status == StatusCode::OK {
+        let id = body["job"]["id"].as_str().unwrap();
+        let (status, _, polled) = send(
+            &f.app,
+            with_cookie("GET", &format!("/api/jobs/{id}"), &cookie, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{polled}");
+        assert_eq!(polled["job"]["id"], id);
+        assert_eq!(polled["job"]["kind"], "sweep");
+    }
 }

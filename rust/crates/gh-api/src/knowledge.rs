@@ -49,7 +49,7 @@ fn static_goals() -> Vec<Value> {
 
 /// `openGoals()`: one goal per quantity the catalogue can actually produce.
 pub fn open_goals(store: &Shared) -> Vec<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let concepts = state
         .extra
         .get("concepts")
@@ -261,13 +261,13 @@ pub fn goal_choices(store: &Shared) -> Vec<Value> {
 
 /// `GET /api/kg`: the concept registry the search draws on.
 pub fn concepts(store: &Shared) -> Value {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     json!({ "concepts": state.extra.get("concepts").cloned().unwrap_or_else(|| json!([])) })
 }
 
 /// `GET /api/runs/summary`: counters for the project header.
 pub fn runs_summary(store: &Shared, user: &gh_core::User, project_id: &str) -> Value {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let runs = state
         .extra
         .get("runs")
@@ -295,7 +295,7 @@ pub fn card_detail(store: &Shared, user: Option<&gh_core::User>, card: &Value) -
     let level = crate::cards::description_level(card.as_object().expect("cards are objects"));
     let id = card.get("id").and_then(Value::as_str).unwrap_or("");
     let (owner, reviews, used_by) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         let owner = state
             .ownership
             .get(id)

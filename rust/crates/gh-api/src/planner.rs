@@ -316,7 +316,7 @@ fn has_cjk(text: &str) -> bool {
 }
 
 fn study_area(store: &Shared) -> (String, String, [f64; 4]) {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let area = state.extra.get("studyArea").cloned().unwrap_or(Value::Null);
     drop(state);
     let en = area
@@ -662,7 +662,7 @@ pub fn parse_task_rules(
 // workbench can draw the plan and say what is missing.
 
 fn cards_of(store: &Shared) -> Vec<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .cards
         .iter()

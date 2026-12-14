@@ -142,7 +142,7 @@ fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
     let Some(user) = user else {
         return false;
     };
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let id = card.get("id").and_then(Value::as_str).unwrap_or("");
     if let Some(owner) = state.ownership.get(id) {
         if owner.user_id == user.id {
@@ -193,7 +193,7 @@ pub fn search_cards(
     // Concept expansion: a query term matched against concept labels pulls in its
     // relatives (recall only — never an equivalence claim).
     let (concept_hits, related_hits) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         let concepts = state
             .extra
             .get("concepts")
@@ -241,7 +241,7 @@ pub fn search_cards(
     };
 
     let cards = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()

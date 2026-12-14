@@ -135,7 +135,7 @@ fn node_of(card: &Value) -> String {
 /// Registered nodes: what `GH_NODES` configures, plus any the state file lists.
 fn registered_nodes(store: &Shared) -> Vec<String> {
     let mut ids: Vec<String> = crate::node::configured().into_iter().map(|n| n.id).collect();
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     for node in &state.nodes {
         if let Some(id) = node.get("id").and_then(Value::as_str) {
             if !ids.iter().any(|known| known == id) {
@@ -147,7 +147,7 @@ fn registered_nodes(store: &Shared) -> Vec<String> {
 }
 
 fn card_by_id(store: &Shared, id: &str) -> Option<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .cards
         .iter()
@@ -469,7 +469,7 @@ pub fn execute_plan(
         "finishedAt": now(),
     });
 
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     if !state
         .extra
         .get("runs")

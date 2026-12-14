@@ -227,7 +227,7 @@ pub fn key_of(p: &Provider) -> Option<String> {
 /// The base URL in effect: a saved override, then the environment, then the default.
 pub fn base_url(store: &Shared, p: &Provider) -> String {
     let override_url = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .settings
             .get("llm")
@@ -251,7 +251,7 @@ pub fn base_url(store: &Shared, p: &Provider) -> String {
 
 /// The model in effect for a provider: saved per provider, else the server default.
 pub fn model_of(store: &Shared, p: &Provider) -> String {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .settings
         .get("llm")
@@ -269,7 +269,7 @@ pub fn configured(store: &Shared, p: &Provider) -> bool {
 
 /// The selected provider id, from the settings (`llm.provider`).
 pub fn active_provider_id(store: &Shared) -> Option<String> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .settings
         .get("llm")
@@ -279,7 +279,7 @@ pub fn active_provider_id(store: &Shared) -> Option<String> {
 }
 
 pub fn enabled(store: &Shared) -> bool {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .settings
         .get("llm")

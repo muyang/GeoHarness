@@ -72,9 +72,7 @@ fn confined(data: &FsPath, requested: &str) -> Option<(PathBuf, &'static str)> {
 
 fn runs_of(store: &Shared) -> Vec<Value> {
     store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("runs")
         .and_then(Value::as_array)
@@ -104,7 +102,7 @@ fn may_read_run(store: &Shared, run_id: &str, user_id: Option<&str>) -> bool {
     match project_id {
         None => true,
         Some(pid) => {
-            let state = store.state.lock().expect("store lock");
+            let state = store.lock();
             state
                 .projects
                 .iter()

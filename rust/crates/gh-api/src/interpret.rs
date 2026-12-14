@@ -24,7 +24,7 @@ use crate::store::Shared;
 
 /// The goals a task could be about, as short lines the model can choose from.
 fn candidate_goals(store: &Shared, limit: usize) -> Vec<(String, String)> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let goals = state
         .extra
         .get("goals")

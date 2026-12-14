@@ -334,7 +334,7 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
         if cards.is_empty() {
             return Err(call.error.unwrap_or_else(|| "the node refused the call".into()));
         }
-        let mut state = store.state.lock().expect("store lock");
+        let mut state = store.lock();
         let mut imported = 0usize;
         let mut rejected: Vec<String> = Vec::new();
         for raw in &cards {
@@ -378,7 +378,7 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
     let mut imported = 0usize;
     let mut rejected: Vec<String> = Vec::new();
 
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     for raw in cards {
         let id = raw
             .get("id")

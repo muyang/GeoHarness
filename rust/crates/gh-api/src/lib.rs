@@ -23,6 +23,7 @@ pub mod error;
 pub mod files;
 pub mod executor;
 pub mod store;
+pub mod sweep;
 pub mod validator;
 pub mod value;
 
@@ -69,6 +70,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/board", get(board_list).post(board_create))
         .route("/api/board/{id}", get(board_detail).patch(board_patch))
         .route("/api/board/{id}/claim", post(board_claim))
+        .route("/api/board/{id}/split", post(board_split))
+        .route("/api/runs/sweep", post(run_sweep))
         .route("/api/resources", get(list_resources))
         .route("/api/expert-skills", get(list_expert_skills))
         .route("/api/plan/repair", post(repair_plan_endpoint))
@@ -113,7 +116,7 @@ pub fn app(store: Shared) -> Router {
 /// Health is deliberately cheap: it must answer before the store is usable.
 async fn health(State(store): State<Shared>) -> Json<Value> {
     let (users, cards) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         (state.users.len(), state.cards.len())
     };
     Json(json!({
@@ -213,7 +216,7 @@ async fn create_card(
         .unwrap_or_default()
         .to_string();
 
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let existing = state
         .cards
         .iter()
@@ -294,7 +297,7 @@ async fn get_card(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let found = state
         .cards
         .iter()
@@ -314,7 +317,7 @@ async fn get_card(
 /// what the deployment actually knows — configured peers, their health, and which
 /// catalogue cards bind to each.
 fn node_view(store: &Shared, node: &node::Node, reachable: bool) -> Value {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let hosted: Vec<String> = state
         .cards
         .iter()
@@ -377,10 +380,31 @@ fn registry_status() -> Value {
     }
 }
 
+
+/// The stored jobs, normalised to a list.
+///
+/// One early build wrote jobs as an object keyed by id; a store from that build
+/// must keep working rather than panic on `as_array_mut` — the values are the
+/// same, only the container differs.
+fn jobs_list(state: &mut gh_store::State) -> &mut Vec<Value> {
+    let entry = state
+        .extra
+        .entry("jobs".to_string())
+        .or_insert_with(|| json!([]));
+    if entry.is_object() {
+        let values: Vec<Value> = entry
+            .as_object()
+            .map(|map| map.values().cloned().collect())
+            .unwrap_or_default();
+        *entry = Value::Array(values);
+    }
+    entry.as_array_mut().expect("jobs normalised to an array")
+}
+
 /// `GET /api/nodes`: peers with live health, in the shape the Network page reads.
 async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
     let removed_ids: Vec<String> = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .extra
             .get("nodeAdmin")
@@ -410,7 +434,7 @@ async fn list_nodes(State(store): State<Shared>) -> Json<Value> {
         .await
         .unwrap_or_else(|_| json!({ "url": "", "reachable": false, "error": "probe failed" }));
     let removed: Vec<Value> = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .extra
             .get("nodeAdmin")
@@ -495,7 +519,7 @@ async fn patch_node(
     if user.role != gh_core::Role::Admin {
         return Err(ApiError::new(403, "only an admin changes the network"));
     }
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let registry = state
         .extra
         .entry("nodeAdmin".to_string())
@@ -565,7 +589,7 @@ async fn create_project(
         }
     }
 
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let project = gh_core::Project {
         id: gh_core::new_id("p"),
         name,
@@ -592,7 +616,7 @@ async fn update_project(
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
     collab::require_owner(&store, &user, &id)?;
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let project = state
         .projects
         .iter_mut()
@@ -626,7 +650,7 @@ async fn delete_project(
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
     collab::require_owner(&store, &user, &id)?;
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     if state.projects_of(&user.id).len() <= 1 {
         return Err(ApiError::new(
             409,
@@ -819,9 +843,7 @@ async fn plan_task(
 
 fn runs_of(store: &Shared) -> Vec<Value> {
     store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("runs")
         .and_then(Value::as_array)
@@ -839,7 +861,7 @@ async fn list_runs(
     let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
     let session = query.get("session");
     let (names, titles) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         let names: HashMap<String, String> = state
             .users
             .iter()
@@ -918,14 +940,8 @@ async fn create_run(
             "items": [{ "label": "", "runId": run.get("id") }],
             "runId": run.get("id"),
         });
-        let mut state = store.state.lock().expect("store lock");
-        state
-            .extra
-            .entry("jobs".to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .expect("jobs is an array")
-            .push(job.clone());
+        let mut state = store.lock();
+        jobs_list(&mut state).push(job.clone());
         store.save(&state)?;
         return Ok(Json(json!({ "job": job })));
     }
@@ -943,7 +959,7 @@ async fn get_run(
         .into_iter()
         .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
         .ok_or_else(|| ApiError::not_found("unknown run"))?;
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let visible = run
         .get("projectId")
         .and_then(Value::as_str)
@@ -995,7 +1011,7 @@ async fn review_run(
     if !matches!(decision, "accept" | "reject") {
         return Err(ApiError::bad_request("decision must be accept or reject"));
     }
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let runs = state
         .extra
         .get_mut("runs")
@@ -1074,16 +1090,11 @@ async fn get_job(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
-    let state = store.state.lock().expect("store lock");
-    let job = state
-        .extra
-        .get("jobs")
-        .and_then(Value::as_array)
-        .and_then(|jobs| {
-            jobs.iter()
-                .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                .cloned()
-        })
+    let mut state = store.lock();
+    let job = jobs_list(&mut state)
+        .iter()
+        .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .cloned()
         .ok_or_else(|| ApiError::not_found("unknown job"))?;
     Ok(Json(json!({ "job": job })))
 }
@@ -1094,7 +1105,7 @@ async fn get_settings(State(store): State<Shared>, headers: HeaderMap) -> Json<V
     let admin = auth::current_user(&store, cookie_of(&headers).as_deref())
         .map(|u| u.role == gh_core::Role::Admin)
         .unwrap_or(false);
-    let settings = store.state.lock().expect("store lock").settings.clone();
+    let settings = store.lock().settings.clone();
     Json(json!({ "settings": settings, "llm": llm::view(&store, admin) }))
 }
 
@@ -1108,7 +1119,7 @@ async fn put_settings(
     if user.role != gh_core::Role::Admin {
         return Err(ApiError::new(403, "only an admin changes settings"));
     }
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let settings = state.settings.as_object_mut().expect("settings is an object");
     if let Some(sections) = body.as_object() {
         for (section, values) in sections {
@@ -1162,7 +1173,7 @@ async fn put_settings(
 
 /// `GET /api/metrics`: counters for the network page, from the runs on record.
 async fn get_metrics(State(store): State<Shared>) -> Json<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let runs = state
         .extra
         .get("runs")
@@ -1209,7 +1220,7 @@ async fn oge_status(State(store): State<Shared>, headers: HeaderMap) -> Result<J
         return Ok(Json(json!({ "url": "", "account": false, "signed_in": false, "cards": 0 })));
     };
     let cards = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()
@@ -1312,7 +1323,7 @@ async fn remove_node(
         return Err(ApiError::new(403, "only an admin changes the network"));
     }
     let hosted = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()
@@ -1326,7 +1337,7 @@ async fn remove_node(
             })
             .count()
     };
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let registry = state
         .extra
         .entry("nodeAdmin".to_string())
@@ -1359,7 +1370,7 @@ async fn broadcast_card(
     }
     let card_id = body.get("cardId").and_then(Value::as_str).unwrap_or("");
     let card = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()
@@ -1489,7 +1500,7 @@ async fn global_search(
 async fn list_favorites(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
     let ids = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .extra
             .get("favorites")
@@ -1502,7 +1513,7 @@ async fn list_favorites(State(store): State<Shared>, headers: HeaderMap) -> Resu
 }
 
 fn known_card(store: &Shared, id: &str) -> bool {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .cards
         .iter()
@@ -1520,7 +1531,7 @@ async fn add_favorite(
     if !known_card(&store, &id) {
         return Err(ApiError::not_found(format!("unknown card {id}")));
     }
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let favorites = state
         .extra
         .entry("favorites".to_string())
@@ -1546,7 +1557,7 @@ async fn drop_favorite(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let favorites = state
         .extra
         .entry("favorites".to_string())
@@ -1587,7 +1598,7 @@ async fn list_users(State(store): State<Shared>, headers: HeaderMap) -> Result<J
         return Err(ApiError::new(403, "requires role: admin"));
     }
     let users = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state.users.iter().map(gh_core::public_user).collect::<Vec<_>>()
     };
     Ok(Json(json!({ "users": users })))
@@ -1610,7 +1621,7 @@ async fn update_user(
         Some("member") => gh_core::Role::Member,
         _ => return Err(ApiError::bad_request("role must be admin, reviewer or member")),
     };
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let admins = state
         .users
         .iter()
@@ -1637,7 +1648,7 @@ async fn list_reviews(State(store): State<Shared>, headers: HeaderMap) -> Result
         return Err(ApiError::new(403, "requires role: reviewer or admin"));
     }
     let (pending, history) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         let names: HashMap<String, String> = state
             .users
             .iter()
@@ -1705,7 +1716,7 @@ async fn review_card(
         return Err(ApiError::bad_request("say why when rejecting"));
     }
 
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let position = state
         .user_cards
         .iter()
@@ -1816,7 +1827,7 @@ async fn set_llm_key(
     }
     llm::set_key(id, (!key.is_empty()).then_some(key))
         .map_err(|e| ApiError::new(500, format!("could not save the key: {e}")))?;
-    let settings = store.state.lock().expect("store lock").settings.clone();
+    let settings = store.lock().settings.clone();
     Ok(Json(json!({ "settings": settings, "llm": llm::view(&store, true) })))
 }
 
@@ -1875,9 +1886,7 @@ async fn list_resources(
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     let all = store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("resources")
         .and_then(Value::as_array)
@@ -1925,7 +1934,7 @@ async fn list_expert_skills(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let known_goals: std::collections::HashSet<String> = state
         .extra
         .get("goals")
@@ -2058,6 +2067,187 @@ async fn board_claim(
     let user = caller(&store, &headers)?;
     let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
     Ok(Json(board::claim(&store, &project.id, &id, &user, &body)?))
+}
+
+
+/// `POST /api/runs/sweep`: one plan, one value per run.
+///
+/// Each item is validated before anything runs: a sweep that fails on its third
+/// value after two succeeded leaves half a comparison, which is worse than
+/// refusing up front. There is no queue here, so the items run in order and the
+/// finished job is returned in the shape the client polls for.
+async fn run_sweep(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let plan = body.get("plan").cloned().unwrap_or(Value::Null);
+    let task = body.get("task").cloned().unwrap_or(Value::Null);
+    if plan.is_null() || task.is_null() {
+        return Err(ApiError::bad_request("plan and task are required"));
+    }
+    let values = body
+        .get("values")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if values.is_empty() {
+        return Err(ApiError::bad_request("values are required"));
+    }
+    let vary = body.get("vary").and_then(Value::as_str).unwrap_or("year").to_string();
+    let items = sweep::items(&plan, &task, &vary, &values)
+        .map_err(ApiError::bad_request)?;
+
+    // Refuse before running if any variant would not validate.
+    for item in &items {
+        let report = validator::validate_plan(&store, &item.plan, Some(&item.task));
+        if report.get("ok").and_then(Value::as_bool) != Some(true) {
+            let reasons: Vec<String> = report
+                .get("issues")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter(|i| i.get("severity").and_then(Value::as_str) == Some("error"))
+                        .filter_map(|i| i.get("message").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Err(ApiError::new(
+                409,
+                format!("{}: {}", item.label, reasons.join("; ")),
+            ));
+        }
+    }
+
+    let job_id = gh_core::new_id("job");
+    let mut ran: Vec<Value> = Vec::new();
+    for item in &items {
+        let run = executor::execute_plan(&store, &item.plan, &item.task, &user, &project, None)
+            .map_err(|code| ApiError::bad_request(format!("{}: plan cannot run: {code}", item.label)))?;
+        ran.push(json!({
+            "label": item.label,
+            "runId": run.get("id"),
+            "status": run.get("status"),
+        }));
+    }
+
+    let job = json!({
+        "id": job_id,
+        "kind": "sweep",
+        "status": "done",
+        "createdAt": gh_core::now_iso(),
+        "finishedAt": gh_core::now_iso(),
+        "vary": vary,
+        "items": ran,
+    });
+    // Stored where `GET /api/jobs/{id}` looks: the same array the run path uses.
+    {
+        let mut state = store.lock();
+        let jobs = jobs_list(&mut state);
+        jobs.push(job.clone());
+        let excess = jobs.len().saturating_sub(500);
+        if excess > 0 {
+            jobs.drain(0..excess);
+        }
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/board/{id}/split`: cut a task into parts.
+///
+/// By year or by parameter the parts carry real tasks and plans derived from the
+/// parent's; by hand they are just titles to fill in. Splitting by place needs
+/// the gazetteer and says so.
+async fn board_split(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let by = body.get("by").and_then(Value::as_str).unwrap_or("manual");
+    let values = body
+        .get("values")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+        .filter(|v| !v.trim().is_empty())
+        .take(40)
+        .collect::<Vec<_>>();
+    if values.is_empty() {
+        return Err(ApiError::bad_request("give the values to split by"));
+    }
+
+    // The parent task and its plan, when the split needs them.
+    let root = board::detail(&store, &project.id, &id, &user)?;
+    let plan = root.get("plan").cloned().unwrap_or(Value::Null);
+    let spec = root.get("spec").cloned().unwrap_or(Value::Null);
+    let title = root["task"]["title"].as_str().unwrap_or("").to_string();
+
+    let parts: Vec<(String, Option<Value>, Option<Value>)> = match by {
+        "manual" => values
+            .iter()
+            .map(|value| (value.clone(), None, None))
+            .collect(),
+        "year" | "param" => {
+            if spec.is_null() || plan.is_null() {
+                return Err(ApiError::new(
+                    409,
+                    "this task has no plan yet: add one from the workbench before splitting by value",
+                ));
+            }
+            let vary = if by == "year" {
+                "year".to_string()
+            } else {
+                let vary = body.get("vary").and_then(Value::as_str).unwrap_or("");
+                if !vary.starts_with("param:") {
+                    return Err(ApiError::bad_request("vary must be \"param:<step>.<name>\""));
+                }
+                vary.to_string()
+            };
+            let values_json: Vec<Value> = values.iter().map(|v| json!(v)).collect();
+            let items = sweep::items(&plan, &spec, &vary, &values_json).map_err(ApiError::bad_request)?;
+            items
+                .into_iter()
+                .map(|item| {
+                    let label = item
+                        .label
+                        .split_once('=')
+                        .map(|(_, value)| value.to_string())
+                        .unwrap_or_else(|| item.label.clone());
+                    (label, Some(item.task), Some(item.plan))
+                })
+                .collect()
+        }
+        "place" => {
+            return Err(ApiError::new(
+                400,
+                "splitting by place needs the gazetteer, which this build does not have; split by year or by hand",
+            ))
+        }
+        other => return Err(ApiError::bad_request(format!("unknown split kind {other}"))),
+    };
+
+    let mut made: Vec<Value> = Vec::new();
+    for (label, part_task, part_plan) in parts {
+        let mut created = json!({
+            "title": format!("{title} · {label}"),
+            "parentId": id,
+        });
+        if let (Some(task), Some(plan)) = (part_task, part_plan) {
+            created["task"] = task;
+            created["plan"] = plan;
+        }
+        let part = board::create(&store, &project.id, &user, &created)?;
+        made.push(part);
+    }
+    Ok(Json(json!({ "parts": made })))
 }
 
 /// Anything not ported yet answers 501 with the same error envelope, which is

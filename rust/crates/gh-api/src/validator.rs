@@ -53,7 +53,7 @@ pub fn validate_plan(store: &Shared, plan: &Value, task: Option<&Value>) -> Valu
     let mut passed = Map::new();
 
     let cards: Vec<Value> = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()

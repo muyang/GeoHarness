@@ -21,9 +21,7 @@ fn now() -> String {
 
 fn board(store: &Shared) -> Vec<Value> {
     store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("boardTasks")
         .and_then(Value::as_array)
@@ -32,7 +30,7 @@ fn board(store: &Shared) -> Vec<Value> {
 }
 
 fn save_board(store: &Shared, tasks: Vec<Value>) -> Result<(), ApiError> {
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     state
         .extra
         .insert("boardTasks".to_string(), Value::Array(tasks));
@@ -41,7 +39,7 @@ fn save_board(store: &Shared, tasks: Vec<Value>) -> Result<(), ApiError> {
 }
 
 fn events(store: &Shared, project_id: &str, task_id: Option<&str>) -> Vec<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .extra
         .get("boardEvents")
@@ -76,7 +74,7 @@ fn post_event(store: &Shared, project_id: &str, task_id: &str, kind: &str, text:
         "by": by,
         "at": now(),
     });
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     state
         .extra
         .entry("boardEvents".to_string())
@@ -99,7 +97,7 @@ fn post_event(store: &Shared, project_id: &str, task_id: &str, kind: &str, text:
 }
 
 fn plan_of(store: &Shared, plan_id: &str) -> Option<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .extra
         .get("plans")
@@ -113,7 +111,7 @@ fn plan_of(store: &Shared, plan_id: &str) -> Option<Value> {
 
 fn remember_plan(store: &Shared, plan: &Value) -> Option<String> {
     let id = plan.get("id").and_then(Value::as_str)?.to_string();
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let plans = state
         .extra
         .entry("plans".to_string())
@@ -148,7 +146,7 @@ fn plan_summary(store: &Shared, task: &Value) -> Value {
     let steps = plan.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut nodes: Vec<String> = Vec::new();
     let cards = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state.cards.clone()
     };
     for step in &steps {
@@ -176,7 +174,7 @@ fn plan_summary(store: &Shared, task: &Value) -> Value {
 
 /// Runs pinned to this task's plan, for the progress figure.
 fn runs_of_task(store: &Shared, task_id: &str, plan_id: Option<&str>) -> Vec<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .extra
         .get("runs")
@@ -221,7 +219,7 @@ fn progress(store: &Shared, task: &Value) -> Value {
 }
 
 fn user_name(store: &Shared, id: &str) -> Option<String> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .users
         .iter()
@@ -284,7 +282,7 @@ fn view(store: &Shared, task: &Value, viewer: &gh_core::User) -> Value {
     out["plan"] = plan_summary(store, task);
     out["task"] = match task.get("taskId").and_then(Value::as_str) {
         Some(task_id) => {
-            let state = store.state.lock().expect("store lock");
+            let state = store.lock();
             state
                 .extra
                 .get("taskSpecs")
@@ -351,7 +349,7 @@ pub fn board_view(store: &Shared, project_id: &str, viewer: &gh_core::User) -> V
             .cmp(a.get("updatedAt").and_then(Value::as_str).unwrap_or(""))
     });
     let members: Vec<Value> = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .projects
             .iter()
@@ -497,7 +495,7 @@ pub fn create(
 
 fn remember_spec(store: &Shared, spec: &Value) {
     let Some(id) = spec.get("id").and_then(Value::as_str) else { return };
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let specs = state
         .extra
         .entry("taskSpecs".to_string())
@@ -538,7 +536,7 @@ pub fn detail(store: &Shared, project_id: &str, id: &str, viewer: &gh_core::User
         .unwrap_or_else(|| task.clone());
     let plan = head_plan_id(&root).and_then(|pid| plan_of(store, &pid));
     let spec = root.get("taskId").and_then(Value::as_str).and_then(|tid| {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .extra
             .get("taskSpecs")
@@ -644,7 +642,7 @@ pub fn claim(
             return Err(ApiError::new(403, "only the task creator assigns others"));
         }
         let known = {
-            let state = store.state.lock().expect("store lock");
+            let state = store.lock();
             state.users.iter().any(|u| &u.id == who)
         };
         if !known {
@@ -708,7 +706,7 @@ mod tests {
             dir.path().join("store.json"),
         ));
         let user = {
-            let mut state = store.state.lock().expect("store lock");
+            let mut state = store.lock();
             let user = gh_core::User {
                 id: "user_ann".into(),
                 name: "ann".into(),

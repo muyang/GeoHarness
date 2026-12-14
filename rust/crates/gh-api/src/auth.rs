@@ -112,7 +112,7 @@ pub fn token_from_cookie_header(header: Option<&str>) -> Option<String> {
 pub fn current_user(store: &Shared, cookie: Option<&str>) -> Option<User> {
     let token = token_from_cookie_header(cookie)?;
     let token_hash = sha256_hex(&token);
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let now = chrono::Utc::now();
     let session = state
         .sessions
@@ -123,7 +123,7 @@ pub fn current_user(store: &Shared, cookie: Option<&str>) -> Option<User> {
 
 /// `login()` in TypeScript: issue a token, persist its hash and return both.
 pub fn login(store: &Shared, name: &str, password: &str) -> Result<(User, String), ApiError> {
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let user = state
         .find_user_by_name(name)
         .filter(|u| verify_password(password, &u.password_hash))
@@ -149,7 +149,7 @@ pub fn logout(store: &Shared, cookie: Option<&str>) {
         return;
     };
     let token_hash = sha256_hex(&token);
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let before = state.sessions.len();
     state.sessions.retain(|s| s.token_hash != token_hash);
     if state.sessions.len() != before {
@@ -169,7 +169,7 @@ pub fn register(store: &Shared, name: &str, password: &str) -> Result<User, ApiE
     if password.chars().count() < 8 {
         return Err(ApiError::new(400, "password: at least 8 characters"));
     }
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     if state.find_user_by_name(name).is_some() {
         return Err(ApiError::new(409, "user name taken"));
     }
@@ -202,7 +202,7 @@ pub fn require_project(
             gh_core::ProjectRole::Viewer => 1,
         }
     }
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let project = project_header
         .and_then(|id| state.projects.iter().find(|p| p.id == id))
         .or_else(|| {
@@ -227,7 +227,7 @@ pub fn require_project(
 
 /// The `me` payload: never the hash, always the caller's role in each project.
 pub fn me_payload(store: &Shared, user: Option<&User>) -> serde_json::Value {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let Some(user) = user else {
         return serde_json::json!({
             "user": serde_json::Value::Null,

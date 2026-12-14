@@ -47,7 +47,7 @@ pub fn brief(store: &Shared, conv: &Value, runs: &[Value]) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     let by = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .user_by_id(user_id)
             .map(|u| u.name.clone())
@@ -71,9 +71,7 @@ pub fn brief(store: &Shared, conv: &Value, runs: &[Value]) -> Value {
 
 fn runs_of(store: &Shared) -> Vec<Value> {
     store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("runs")
         .and_then(Value::as_array)
@@ -89,7 +87,7 @@ fn access(
     write: bool,
 ) -> Result<Value, ApiError> {
     let (conv, project_id, owner_id) = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         let conv = state
             .conversations
             .iter()
@@ -103,7 +101,7 @@ fn access(
         )
     };
     let role = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .projects
             .iter()
@@ -139,7 +137,7 @@ pub fn list(
 ) -> Value {
     let runs = runs_of(store);
     let needle = query.unwrap_or("").trim().to_lowercase();
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let mut list: Vec<Value> = state
         .conversations
         .iter()
@@ -201,7 +199,7 @@ pub fn create(
         "updatedAt": stamp,
         "chat": [],
     });
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     state.conversations.push(conv.clone());
     store.save(&state)?;
     let runs = state
@@ -272,7 +270,7 @@ pub fn update(
     body: &Map<String, Value>,
 ) -> Result<Value, ApiError> {
     access(store, user, id, true)?;
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     let position = state
         .conversations
         .iter()
@@ -374,7 +372,7 @@ pub fn update(
 
 pub fn delete(store: &Shared, user: &gh_core::User, id: &str) -> Result<Value, ApiError> {
     access(store, user, id, true)?;
-    let mut state = store.state.lock().expect("store lock");
+    let mut state = store.lock();
     state.conversations.retain(|c| text(c, "id") != Some(id));
     store.save(&state)?;
     Ok(json!({ "ok": true }))
@@ -382,7 +380,7 @@ pub fn delete(store: &Shared, user: &gh_core::User, id: &str) -> Result<Value, A
 
 /// Project-level counts for the projects page.
 pub fn project_stats(store: &Shared, user: &gh_core::User) -> Value {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let runs = state
         .extra
         .get("runs")
@@ -434,7 +432,7 @@ pub fn require_owner(
     user: &gh_core::User,
     project_id: &str,
 ) -> Result<gh_core::Project, ApiError> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     let project = state
         .projects
         .iter()

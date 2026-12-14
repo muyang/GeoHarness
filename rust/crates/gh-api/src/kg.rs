@@ -61,9 +61,7 @@ pub fn ontology() -> Value {
 
 fn concepts_of(store: &Shared) -> Vec<Value> {
     store
-        .state
         .lock()
-        .expect("store lock")
         .extra
         .get("concepts")
         .and_then(Value::as_array)
@@ -72,7 +70,7 @@ fn concepts_of(store: &Shared) -> Vec<Value> {
 }
 
 fn cards_of(store: &Shared) -> Vec<Value> {
-    let state = store.state.lock().expect("store lock");
+    let state = store.lock();
     state
         .cards
         .iter()

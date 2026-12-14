@@ -268,7 +268,7 @@ pub fn repair(
     rounds: usize,
 ) -> (Value, Vec<String>) {
     let cards: Vec<Value> = {
-        let state = store.state.lock().expect("store lock");
+        let state = store.lock();
         state
             .cards
             .iter()
