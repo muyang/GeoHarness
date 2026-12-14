@@ -100,9 +100,11 @@ fn node_outputs(result: &Value) -> Map<String, Value> {
         return Map::new();
     };
     // The envelope also carries "checks"; outputs are what the card declares.
+    // A null output is not a value: recording it would leave a hole the UI has to
+    // guard against on every port, and it says nothing a missing key does not.
     let mut ports = Map::new();
     for (name, value) in map {
-        if name == "checks" {
+        if name == "checks" || value.is_null() {
             continue;
         }
         ports.insert(name.clone(), value.clone());

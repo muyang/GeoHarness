@@ -51,6 +51,10 @@ def client() -> httpx.Client:
     return httpx.Client(
         base_url=BASE,
         verify=False,
+        # Do not inherit ambient proxy settings: this client talks to one known
+        # host, and a proxy left in the environment turned a working node into
+        # "[Errno 61] Connection refused" while curl reached it fine.
+        trust_env=False,
         timeout=httpx.Timeout(60.0, connect=15.0),
         headers={"Authorization": f"Bearer {token()}"} if token() else {},
     )
