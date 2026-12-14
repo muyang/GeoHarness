@@ -246,7 +246,7 @@ pub fn node_detail(store: &Shared, id: &str) -> Option<Value> {
 }
 
 /// `GET /api/kg/layers`: what each layer holds, and whether it can be drawn.
-pub fn layers(store: &Shared) -> Value {
+pub fn layers(store: &Shared, geo: Option<Value>) -> Value {
     let graph_all = graph(store, None);
     let nodes = graph_all.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut classes: Map<String, Value> = Map::new();
@@ -271,10 +271,13 @@ pub fn layers(store: &Shared) -> Value {
             "edges": edges,
             "classes": classes,
         },
-        "geo": {
-            "status": "unavailable",
-            "reason": "the GeoKG node needs a credential this deployment does not have",
-            "stats": Value::Null,
+        "geo": match &geo {
+            Some(stats) => json!({ "status": "ok", "stats": stats }),
+            None => json!({
+                "status": "unavailable",
+                "reason": "the GeoKG node is not reachable or has no credential configured",
+                "stats": Value::Null,
+            }),
         },
         "bridges": { "cross": 0, "entities": 0 },
     })

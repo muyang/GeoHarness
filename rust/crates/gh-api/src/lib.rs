@@ -563,6 +563,11 @@ async fn patch_node(
     if let Some(org) = body.get("org").and_then(Value::as_str) {
         entry["org"] = json!(org);
     }
+    // Re-adding a removed node: the removal was a statement about the network,
+    // and putting the node back is the same statement, reversed.
+    if body.get("removed").and_then(Value::as_bool) == Some(false) {
+        entry["removed"] = json!(false);
+    }
     entry["by"] = json!(user.name);
     entry["at"] = json!(gh_core::now_iso());
     store.save(&state)?;
@@ -1547,7 +1552,30 @@ async fn kg_ontology() -> Json<Value> {
 /// `GET /api/kg/layers`: what each layer holds, and whether it can be drawn.
 async fn kg_layers(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
-    Ok(Json(kg::layers(&store)))
+    // The geo layer lives on the GeoKG node: ask it, and report what it says.
+    // No credential, no node, or a refusal all leave the layer unavailable — the
+    // difference is the reason, which is what a reader needs.
+    let geo = match node::find("geokg") {
+        Some(geokg) => {
+            let outcome = tokio::task::spawn_blocking(move || {
+                let call = node::execute(&geokg, json!({ "skill": "kg.stats", "params": {} }));
+                if !call.ok {
+                    return Err(call.error.unwrap_or_else(|| "kg.stats failed".into()));
+                }
+                let outputs = call
+                    .result
+                    .get("outputs")
+                    .cloned()
+                    .unwrap_or_else(|| call.result.clone());
+                Ok(outputs.get("outputs").cloned().unwrap_or(outputs))
+            })
+            .await
+            .unwrap_or_else(|_| Err("the lookup could not be scheduled".to_string()));
+            outcome.ok()
+        }
+        None => None,
+    };
+    Ok(Json(kg::layers(&store, geo)))
 }
 
 /// `GET /api/kg/graph`: the knowledge graph, optionally narrowed by `q`.
@@ -1934,7 +1962,7 @@ async fn review_card(
 /// `GET /api/kg/stats`: the platform graph's counts by class.
 async fn kg_stats(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
-    Ok(Json(kg::layers(&store)["platform"].clone()))
+    Ok(Json(kg::layers(&store, None)["platform"].clone()))
 }
 
 /// `GET /api/kg/bridges`: cross-layer edges. The geo layer needs the GeoKG node,
