@@ -214,6 +214,36 @@ pub fn skill_of(card: &Value) -> Option<String> {
 /// flat `name`/`description`; this platform's cards carry `discoverable` and a
 /// `gc:<type>/<name>` id. A peer's cards are converted once on import, so the
 /// catalogue, the search and the marketplace only ever see one dialect.
+
+/// Fill the fields a reader expects to exist.
+///
+/// A node publishes what it publishes; an imported card that omits `extensions`
+/// or `level` is still a valid card, but every reader would have to guard each
+/// optional field. Filling them here keeps the guards out of the UI.
+pub fn with_defaults(mut card: Value) -> Value {
+    let composable = card.get("invocable").is_some();
+    if let Some(map) = card.as_object_mut() {
+        if !map.get("extensions").map(Value::is_object).unwrap_or(false) {
+            map.insert("extensions".into(), serde_json::json!({}));
+        }
+        let discoverable = map
+            .entry("discoverable")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(disc) = discoverable.as_object_mut() {
+            if !disc.get("coverage").map(Value::is_object).unwrap_or(false) {
+                disc.insert("coverage".into(), serde_json::json!({}));
+            }
+        }
+        if map.get("level").is_none() {
+            map.insert("level".into(), serde_json::json!(2));
+        }
+        if map.get("composable").is_none() {
+            map.insert("composable".into(), serde_json::json!(composable));
+        }
+    }
+    card
+}
+
 pub fn from_geonode_card(raw: &Value, node: &Node) -> Option<Value> {
     let sdk = raw.get("id").and_then(Value::as_str)?;
     // `gh.data.ggpg.worldpop-1km-2020` → `gc:data/ggpg.worldpop-1km-2020`
@@ -338,7 +368,7 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
         let mut imported = 0usize;
         let mut rejected: Vec<String> = Vec::new();
         for raw in &cards {
-            match from_geonode_card(raw, node) {
+            match from_geonode_card(raw, node).map(with_defaults) {
                 Some(card) => {
                     let id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                     match state
@@ -397,7 +427,7 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
             continue;
         }
         let checked = crate::cards::check_card(&raw);
-        let Some(card) = checked.card else {
+        let Some(card) = checked.card.map(with_defaults) else {
             let first = checked
                 .checks
                 .iter()

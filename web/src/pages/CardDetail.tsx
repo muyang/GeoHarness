@@ -63,13 +63,16 @@ export function CardDetail({ id }: { id: string }) {
   const levels = [1, 2, 3, 4].map((n) => ({ key: `l${n}`, label: t(`level.${n}`), on: c.level >= n }));
   const extra = [
     ...(c.workflow ? [{ key: 'steps', label: t('gc.workflowSteps'), on: true }] : []),
-    ...(Object.keys(c.extensions).length ? [{ key: 'ext', label: t('gc.extensions'), on: true }] : []),
+    // `extensions` is optional on imported cards; a missing one is not a crash.
+    ...(Object.keys(c.extensions ?? {}).length ? [{ key: 'ext', label: t('gc.extensions'), on: true }] : []),
   ];
   const cur = tab ?? (c.workflow ? 'steps' : c.level >= 2 ? 'l2' : 'l1');
   const live = c.live;
   const ev = c.evaluation;
-  const temporal = d.coverage.temporal;
-  const covText = pick(d.coverage.description).text || (d.coverage.bbox ? d.coverage.bbox.map((x) => num(x, { maximumFractionDigits: 1 })).join(', ') : '—');
+  // `coverage` is optional on cards published by other nodes.
+  const cov = d.coverage ?? {};
+  const temporal = cov.temporal;
+  const covText = pick(cov.description).text || (cov.bbox ? cov.bbox.map((x) => num(x, { maximumFractionDigits: 1 })).join(', ') : '—');
 
   return (
     <div className="cd">
@@ -141,7 +144,7 @@ export function CardDetail({ id }: { id: string }) {
             <Row k={t('gc.concepts')}>{d.concepts.length ? <span className="row" style={{ gap: 4, flexWrap: 'wrap' }}>{d.concepts.map((x) => <span key={x} className="tag" title={x}>{label(x)}</span>)}</span> : '—'}</Row>
             {d.keywords.length ? <Row k={t('gc.keywords')}>{d.keywords.join(', ')}</Row> : null}
             <Row k={t('gc.provider')}>{d.provider.name} <span className="mono muted">{d.provider.id}</span></Row>
-            {d.coverage.bbox && <Row k="bbox"><span className="mono">[{d.coverage.bbox.map((x) => num(x, { maximumFractionDigits: 2 })).join(', ')}]</span></Row>}
+            {cov.bbox && <Row k="bbox"><span className="mono">[{cov.bbox.map((x) => num(x, { maximumFractionDigits: 2 })).join(', ')}]</span></Row>}
             {c.usedBy !== undefined && <Row k={t('gc.used')}>{t('gc.usedBy', { n: c.usedBy })}</Row>}
           </>}
           {cur === 'l2' && inv && <>

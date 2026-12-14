@@ -370,6 +370,8 @@ def catalog_cards(params: dict, context) -> dict:
                     "provider": {"id": "autogis", "name": "Tsinghua AutoGIS", "node": "autogis"},
                     "topics": ["remote sensing", "geoprocessing"],
                     "concepts": [spec["semantic"]],
+                    # Optional on the wire, but the card page reads it.
+                    "coverage": {},
                     "keywords": ["autogis", spec["skill"]],
                 },
                 "invocable": {
