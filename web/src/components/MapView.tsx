@@ -165,6 +165,10 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
       cooperativeGestures: cooperative,
       attributionControl: { compact: true },
     });
+    // Dev-only handle: without it there is no way to ask a live map what it thinks
+    // its camera and sources are — the difference between "no tiles because the
+    // view is wrong" and "no tiles because none were requested".
+    if (import.meta.env.DEV) (window as unknown as { __ghMap?: maplibregl.Map }).__ghMap = m;
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     m.on('load', () => {
       ready.current = true;
