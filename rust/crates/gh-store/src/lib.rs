@@ -98,9 +98,32 @@ impl State {
     /// Load, or start empty when the file does not exist yet.
     pub fn load(path: &Path) -> Result<Self, StoreError> {
         match std::fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let mut state: Self = serde_json::from_slice(&bytes)?;
+                state.backfill_seed();
+                Ok(state)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::fresh()),
             Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Fill in seed-backed extras a state file predates.
+    ///
+    /// The catalogue the server serves grows between releases (the resource
+    /// directory and the expert skills were added after some stores were
+    /// written). A loaded store keeps everything it has — only missing keys are
+    /// filled, so an edit is never overwritten by the seed.
+    fn backfill_seed(&mut self) {
+        let seed = seed::seed();
+        for (key, value) in [
+            ("concepts", Value::Array(seed.concepts.clone())),
+            ("geo", seed.geo.clone()),
+            ("studyArea", seed.study_area.clone()),
+            ("resources", Value::Array(seed.resources.clone())),
+            ("expertSkills", Value::Array(seed.expert_skills.clone())),
+        ] {
+            self.extra.entry(key.to_string()).or_insert(value);
         }
     }
 
@@ -204,6 +227,35 @@ impl State {
         });
         self.users.push(user.clone());
         user
+    }
+}
+
+#[cfg(test)]
+mod backfill_tests {
+    use super::*;
+
+    #[test]
+    fn a_store_written_before_a_seed_key_existed_gains_it_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        // An old file: settings and a card, but no resource directory.
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "users": [],
+                "cards": [{ "id": "gc:data/kept" }],
+                // Flattened: unknown keys sit at the top level, not under "extra".
+                "concepts": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let state = State::load(&path).unwrap();
+        assert!(state.extra.contains_key("resources"), "the directory is backfilled");
+        assert!(state.extra.contains_key("expertSkills"));
+        // The file's own values win over the seed.
+        assert_eq!(state.extra["concepts"], serde_json::json!([]));
+        assert_eq!(state.cards.len(), 1, "the store keeps its own catalogue");
     }
 }
 
