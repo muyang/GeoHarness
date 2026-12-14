@@ -1193,9 +1193,20 @@ async fn search_returns_hits_in_the_shape_the_box_renders() {
     for field in ["kind", "id", "type", "name", "score", "from"] {
         assert!(hits[0].get(field).is_some(), "missing {field}");
     }
-    assert_eq!(hits[0]["kind"], "card");
-    // The sources this build cannot search say so instead of looking empty.
-    assert!(body["errors"]["place"].is_string());
+    // Places come first when the gazetteer is reachable; cards must still be
+    // there, and every hit must be one of the two kinds this build can produce.
+    assert!(
+        hits.iter().any(|h| h["kind"] == "card"),
+        "cards must be searched: {hits:?}"
+    );
+    for hit in hits {
+        assert!(matches!(hit["kind"].as_str(), Some("card") | Some("place")), "{hit}");
+        if hit["kind"] == "place" {
+            assert_eq!(hit["from"], "gazetteer");
+        }
+    }
+    // Whatever could not be searched says so instead of looking empty.
+    assert!(body["errors"].is_object() && !body["errors"].as_object().unwrap().is_empty());
 
     let (status, _, _) = send(
         &f.app,
@@ -2157,7 +2168,8 @@ async fn a_node_item_says_it_is_not_implemented() {
 #[tokio::test]
 async fn without_a_gazetteer_the_lookup_says_why() {
     let _guard = lock_secrets();
-    std::env::remove_var("GH_PEERS");
+    // A dead port, so the test does not depend on what this machine can reach.
+    std::env::set_var("GH_PEERS", "gaz=http://127.0.0.1:9");
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(
@@ -2165,6 +2177,7 @@ async fn without_a_gazetteer_the_lookup_says_why() {
         with_cookie("GET", "/api/places/find?text=Wuhan", &cookie, None),
     )
     .await;
+    std::env::remove_var("GH_PEERS");
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     let error = body["error"].as_str().unwrap();
     assert!(

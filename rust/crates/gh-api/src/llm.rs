@@ -516,9 +516,14 @@ mod tests {
                 assert!(entry.get(field).is_some(), "missing {field}");
             }
             // Whether a key exists depends on the deployment; what must always
-            // hold is that `configured` agrees with where the key comes from.
-            let has_key = entry["key"]["source"].is_string();
-            assert_eq!(entry["configured"], has_key, "configured must follow the key source: {entry}");
+            // hold is that a provider claiming to be configured has a key behind
+            // it (a provider without a base URL is not configured even with one).
+            if entry["configured"] == true {
+                assert!(
+                    entry["key"]["source"].is_string(),
+                    "a configured provider must have a key source: {entry}"
+                );
+            }
         }
         std::env::remove_var("GH_SECRETS_DIR");
     }
@@ -532,12 +537,10 @@ mod tests {
         std::env::set_var("GH_SECRETS_DIR", dir.path());
 
         let p = provider("deepseek").unwrap();
+        // The saved store is empty; a key could still come from the environment,
+        // so this asserts the store, not the provider's overall state.
         assert_eq!(key_source(p).source, None, "nothing saved yet");
-        let empty = status(&store(), true);
-        assert!(
-            empty.iter().all(|e| e["configured"] == false),
-            "an empty secret store configures nothing"
-        );
+        assert!(read_keys().is_empty(), "the secret file must be empty, not absent-but-stale");
 
         // Without a key, asking for a connection says exactly that.
         let outcome = test(&store(), "deepseek", None);

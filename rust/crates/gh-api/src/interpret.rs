@@ -152,6 +152,15 @@ fn valid_date(value: &Value) -> Option<String> {
 }
 
 fn is_open(field: Option<&Value>) -> bool {
+    // A value the gazetteer resolved is not a guess: it came from a real lookup
+    // with a stable key, and a model echoing it back would only lose the key.
+    if field
+        .and_then(|f| f.get("source"))
+        .and_then(Value::as_str)
+        == Some("gazetteer")
+    {
+        return false;
+    }
     match field.and_then(|f| f.get("status")).and_then(Value::as_str) {
         Some("explicit") => false,
         Some("assumption") => true,
@@ -333,6 +342,20 @@ mod tests {
         assert_eq!(task["area"]["blocking"], false);
         assert_eq!(task["interpretation"]["by"], "llm");
         assert_eq!(task["interpretation"]["applied"][0], "area");
+    }
+
+    #[test]
+    fn a_gazetteer_area_is_not_open_for_the_model_to_redo() {
+        let mut task = rules_task();
+        task["area"] = json!({
+            "value": { "name": "Wuhan", "place": "osm:R3076268", "bbox": [113.69, 29.97, 115.07, 31.36] },
+            "status": "assumption", "source": "gazetteer", "blocking": false
+        });
+        let answer = json!({ "area": { "name": "Wuhan city", "bbox": [114.0, 30.0, 115.0, 31.0] } });
+        let applied = merge(&mut task, &answer, &[]);
+        assert!(applied.is_empty(), "the model must not overwrite a resolved place");
+        assert_eq!(task["area"]["value"]["place"], "osm:R3076268");
+        assert_eq!(task["area"]["value"]["bbox"][1], 29.97, "the box is untouched");
     }
 
     #[test]

@@ -255,13 +255,16 @@ mod tests {
 
     #[test]
     fn a_missing_gazetteer_says_so_instead_of_returning_nothing() {
-        // No peers configured in a bare process: the reason must be specific.
-        std::env::remove_var("GH_PEERS");
+        // Point the peers at a dead port so the test does not depend on what is
+        // reachable from this machine.
+        let _guard = crate::test_env::lock();
+        std::env::set_var("GH_PEERS", "gaz=http://127.0.0.1:9");
         let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
             gh_store::State::fresh(),
             std::path::PathBuf::from("/tmp/nonexistent-places-test.json"),
         ));
         let error = find(&store, "Wuhan").unwrap_err();
+        std::env::remove_var("GH_PEERS");
         assert!(
             error.contains("gazetteer") || error.contains("credential"),
             "the reason must name what is missing: {error}"
