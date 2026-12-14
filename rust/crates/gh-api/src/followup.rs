@@ -190,7 +190,7 @@ mod tests {
     fn a_new_sentence_is_not_a_follow_up() {
         let prev = previous();
         assert!(apply(&store(), &prev, "population of Kenya", Some("en"), &map()).is_none());
-        assert!(looks_like_follow_up("population of Kenya") == false);
+        assert!(!looks_like_follow_up("population of Kenya"));
         assert!(looks_like_follow_up("now do 2023"));
         assert!(looks_like_follow_up("换成 2020 年"));
         assert!(looks_like_follow_up("只看朝阳区"));
