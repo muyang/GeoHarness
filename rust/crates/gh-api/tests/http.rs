@@ -3636,3 +3636,68 @@ async fn a_guest_node_takes_part_in_one_project_only() {
     assert!(!ids.contains(&"gc:data/guest-demo"), "leaving takes its cards: {ids:?}");
     let _ = project;
 }
+
+#[tokio::test]
+async fn a_plan_is_checked_for_what_would_move_before_it_runs() {
+    let _guard = lock_secrets();
+    std::env::set_var("GH_PEERS", "gh-compute-01=http://127.0.0.1:9");
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+
+    // A data file (home: GeoHarness) and an operator on another node.
+    let (_, _, uploaded) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &owner, Some(serde_json::json!({
+            "name": "Clinics", "semantic": "facility.hospital", "filename": "c.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}}]}"#
+        }))),
+    )
+    .await;
+    let data_id = uploaded["card"]["id"].as_str().unwrap().to_string();
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &owner, Some(serde_json::json!({
+            "id": "gc:operator/mv-op", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Mover" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-compute-01/mv-op" },
+                "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let plan = serde_json::json!({
+        "id": "p1", "steps": [{ "id": "s1", "cardId": "gc:operator/mv-op", "inputs": { "features": format!("card:{data_id}") }, "params": {} }]
+    });
+
+    // Default policy "open": the data would move, and that is allowed.
+    let (status, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+    assert_eq!(check["ok"], true, "{check}");
+    let moves = check["moves"].as_array().unwrap();
+    assert_eq!(moves[0]["from"], "geoharness", "{check}");
+    assert_eq!(moves[0]["to"], "gh-compute-01");
+    assert_eq!(moves[0]["basis"], "open");
+    assert_eq!(moves[0]["crosses"], true);
+
+    // "stay": the move is blocked and the step says why.
+    let encoded = data_id.replace('/', "%2F").replace(':', "%3A");
+    send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "stay" })))).await;
+    let (_, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+    assert_eq!(check["ok"], false, "{check}");
+    let need = &check["needs"][0];
+    assert_eq!(need["status"], "blocked", "{check}");
+    assert_eq!(need["kind"], "data");
+    assert_eq!(need["owner"], {
+        let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &owner, None)).await;
+        me["user"]["id"].clone()
+    });
+
+    // "ask": the owner can approve, so the need says ask rather than blocked.
+    send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "ask" })))).await;
+    let (_, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+    assert_eq!(check["ok"], false, "{check}");
+    assert_eq!(check["needs"][0]["status"], "ask");
+}

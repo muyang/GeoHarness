@@ -52,6 +52,7 @@ pub mod validator;
 pub mod carddemo;
 pub mod publish_result;
 pub mod guests;
+pub mod movement;
 pub mod report;
 pub mod uploads;
 pub mod workflows;
@@ -84,6 +85,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/{id}/movement", put(set_card_movement))
         .route("/api/movement/grants", get(list_grants).post(add_grant))
         .route("/api/movement/grants/{id}", delete(revoke_grant))
+        .route("/api/movement/check", post(movement_check))
         .route("/api/guests", get(list_guests).post(join_guest))
         .route("/api/guests/check", post(check_guest))
         .route("/api/guests/{id}", put(extend_guest).delete(remove_guest))
@@ -3492,6 +3494,24 @@ async fn serve_file(
     files::serve(store, headers, path).await
 }
 
+
+
+/// `POST /api/movement/check`: where each step would run and what would move,
+/// without running anything.
+async fn movement_check(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    let plan = body.get("plan").cloned().ok_or_else(|| ApiError::bad_request("plan is required"))?;
+    if plan.get("steps").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) {
+        return Err(ApiError::bad_request("the plan has no steps"));
+    }
+    let view = movement::check(&store, &plan, Some(project.id.as_str()), &user);
+    Ok(Json(view))
+}
 
 /// `PUT /api/users/{id}/plan`: give an account a plan, or take the override away.
 async fn set_user_plan(
