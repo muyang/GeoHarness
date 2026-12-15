@@ -34,6 +34,32 @@ pub struct Node {
 ///
 /// Defaults mirror the TypeScript server: the GGPG node, the local OGE bridge,
 /// and the GeoKG node. `GH_NODES` (a JSON array) can add nodes with labels.
+/// Nodes that joined at runtime — a workspace's computer, not a configured peer.
+///
+/// They live in memory on purpose: the endpoint and the key belong to a person
+/// who is connected right now, and the connector re-registers itself when it
+/// reconnects. A restart forgets them; it does not leave a stale address behind.
+static DYNAMIC: std::sync::OnceLock<std::sync::Mutex<Vec<Node>>> = std::sync::OnceLock::new();
+
+fn dynamic() -> &'static std::sync::Mutex<Vec<Node>> {
+    DYNAMIC.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub fn register_dynamic(node: Node) {
+    let mut list = dynamic().lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|n| n.id != node.id);
+    list.push(node);
+}
+
+pub fn unregister_dynamic(node_id: &str) {
+    let mut list = dynamic().lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|n| n.id != node_id);
+}
+
+pub fn dynamic_nodes() -> Vec<Node> {
+    dynamic().lock().map(|l| l.clone()).unwrap_or_default()
+}
+
 pub fn configured() -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     let default_peers = format!(
@@ -76,6 +102,12 @@ pub fn configured() -> Vec<Node> {
                         .or_else(|| key_for(id)),
                 });
             }
+        }
+    }
+    // A connected workspace computer is a node like any other, while it is here.
+    for node in dynamic_nodes() {
+        if !nodes.iter().any(|n| n.id == node.id) {
+            nodes.push(node);
         }
     }
     nodes

@@ -363,6 +363,27 @@ pub fn connect(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiErr
             map.insert("host".into(), json!(host));
         }
     })?;
+    // The computer is now a node the executor may call, while it stays connected.
+    if let Some(endpoint) = body.get("endpoint").and_then(Value::as_str) {
+        let node_id = update
+            .get("node")
+            .and_then(|n| n.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !node_id.is_empty() && !endpoint.trim().is_empty() {
+            crate::node::register_dynamic(crate::node::Node {
+                id: node_id.clone(),
+                url: endpoint.trim().trim_end_matches('/').to_string(),
+                label: format!("workspace {}", id),
+                key: body
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .filter(|k| !k.trim().is_empty()),
+            });
+        }
+    }
     Ok(update)
 }
 
@@ -484,6 +505,11 @@ pub fn deliver(store: &Shared, id: &str, path: &str, reference: Value) -> Result
 pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
     let ws_id = ws.get("id").and_then(Value::as_str).unwrap_or("");
     let owner = ws.get("ownerId").and_then(Value::as_str).unwrap_or("");
+    let node_id = ws
+        .get("node")
+        .and_then(|n| n.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("local");
     let mut written = 0;
     let mut state = store.lock();
     for resource in resources {
@@ -512,18 +538,23 @@ pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
                     "en": format!("A file on the owner's computer ({})", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
                     "zh-CN": format!("属主电脑上的一份文件（{}）", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
                 },
-                "provider": { "id": owner, "name": "local workspace", "node": ws_id },
+                "provider": { "id": owner, "name": "local workspace", "node": node_id },
                 "topics": ["local"],
                 "concepts": [concept],
                 "keywords": ["workspace", "local"],
                 "coverage": coverage,
             },
             "invocable": {
-                "binding": { "protocol": "workspace", "uri": format!("workspace://{ws_id}/{rid}") },
+                // A GeoMCP binding like any other: the executor needs no special
+                // case, and the connector serves `ws.read`.
+                "binding": {
+                    "protocol": "geomcp",
+                    "uri": format!("geomcp://{}/layer.get", node_id),
+                },
                 "auth": "private",
                 "inputs": [],
                 "outputs": [{ "name": "data", "kind": resource.get("kind").cloned().unwrap_or(json!("vector")), "semantic": concept }],
-                "params": [],
+                "params": [{ "name": "resource", "type": "string", "required": false, "default": rid }],
             },
             "extensions": {
                 "workspace": { "id": ws_id, "owner": owner, "resource": rid },
@@ -550,6 +581,12 @@ pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
 }
 
 pub fn remove(store: &Shared, id: &str) -> Result<(), ApiError> {
+    // A removed workspace must not leave its computer callable.
+    if let Some(ws) = find(store, id) {
+        if let Some(node_id) = ws.get("node").and_then(|n| n.get("id")).and_then(Value::as_str) {
+            crate::node::unregister_dynamic(node_id);
+        }
+    }
     let mut state = store.lock();
     let list = workspaces(&mut state);
     let before = list.len();

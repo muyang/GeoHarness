@@ -2720,3 +2720,43 @@ async fn an_inventory_becomes_cards_only_its_owner_can_see() {
     let their_ids: Vec<&str> = theirs["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
     assert!(!their_ids.iter().any(|i| i.contains("flood_2026")), "a workspace file must not leak: {their_ids:?}");
 }
+
+#[tokio::test]
+async fn a_connected_computer_is_a_node_while_it_is_connected() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let node_id = format!("local-{}", id.trim_start_matches("ws_"));
+    let connected = {
+        let mut request = with_cookie(
+            "POST",
+            &format!("/api/workspaces/{id}/connect"),
+            "",
+            Some(serde_json::json!({ "endpoint": "http://127.0.0.1:9" })),
+        );
+        request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        send(&f.app, request).await
+    };
+    assert_eq!(connected.0, StatusCode::OK, "{}", connected.2);
+
+    // The computer is now callable — the executor resolves it by the same name
+    // the card's binding carries.
+    let (status, _, nodes) = send(&f.app, with_cookie("GET", "/api/nodes", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{nodes}");
+    let ids: Vec<&str> = nodes["nodes"].as_array().unwrap().iter().filter_map(|n| n["id"].as_str()).collect();
+    assert!(ids.contains(&node_id.as_str()), "a connected computer is a node: {ids:?}");
+
+    // Removing the workspace takes the node with it.
+    let (status, _, _) = send(&f.app, with_cookie("DELETE", &format!("/api/workspaces/{id}"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, nodes) = send(&f.app, with_cookie("GET", "/api/nodes", &cookie, None)).await;
+    let ids: Vec<&str> = nodes["nodes"].as_array().unwrap().iter().filter_map(|n| n["id"].as_str()).collect();
+    assert!(!ids.contains(&node_id.as_str()), "removing the workspace removes its node: {ids:?}");
+}
