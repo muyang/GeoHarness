@@ -525,7 +525,7 @@ async fn a_project_name_is_required() {
 }
 
 #[tokio::test]
-async fn asking_for_a_workspace_is_refused_explicitly() {
+async fn a_project_can_be_created_together_with_its_workspace() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(
@@ -535,8 +535,18 @@ async fn asking_for_a_workspace_is_refused_explicitly() {
         }))),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(body["error"].as_str().unwrap().contains("workspace"));
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["id"].as_str().unwrap();
+    let (status, _, list) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/projects/{id}/workspaces"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let workspaces = list["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "the workspace named at creation exists: {list}");
+    assert_eq!(workspaces[0]["kind"], "cloud");
+    assert_eq!(workspaces[0]["main"], true);
 }
 
 #[tokio::test]
@@ -2462,4 +2472,138 @@ async fn a_different_session_starts_fresh() {
     .await;
     // Nothing to continue in conv_b, so it is read as a new question.
     assert_ne!(other["followUp"], true, "{other}");
+}
+
+// ── workspaces ──────────────────────────────────────────────────────────
+
+async fn a_project(cookie: &str, app: &axum::Router, name: &str) -> String {
+    let (status, _, body) = send(
+        app,
+        with_cookie("POST", "/api/projects", cookie, Some(serde_json::json!({ "name": name }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_cloud_workspace_is_created_with_a_layout_on_disk() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "cloud" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["workspace"]["kind"], "cloud");
+    assert_eq!(body["workspace"]["layout"], "geoharness.workspace/1");
+    assert_eq!(body["workspace"]["main"], true, "the first one becomes the project's main");
+    let id = body["workspace"]["id"].as_str().unwrap();
+    let dir = gh_api::workspaces::workspace_dir(id);
+    assert!(dir.join("workspace.json").is_file(), "{}", dir.display());
+    for sub in ["data", "cards", "tasks", "reports"] {
+        assert!(dir.join(sub).is_dir(), "{sub} is missing");
+    }
+}
+
+#[tokio::test]
+async fn a_second_workspace_of_the_same_kind_is_refused() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    for _ in 0..2 {
+        let _ = send(
+            &f.app,
+            with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "cloud" }))),
+        )
+        .await;
+    }
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "cloud" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+}
+
+#[tokio::test]
+async fn a_local_workspace_hands_back_a_token_once_and_never_again() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let command = body["command"].as_str().unwrap_or("");
+    assert!(command.contains("--token ghw_"), "{command}");
+    let id = body["workspace"]["id"].as_str().unwrap();
+
+    // Listing shows only the hint, never the token.
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &cookie, None)).await;
+    let ws = &list["workspaces"][0];
+    assert_eq!(ws["kind"], "local");
+    assert!(ws.get("command").is_none());
+    assert!(ws.get("tokenHash").is_none());
+    assert!(ws["tokenHint"].as_str().unwrap().len() == 4, "{ws}");
+
+    // The connector authenticates with the token; a wrong one is refused.
+    let token = command.rsplit("--token ").next().unwrap().trim();
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/workspaces/{id}/heartbeat"), "", Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    let mut beat = with_cookie("POST", &format!("/api/workspaces/{id}/heartbeat"), "", Some(serde_json::json!({ "revision": 3 })));
+    beat.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    let (status, _, body) = send(&f.app, beat).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+}
+
+#[tokio::test]
+async fn only_the_owner_can_change_a_workspace() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &owner, Some(serde_json::json!({ "kind": "cloud" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+
+    let other = sign_in(&f.app, "bob").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("DELETE", &format!("/api/workspaces/{id}"), &other, None),
+    )
+    .await;
+    // bob is not a member of the project at all, so the workspace is not his to see.
+    assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{status} {body}");
+}
+
+#[tokio::test]
+async fn deleting_a_workspace_clears_the_projects_main() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "cloud" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+
+    let (status, _, _) = send(&f.app, with_cookie("DELETE", &format!("/api/workspaces/{id}"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &cookie, None)).await;
+    assert_eq!(list["workspaces"].as_array().unwrap().len(), 0, "{list}");
 }

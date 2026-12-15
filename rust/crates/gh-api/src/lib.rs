@@ -49,12 +49,13 @@ pub mod test_env {
 pub mod store;
 pub mod sweep;
 pub mod validator;
+pub mod workspaces;
 pub mod value;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -87,6 +88,15 @@ pub fn app(store: Shared) -> Router {
         .route("/api/users", get(list_users))
         .route("/api/users/{id}", axum::routing::put(update_user))
         .route("/api/runs/{id}/publish", post(publish_run))
+        .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
+        .route("/api/workspaces/{id}", delete(delete_workspace))
+        .route("/api/workspaces/{id}/token", post(workspace_token))
+        .route("/api/workspaces/{id}/main", post(make_main))
+        .route("/api/workspaces/{id}/lend", put(lend_workspace))
+        .route("/api/workspaces/{id}/movement", put(move_policy))
+        .route("/api/workspaces/{id}/concepts", put(concept_policy))
+        .route("/api/workspaces/{id}/connect", post(connect_workspace))
+        .route("/api/workspaces/{id}/heartbeat", post(heartbeat_workspace))
         .route("/api/reviews", get(list_reviews))
         .route("/api/reviews/{id}", post(review_card))
         .route("/api/favorites", get(list_favorites))
@@ -617,14 +627,12 @@ async fn create_project(
         .and_then(Value::as_str)
         .map(|d| d.trim().chars().take(500).collect::<String>())
         .filter(|d| !d.is_empty());
-    if let Some(kind) = body.get("workspace").and_then(|w| w.get("kind")).and_then(Value::as_str) {
-        if kind != "none" {
-            return Err(ApiError::new(
-                StatusCode::NOT_IMPLEMENTED.as_u16(),
-                "workspaces are not ported yet; create the project without one",
-            ));
-        }
-    }
+    let initial_workspace = body
+        .get("workspace")
+        .and_then(|w| w.get("kind"))
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "cloud" | "local"))
+        .map(str::to_string);
 
     let mut state = store.lock();
     let project = gh_core::Project {
@@ -642,7 +650,19 @@ async fn create_project(
     };
     state.projects.push(project.clone());
     store.save(&state)?;
-    Ok(Json(serde_json::to_value(&project).unwrap_or(Value::Null)))
+    drop(state);
+    // The workspace named at creation is created after the project exists, and a
+    // failure is reported rather than leaving a project that claims one it lacks.
+    if let Some(kind) = initial_workspace {
+        workspaces::create(&store, &user, &project, &kind, None)?;
+    }
+    let fresh = {
+        let state = store.lock();
+        state.projects.iter().find(|p| p.id == project.id).cloned()
+    };
+    Ok(Json(
+        serde_json::to_value(fresh.unwrap_or(project)).unwrap_or(Value::Null),
+    ))
 }
 
 async fn update_project(
@@ -1840,79 +1860,6 @@ async fn drop_favorite(
     Ok(Json(json!({ "ids": ids })))
 }
 
-/// `GET /api/cases`: the published case studies a node serves. None is
-/// configured here, and an empty list is the honest answer — not a fake card.
-async fn list_cases(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    caller(&store, &headers)?;
-    Ok(Json(json!([])))
-}
-
-
-
-
-/// Rebuild a case's plan, applying the task's slot values.
-///
-/// Returns `None` when the case is unknown or unpublished: the caller then plans
-/// from scratch, which is the honest fallback rather than a plan that pretends to
-/// be the case.
-fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<Value>, ApiError> {
-    let card = {
-        let state = store.lock();
-        state
-            .user_cards
-            .iter()
-            .find(|c| c.get("id").and_then(Value::as_str) == Some(case_id))
-            .cloned()
-    };
-    let Some(card) = card else { return Ok(None) };
-    if card.get("status").and_then(Value::as_str) != Some("public") {
-        return Ok(None);
-    }
-    let case = card
-        .get("extensions")
-        .and_then(|e| e.get("case"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut steps = case
-        .get("steps")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if steps.is_empty() {
-        return Ok(None);
-    }
-    // `s2.distance` names one parameter of one step; anything else is not a slot.
-    if let Some(overrides) = task.get("params").and_then(Value::as_object) {
-        for (key, value) in overrides {
-            let Some((step_id, name)) = key.split_once('.') else { continue };
-            for step in steps.iter_mut() {
-                if step.get("id").and_then(Value::as_str) != Some(step_id) {
-                    continue;
-                }
-                if let Some(params) = step.get_mut("params").and_then(Value::as_object_mut) {
-                    if params.contains_key(name) {
-                        params.insert(name.to_string(), value.clone());
-                    }
-                }
-            }
-        }
-    }
-    let plan = json!({
-        "id": gh_core::new_id("p"),
-        "origin": "case",
-        "caseId": case_id,
-        "attempt": 1,
-        "assumptions": [],
-        "steps": steps,
-    });
-    let validation = validator::validate_plan(store, &plan, Some(task));
-    Ok(Some(json!({
-        "plan": plan,
-        "checks": validation.get("checks").cloned().unwrap_or(json!([])),
-        "ready": validation.get("ok").cloned().unwrap_or(json!(false)),
-    })))
-}
-
 /// `POST /api/runs/{id}/publish`: turn a run that worked into a case.
 ///
 /// A case is not a TaskSpec. A TaskSpec is one instance — this area, this period —
@@ -2241,6 +2188,189 @@ async fn case_task(
         "params": overrides,
     });
     Ok(Json(json!({ "task": task })))
+}
+
+
+// ── workspaces ──────────────────────────────────────────────────────────
+
+fn project_for(store: &Shared, user: &gh_core::User, id: &str) -> Result<gh_core::Project, ApiError> {
+    let state = store.lock();
+    let project = state
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("unknown project"))?;
+    if !project.members.iter().any(|m| m.user_id == user.id) {
+        return Err(ApiError::new(403, "not a member of this project"));
+    }
+    Ok(project)
+}
+
+fn owned_workspace(store: &Shared, user: &gh_core::User, id: &str) -> Result<Value, ApiError> {
+    let ws = workspaces::find(store, id).ok_or_else(|| ApiError::not_found("unknown workspace"))?;
+    if ws.get("ownerId").and_then(Value::as_str) != Some(user.id.as_str()) {
+        return Err(ApiError::new(403, "only the owner can change this workspace"));
+    }
+    Ok(ws)
+}
+
+/// `GET /api/projects/{id}/workspaces`: the ones a member may see.
+async fn list_workspaces(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = project_for(&store, &user, &id)?;
+    let list = workspaces::visible_for(&store, &project, &user);
+    Ok(Json(json!({ "workspaces": list, "nodes": [] })))
+}
+
+/// `POST /api/projects/{id}/workspaces`: create one. A local one answers with the
+/// command that starts its connector — the only time the token is shown.
+async fn create_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = project_for(&store, &user, &id)?;
+    let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
+    let name = body.get("name").and_then(Value::as_str);
+    let (ws, token) = workspaces::create(&store, &user, &project, kind, name)?;
+    // The project may have just adopted this workspace as its main one, so the
+    // view is built against the project as it is now, not before the creation.
+    let main = {
+        let state = store.lock();
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == project.id)
+            .and_then(|p| p.workspace_id.clone())
+    };
+    let mut view = json!({ "workspace": workspaces::public(&store, &ws, &user, main.as_deref()) });
+    if let Some(token) = token {
+        let api_url = "http://127.0.0.1:8787";
+        let name = ws.get("name").and_then(Value::as_str).unwrap_or("workspace");
+        view["command"] = json!(format!(
+            "python geonode/local.py serve ~/GeoHarness/{} --geoharness {} --workspace {} --token {}",
+            workspaces::slug(name),
+            api_url,
+            ws.get("id").and_then(Value::as_str).unwrap_or(""),
+            token
+        ));
+    }
+    Ok(Json(view))
+}
+
+/// `POST /api/workspaces/{id}/token`: a fresh token and the command that uses it.
+async fn workspace_token(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    let (_, command) = workspaces::rotate_token(&store, &id, "http://127.0.0.1:8787")?;
+    Ok(Json(json!({ "command": command })))
+}
+
+async fn delete_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    workspaces::remove(&store, &id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn make_main(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    workspaces::set_main(&store, &id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn lend_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    let hours = body.get("hours").and_then(Value::as_f64).unwrap_or(0.0);
+    workspaces::set_lend(&store, &id, hours)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn move_policy(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    let resource = body.get("resource").and_then(Value::as_str).unwrap_or("");
+    let policy = body.get("policy").and_then(Value::as_str).unwrap_or("");
+    workspaces::set_movement(&store, &id, resource, policy)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn concept_policy(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    owned_workspace(&store, &user, &id)?;
+    let resource = body.get("resource").and_then(Value::as_str).unwrap_or("");
+    let concept = body.get("concept").and_then(Value::as_str);
+    workspaces::set_concept(&store, &id, resource, concept)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/workspaces/{id}/connect`: the connector says where it is.
+async fn connect_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let ws = workspaces::auth(&store, &id, auth)?;
+    let updated = workspaces::connect(&store, &ws, &body)?;
+    Ok(Json(json!({
+        "workspace": updated.get("id"),
+        "layout": workspaces::LAYOUT,
+        "heartbeatS": 20,
+    })))
+}
+
+/// `POST /api/workspaces/{id}/heartbeat`: the lease is kept by this call.
+async fn heartbeat_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let ws = workspaces::auth(&store, &id, auth)?;
+    Ok(Json(workspaces::heartbeat(&store, &ws, &body)?))
 }
 
 /// `GET /api/files/{*path}`: previews and result files written by the nodes.
