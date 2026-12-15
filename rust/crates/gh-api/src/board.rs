@@ -837,7 +837,7 @@ pub fn set_nodes(
     if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
         return Err(ApiError::not_found("unknown task"));
     }
-    let mut check = |node: &str| -> Result<(), ApiError> {
+    let check = |node: &str| -> Result<(), ApiError> {
         if node.is_empty() {
             return Ok(());
         }

@@ -6,7 +6,7 @@
 //! one step later — the canvas saved it the way it would be wired.
 
 use gh_core::{Project, User};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::error::ApiError;
 use crate::store::Shared;
