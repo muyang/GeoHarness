@@ -50,7 +50,7 @@ caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 5. **Board `run`/`accept`** are implemented but not covered end-to-end by tests:
    the fixture's plan does not validate against its task, so the run stops at
    "its plan has errors" before the executor.
-7. **Quotas are reported, not enforced.** `/api/me/usage` shows plans and use;
+6. **Quotas are reported, not enforced.** `/api/me/usage` shows plans and use;
    no `runsPerDay` enforcement anywhere.
 7. **Registry submission** is not wired: pre-release/submit answer "no registry
    is configured in this deployment" instead of pretending.
