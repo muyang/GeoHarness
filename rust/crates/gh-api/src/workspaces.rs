@@ -512,6 +512,49 @@ pub fn deliver(store: &Shared, id: &str, path: &str, reference: Value) -> Result
 }
 
 
+
+/// Is the computer taking part in the project right now?
+///
+/// `lend.until` is a deadline, not a flag: a workspace lent yesterday is not lent
+/// today, and a member finding files on it again would be a surprise.
+pub fn lend_active(ws: &Value) -> bool {
+    ws.get("lend")
+        .and_then(|l| l.get("until"))
+        .and_then(Value::as_str)
+        .and_then(parse_iso)
+        .map(|until| until > now_ms())
+        .unwrap_or(false)
+}
+
+/// May this user see or run the files on that computer?
+///
+/// The owner, always. Anyone else only while the owner lends the computer **and**
+/// they are a member of its project — a loan is to the project, not to the world.
+pub fn may_use(store: &Shared, workspace_id: &str, user: &User) -> bool {
+    let Some(ws) = find(store, workspace_id) else {
+        return false;
+    };
+    if ws.get("ownerId").and_then(Value::as_str) == Some(user.id.as_str()) {
+        return true;
+    }
+    if !lend_active(&ws) {
+        return false;
+    }
+    let project_id = ws.get("projectId").and_then(Value::as_str).unwrap_or("");
+    let state = store.lock();
+    state
+        .projects
+        .iter()
+        .find(|p| p.id == project_id)
+        .map(|p| p.members.iter().any(|m| m.user_id == user.id))
+        .unwrap_or(false)
+}
+
+/// The error a member gets when a computer is not lent to them.
+pub fn not_shared() -> String {
+    "this computer has not been lent to you: ask its owner, or use your own workspace".into()
+}
+
 /// Turn the inventory a connector reported into cards only its owner can see.
 ///
 /// A file on someone's computer is a resource of the project while that person
@@ -585,10 +628,31 @@ pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
             Some(index) => state.user_cards[index] = card,
             None => state.user_cards.push(card),
         }
-        state.ownership.entry(card_id).or_insert(gh_store::Ownership {
+        state.ownership.entry(card_id.clone()).or_insert(gh_store::Ownership {
             user_id: owner.to_string(),
             project_id: ws.get("projectId").and_then(Value::as_str).unwrap_or("").to_string(),
         });
+        // The resource learns which card stands for it, so the page can say a
+        // file is usable rather than "not available yet".
+        if let Some(list) = state
+            .extra
+            .get_mut("workspaces")
+            .and_then(Value::as_array_mut)
+        {
+            for entry in list.iter_mut() {
+                if entry.get("id").and_then(Value::as_str) != Some(ws_id) {
+                    continue;
+                }
+                if let Some(resources) = entry.get_mut("resources").and_then(Value::as_array_mut) {
+                    for r in resources.iter_mut() {
+                        if r.get("id").and_then(Value::as_str) == Some(rid) {
+                            r["cardId"] = json!(card_id);
+                            r["concept"] = json!(concept);
+                        }
+                    }
+                }
+            }
+        }
         written += 1;
     }
     let _ = store.save(&state);
@@ -695,7 +759,7 @@ pub fn visible_for(store: &Shared, project: &gh_core::Project, viewer: &User) ->
         .filter(|w| {
             w.get("id").and_then(Value::as_str) == main.as_deref()
                 || w.get("ownerId").and_then(Value::as_str) == Some(viewer.id.as_str())
-                || w.get("lend").is_some()
+                || lend_active(w)
         })
         .map(|w| public(store, &w, viewer, main.as_deref()))
         .collect()

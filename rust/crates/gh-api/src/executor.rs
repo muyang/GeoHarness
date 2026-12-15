@@ -442,6 +442,39 @@ pub fn execute_plan(
         else {
             continue;
         };
+        // A file on someone's computer runs there — so running it is a question of
+        // whether that computer was lent to this person, not of whether the plan
+        // says the card is available.
+        if let Some(card) = step
+            .get("cardId")
+            .and_then(Value::as_str)
+            .and_then(|card_id| card_by_id(store, card_id))
+        {
+            if let Some(workspace_id) = card
+                .get("extensions")
+                .and_then(|e| e.get("workspace"))
+                .and_then(|w| w.get("id"))
+                .and_then(Value::as_str)
+            {
+                if !crate::workspaces::may_use(store, workspace_id, user) {
+                    failed = true;
+                    evidence.push(json!({
+                        "stepId": id,
+                        "cardId": step.get("cardId"),
+                        "nodeId": node_of(&card),
+                        "status": "failed",
+                        "checks": [{
+                            "name": "workspace:shared",
+                            "ok": false,
+                            "detail": crate::workspaces::not_shared(),
+                        }],
+                        "outputs": {},
+                        "error": crate::workspaces::not_shared(),
+                    }));
+                    continue;
+                }
+            }
+        }
         let outcome = run_step(store, step, task, &run_id, &nodes, &produced);
         if outcome.ok {
             // What the node returned becomes the step's ports, so the next step

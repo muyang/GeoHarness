@@ -2760,3 +2760,53 @@ async fn a_connected_computer_is_a_node_while_it_is_connected() {
     let ids: Vec<&str> = nodes["nodes"].as_array().unwrap().iter().filter_map(|n| n["id"].as_str()).collect();
     assert!(!ids.contains(&node_id.as_str()), "removing the workspace removes its node: {ids:?}");
 }
+
+#[tokio::test]
+async fn a_lent_computer_shares_its_files_with_the_project() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &owner, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let call = |path: &str, payload: Value| {
+        let mut request = with_cookie("POST", path, "", Some(payload));
+        request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        request
+    };
+    send(&f.app, call(&format!("/api/workspaces/{id}/connect"), serde_json::json!({ "endpoint": "http://127.0.0.1:9" }))).await;
+    send(
+        &f.app,
+        call(&format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({
+            "resources": [{ "id": "roads", "name": "Local roads", "kind": "vector", "concept": "transport.road" }]
+        })),
+    )
+    .await;
+
+    // The owner sees the file, and the resource now names its card.
+    let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Local%20roads", &owner, None)).await;
+    let found: Vec<&str> = mine["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(found.iter().any(|i| i.contains("-roads")), "{found:?}");
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &owner, None)).await;
+    assert!(list["workspaces"][0]["resources"][0]["cardId"].as_str().is_some_and(|c| c.contains("-roads")), "{list}");
+
+    // Outside the project: not visible, lent or not — a loan is to the project,
+    // not to every account. (Adding a member is not ported, so the positive
+    // half of the rule is covered by the workspace tests' owner case only.)
+    let stranger = sign_in(&f.app, "cat").await;
+    for hours in [0, 1] {
+        let (status, _, _) = send(
+            &f.app,
+            with_cookie("PUT", &format!("/api/workspaces/{id}/lend"), &owner, Some(serde_json::json!({ "hours": hours }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, _, theirs) = send(&f.app, with_cookie("GET", "/api/cards?q=Local%20roads", &stranger, None)).await;
+        let found: Vec<&str> = theirs["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+        assert!(!found.iter().any(|i| i.contains("-roads")), "hours={hours}: {found:?}");
+    }
+}

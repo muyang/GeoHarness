@@ -132,7 +132,18 @@ fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
         .and_then(|w| w.get("owner"))
         .and_then(Value::as_str);
     if let Some(owner) = workspace_owner {
-        return user.map(|u| u.id == owner).unwrap_or(false);
+        let Some(user) = user else { return false };
+        if user.id == owner {
+            return true;
+        }
+        // A lent computer lends its files to the project, not to every account.
+        let workspace_id = card
+            .get("extensions")
+            .and_then(|e| e.get("workspace"))
+            .and_then(|w| w.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return crate::workspaces::may_use(store, workspace_id, user);
     }
     let source = card.get("source").and_then(Value::as_str).unwrap_or("");
     let status = card.get("status").and_then(Value::as_str).unwrap_or("");
