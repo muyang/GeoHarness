@@ -124,6 +124,25 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
+thread_local! {
+    /// The project whose request is being served on this thread. A project that
+    /// brought its own key uses it for its own requests — nothing else changes.
+    static CURRENT_PROJECT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with a project in scope, restoring what was there before.
+pub fn with_project<R>(project: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let previous = CURRENT_PROJECT.with(|c| c.borrow().clone());
+    CURRENT_PROJECT.with(|c| *c.borrow_mut() = project.map(str::to_string));
+    let out = f();
+    CURRENT_PROJECT.with(|c| *c.borrow_mut() = previous);
+    out
+}
+
+fn current_project() -> Option<String> {
+    CURRENT_PROJECT.with(|c| c.borrow().clone())
+}
+
 fn secrets_dir() -> PathBuf {
     std::env::var("GH_SECRETS_DIR")
         .map(PathBuf::from)
@@ -285,6 +304,12 @@ pub fn key_source(p: &Provider) -> KeySource {
 }
 
 pub fn key_of(p: &Provider) -> Option<String> {
+    // A project's own key wins for that project's requests.
+    if let Some(project) = current_project() {
+        if let Some(key) = project_key(&project, p.id) {
+            return Some(key);
+        }
+    }
     if let Some(saved) = read_keys().get(p.id) {
         return Some(saved.clone());
     }
@@ -567,6 +592,25 @@ mod tests {
     /// a parallel test cannot observe a key another one just wrote.
     fn secrets_guard() -> std::sync::MutexGuard<'static, ()> {
         crate::test_env::lock()
+    }
+
+    #[test]
+    fn a_project_key_wins_for_its_own_request() {
+        let _guard = secrets_guard();
+        let dir = std::env::temp_dir().join(format!("gh-llm-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("GH_SECRETS_DIR", &dir);
+        let qwen = provider("qwen").unwrap();
+        set_key("qwen", Some("sk-global-12345678")).unwrap();
+        set_project_key("p1", "qwen", Some("sk-project-98765432")).unwrap();
+        assert_eq!(key_of(qwen).as_deref(), Some("sk-global-12345678"));
+        let in_project = with_project(Some("p1"), || key_of(qwen));
+        assert_eq!(in_project.as_deref(), Some("sk-project-98765432"));
+        // After the closure the global key is back.
+        assert_eq!(key_of(qwen).as_deref(), Some("sk-global-12345678"));
+        // A project without its own key still uses the global one.
+        assert_eq!(with_project(Some("p2"), || key_of(qwen)).as_deref(), Some("sk-global-12345678"));
+        let _ = std::fs::remove_file(dir.join("project-llm-keys.json"));
     }
 
     fn store() -> Shared {

@@ -52,6 +52,7 @@ pub mod validator;
 pub mod carddemo;
 pub mod publish_result;
 pub mod guests;
+pub mod local_adapter;
 pub mod movement;
 pub mod report;
 pub mod uploads;
@@ -904,6 +905,20 @@ fn remember_session_task(store: &Shared, session_id: &str, task: &Value) -> Resu
     Ok(())
 }
 
+
+/// The project a request is acting for, when the caller is a member of it.
+/// A header naming a project the caller is not in is ignored, not trusted.
+fn project_context(store: &Shared, headers: &HeaderMap) -> Option<String> {
+    let user = auth::current_user(store, cookie_of(headers).as_deref())?;
+    let id = project_header(headers)?;
+    let state = store.lock();
+    state
+        .projects
+        .iter()
+        .find(|p| p.id == id && p.members.iter().any(|m| m.user_id == user.id))
+        .map(|p| p.id.clone())
+}
+
 /// `POST /api/tasks/parse`, rules only.
 ///
 /// The TypeScript server tries a language model first and falls back to these
@@ -1026,13 +1041,16 @@ async fn parse_task(
     // rather than swallowed: the task then stays exactly as the rules left it.
     let mut llm_error: Option<String> = None;
     if llm::enabled(&store) {
+        let project = project_context(&store, &headers);
         let outcome = tokio::task::spawn_blocking({
             let store = store.clone();
             let utterance = utterance.clone();
             let mut probe = task.clone();
             move || {
-                let applied = interpret::refine(&store, &mut probe, &utterance);
-                (applied, probe)
+                llm::with_project(project.as_deref(), || {
+                    let applied = interpret::refine(&store, &mut probe, &utterance);
+                    (applied, probe)
+                })
             }
         })
         .await;
@@ -1092,11 +1110,12 @@ async fn plan_task(
         .unwrap_or(false);
     if !contract_ok && llm::enabled(&store) {
         let task_id = task.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let project = project_context(&store, &headers);
         let outcome = tokio::task::spawn_blocking({
             let store = store.clone();
             let task = task.clone();
             let task_id = task_id.clone();
-            move || plan_llm::plan(&store, &task, &task_id)
+            move || llm::with_project(project.as_deref(), || plan_llm::plan(&store, &task, &task_id))
         })
         .await;
         match outcome {

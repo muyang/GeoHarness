@@ -14,7 +14,7 @@ const MAX_UPLOAD: usize = 30 * 1024 * 1024;
 const LON: [&str; 7] = ["lon", "lng", "long", "longitude", "x", "stop_lon", "经度"];
 const LAT: [&str; 5] = ["lat", "latitude", "y", "stop_lat", "纬度"];
 
-fn upload_dir() -> std::path::PathBuf {
+pub(crate) fn upload_dir() -> std::path::PathBuf {
     if let Ok(dir) = std::env::var("GH_UPLOAD_DIR") {
         return std::path::PathBuf::from(dir.trim_end_matches('/'));
     }

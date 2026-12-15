@@ -10,7 +10,7 @@ Vite on 8188. On this machine the linker is broken (`xcrun` / SDK); builds need
 the `-C linker=…ld-wrapper.sh -C link-arg=-syslibroot …` flags described in the
 script's history.
 
-Tests: **296 passing** — 60 `gh-core`, 103 `gh-api` lib + 120 `gh-api` HTTP +
+Tests: **298 passing** — 60 `gh-core`, 103 `gh-api` lib + 120 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace`. (The last full run also
 caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 
@@ -22,6 +22,7 @@ caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 | Projects | create/update/delete, members by name (owner/editor/viewer), "the last owner cannot leave" |
 | Workspaces | cloud & local, one-shot connect token, lease by heartbeat, inventory → private cards, a connected computer as a GeoMCP node, lend hours, close (unregisters its node) |
 | Cards | catalogue search, card detail, validity levels, user cards, uploads (GeoJSON / lon-lat CSV → data card), workflow cards saved from the canvas, pre-release sandbox, submit, movement policy, demo + preview |
+| Local adapter | uploads and published results are read in-process, clipped to the request area, and written under the run (`read:<card>` check) — both as a step of their own and as a `card:` input to an operator |
 | Cases | publish a successful run as a case, review → public, case task replay with slots (`s2.distance`), `/api/cases/{id}/task` |
 | Planning | rules → gazetteer → model, follow-ups, corrections, composite questions, session memory, plan validation & repair |
 | Execution | real GeoMCP calls, evidence per step, cached/reused steps, node registry incl. runtime nodes, manifest & report (json/md/html) |
@@ -32,15 +33,15 @@ caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 | Federation | nodes, health, import catalog, restore, broadcast; OGE / GGPG / GeoKG / AutoGIS via GeoMCP |
 | Movement | policy per card, grants for "ask me" data, placement check (what would move) |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project |
-| Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys |
+| Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key wins for its own requests (`llm::with_project`; parse and plan pass the request's project) |
 
 ## Known gaps — stated, not hidden
 
-1. **No local adapter.** Uploaded and published-result cards bind the `local`
-   protocol; this port's executor has no in-process adapter, so a plan step on
-   them fails with "the local adapter is not part of this build".
-2. **Project-scoped LLM keys are stored and shown, but `llm::chat` still resolves
-   the server-level key** — the planner has no project context to hand over yet.
+1. **The local adapter reads GeoJSON only** and only in WGS84; a raster upload
+   (or a result that is not GeoJSON) is still refused with a reason.
+2. **A project's LLM *key* is used for its requests, but its LLM *provider/model*
+   choice (`project.llm`) is not yet passed to the planner** — the global
+   settings still choose which provider is called.
 3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
    not survive a restart; the connector/py geonode re-registers itself.
 4. **Placement approximations**: a `once` grant's use is not recorded by the

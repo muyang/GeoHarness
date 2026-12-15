@@ -3720,3 +3720,49 @@ async fn a_plan_is_checked_for_what_would_move_before_it_runs() {
     assert_eq!(check["ok"], false, "{check}");
     assert_eq!(check["needs"][0]["status"], "ask");
 }
+
+#[tokio::test]
+async fn an_uploaded_card_is_read_by_the_local_adapter_and_clipped_to_the_area() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "Clinics", "semantic": "facility.hospital", "filename": "c.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}},
+                {"type":"Feature","properties":{"n":2},"geometry":{"type":"Point","coordinates":[10.0,10.0]}}
+            ]}"#
+        }))),
+    )
+    .await;
+    let card_id = created["card"]["id"].as_str().unwrap().to_string();
+    let task = serde_json::json!({
+        "id": "t_loc", "utterance": "local read",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_loc", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": card_id, "inputs": {}, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let step = &run["evidence"][0];
+    assert_eq!(step["status"], "ok", "{step}");
+    assert_eq!(step["nodeId"], "local");
+    let features = &step["outputs"]["features"];
+    assert_eq!(features["count"], 1, "only the feature in the area is read: {features}");
+    let read = step["checks"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap_or("").starts_with("read:")).unwrap();
+    assert_eq!(read["ok"], true, "{read}");
+    assert!(read["detail"].as_str().unwrap().contains("uploaded file"), "{read}");
+    assert!(std::path::Path::new(features["path"].as_str().unwrap()).is_file(), "the clipped file exists");
+}

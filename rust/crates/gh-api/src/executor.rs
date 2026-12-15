@@ -166,6 +166,15 @@ struct StepOutcome {
 }
 
 /// One step: resolve inputs, invoke, record what happened.
+fn task_bbox(task: &Value) -> Option<Vec<f64>> {
+    task.get("area")
+        .and_then(|a| a.get("value"))
+        .and_then(|v| v.get("bbox"))
+        .and_then(Value::as_array)
+        .map(|b| b.iter().filter_map(Value::as_f64).collect::<Vec<f64>>())
+        .filter(|b| b.len() == 4)
+}
+
 fn run_step(
     store: &Shared,
     step: &Value,
@@ -220,13 +229,42 @@ fn run_step(
                     }
                 }
                 Some(InputRef::Card(id)) => {
-                    if card_by_id(store, &id).is_some() {
-                        resolved.insert(
-                            name.clone(),
-                            json!({ "uri": format!("card://{id}"), "summary": id }),
-                        );
-                    } else {
-                        missing.push(name.clone());
+                    match card_by_id(store, &id) {
+                        // A card whose file is on this server is read here, so the
+                        // operator receives the data itself rather than a name.
+                        Some(referenced) if crate::local_adapter::is_local(&referenced) => {
+                            let bbox = task_bbox(task);
+                            match crate::local_adapter::read(
+                                store,
+                                &referenced,
+                                bbox.as_deref(),
+                                run_id,
+                            ) {
+                                Ok((ports, check)) => {
+                                    checks.push(check);
+                                    let artifact = ports
+                                        .as_object()
+                                        .and_then(|m| m.values().next().cloned())
+                                        .unwrap_or_else(|| {
+                                            json!({ "uri": format!("card://{id}"), "summary": id })
+                                        });
+                                    resolved.insert(name.clone(), artifact);
+                                }
+                                Err(error) => {
+                                    checks.push(json!({
+                                        "name": format!("read:{id}"), "ok": false, "detail": error
+                                    }));
+                                    missing.push(name.clone());
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            resolved.insert(
+                                name.clone(),
+                                json!({ "uri": format!("card://{id}"), "summary": id }),
+                            );
+                        }
+                        None => missing.push(name.clone()),
                     }
                 }
                 None => missing.push(name.clone()),
@@ -248,6 +286,41 @@ fn run_step(
             }),
             ok: false,
             ports: Map::new(),
+        };
+    }
+
+    // Uploads and published results are held by GeoHarness itself: read here,
+    // clipped to the request area, written under the run — no node involved.
+    if crate::local_adapter::is_local(&card) {
+        let bbox = task_bbox(task);
+        return match crate::local_adapter::read(store, &card, bbox.as_deref(), run_id) {
+            Ok((ports, check)) => {
+                checks.push(check);
+                let map: Map<String, Value> = ports
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                StepOutcome {
+                    evidence: json!({
+                        "stepId": step_id, "cardId": card_id, "version": version,
+                        "nodeId": "local", "status": "ok",
+                        "startedAt": started, "finishedAt": now(),
+                        "checks": checks, "outputs": Value::Object(map.clone()),
+                    }),
+                    ok: true,
+                    ports: map,
+                }
+            }
+            Err(error) => StepOutcome {
+                evidence: json!({
+                    "stepId": step_id, "cardId": card_id, "version": version,
+                    "nodeId": "local", "status": "failed",
+                    "startedAt": started, "finishedAt": now(),
+                    "checks": checks, "outputs": {}, "error": error,
+                }),
+                ok: false,
+                ports: Map::new(),
+            },
         };
     }
 
