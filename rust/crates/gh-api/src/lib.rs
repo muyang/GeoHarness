@@ -89,6 +89,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/users/{id}", axum::routing::put(update_user))
         .route("/api/runs/{id}/publish", post(publish_run))
         .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
+        .route("/api/projects/{id}/members", post(add_member))
+        .route("/api/projects/{id}/members/{member}", delete(remove_member))
         .route("/api/workspaces/{id}", delete(delete_workspace))
         .route("/api/workspaces/{id}/token", post(workspace_token))
         .route("/api/workspaces/{id}/main", post(make_main))
@@ -2277,6 +2279,93 @@ fn owned_workspace(store: &Shared, user: &gh_core::User, id: &str) -> Result<Val
         return Err(ApiError::new(403, "only the owner can change this workspace"));
     }
     Ok(ws)
+}
+
+
+/// `POST /api/projects/{id}/members`: an owner adds someone, by user name.
+async fn add_member(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let role = match body.get("role").and_then(Value::as_str).unwrap_or("editor") {
+        "owner" => gh_core::ProjectRole::Owner,
+        "editor" => gh_core::ProjectRole::Editor,
+        "viewer" => gh_core::ProjectRole::Viewer,
+        other => return Err(ApiError::bad_request(format!("unknown role: {other}"))),
+    };
+    let mut state = store.lock();
+    let mine = state
+        .projects
+        .iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.members.iter().find(|m| m.user_id == user.id))
+        .map(|m| m.role.clone());
+    if mine != Some(gh_core::ProjectRole::Owner) {
+        return Err(ApiError::new(403, "only project owners manage members"));
+    }
+    let who = state
+        .users
+        .iter()
+        .find(|u| u.name.to_lowercase() == name.to_lowercase())
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no user with that name"))?;
+    let project = state
+        .projects
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ApiError::not_found("unknown project"))?;
+    match project.members.iter_mut().find(|m| m.user_id == who.id) {
+        Some(existing) => existing.role = role,
+        None => project.members.push(gh_core::ProjectMember {
+            user_id: who.id.clone(),
+            role,
+        }),
+    }
+    store.save(&state)?;
+    // me_payload reads the store itself; holding the guard here would deadlock.
+    drop(state);
+    Ok(Json(auth::me_payload(&store, Some(&user))))
+}
+
+/// `DELETE /api/projects/{id}/members/{userId}`: an owner removes someone, or
+/// someone leaves. A project without an owner is not a project.
+async fn remove_member(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path((id, member_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let mut state = store.lock();
+    let project = state
+        .projects
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ApiError::not_found("unknown project"))?;
+    let mine = project.members.iter().find(|m| m.user_id == user.id).map(|m| m.role.clone());
+    if mine != Some(gh_core::ProjectRole::Owner) && member_id != user.id {
+        return Err(ApiError::new(403, "only project owners manage members"));
+    }
+    let rest: Vec<gh_core::ProjectMember> = project
+        .members
+        .iter()
+        .filter(|m| m.user_id != member_id)
+        .cloned()
+        .collect();
+    if rest.is_empty() || !rest.iter().any(|m| m.role == gh_core::ProjectRole::Owner) {
+        return Err(ApiError::new(409, "a project needs at least one owner"));
+    }
+    project.members = rest;
+    store.save(&state)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// `GET /api/projects/{id}/workspaces`: the ones a member may see.

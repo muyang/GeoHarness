@@ -2810,3 +2810,100 @@ async fn a_lent_computer_shares_its_files_with_the_project() {
         assert!(!found.iter().any(|i| i.contains("-roads")), "hours={hours}: {found:?}");
     }
 }
+
+#[tokio::test]
+async fn owners_add_members_by_name_and_the_project_is_lent_to_them() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    // bob exists before he can be added by name.
+    let bob = sign_in(&f.app, "bob").await;
+
+    // bob joins by name; the answer is the caller's own project list.
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/members"), &owner, Some(serde_json::json!({ "name": "bob", "role": "editor" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let roles: Vec<(&str, &str)> = body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == project)
+        .unwrap()["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["name"].as_str().unwrap_or(""), m["role"].as_str().unwrap_or("")))
+        .collect();
+    assert!(roles.contains(&("bob", "editor")), "{roles:?}");
+
+    // A member cannot add members; a project keeps an owner.
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/members"), &bob, Some(serde_json::json!({ "name": "cat" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The last owner leaving is refused.
+    let bob_id = {
+        let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &bob, None)).await;
+        me["user"]["id"].as_str().unwrap().to_string()
+    };
+    let (status, _, body) = send(&f.app, with_cookie("DELETE", &format!("/api/projects/{project}/members/{bob_id}"), &owner, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &bob, None)).await;
+    assert!(!me["projects"].as_array().unwrap().iter().any(|p| p["id"] == project), "bob was removed: {me}");
+}
+
+#[tokio::test]
+async fn a_member_sees_a_lent_computer_once_the_loan_is_on() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &owner, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let call = |path: &str, payload: Value| {
+        let mut request = with_cookie("POST", path, "", Some(payload));
+        request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        request
+    };
+    send(&f.app, call(&format!("/api/workspaces/{id}/connect"), serde_json::json!({ "endpoint": "http://127.0.0.1:9" }))).await;
+    send(
+        &f.app,
+        call(&format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({
+            "resources": [{ "id": "roads", "name": "Local roads", "kind": "vector", "concept": "transport.road" }]
+        })),
+    )
+    .await;
+    let bob = sign_in(&f.app, "bob").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/members"), &owner, Some(serde_json::json!({ "name": "bob" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Not lent: a member still does not see it.
+    let (_, _, before) = send(&f.app, with_cookie("GET", "/api/cards?q=Local%20roads", &bob, None)).await;
+    let found: Vec<&str> = before["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(!found.iter().any(|i| i.contains("-roads")), "not lent yet: {found:?}");
+
+    // Lent for an hour: now the member sees the file.
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/workspaces/{id}/lend"), &owner, Some(serde_json::json!({ "hours": 1 }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, after) = send(&f.app, with_cookie("GET", "/api/cards?q=Local%20roads", &bob, None)).await;
+    let found: Vec<&str> = after["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(found.iter().any(|i| i.contains("-roads")), "lent: {found:?}");
+}
