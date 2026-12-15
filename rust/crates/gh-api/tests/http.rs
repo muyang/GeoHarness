@@ -3282,3 +3282,37 @@ async fn regoal_keeps_the_area_and_refuses_a_goal_the_catalogue_lost() {
     assert_eq!(body["task"]["goal"]["source"], "user");
     assert_eq!(body["task"]["area"]["source"], "map", "the area drawn on the map survives the goal change");
 }
+
+#[tokio::test]
+async fn a_job_can_be_resumed_and_a_finished_one_cannot_be_cancelled() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (_, _, batch) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs/batch", &cookie, Some(serde_json::json!({
+            "items": [{ "label": "only", "plan": plan, "task": task }]
+        }))),
+    )
+    .await;
+    let job_id = batch["job"]["id"].as_str().unwrap().to_string();
+    assert_eq!(batch["job"]["items"][0]["status"], "failed", "{batch}");
+
+    // The job knows who made it and where, and says it is resumable.
+    let (_, _, got) = send(&f.app, with_cookie("GET", &format!("/api/jobs/{job_id}"), &cookie, None)).await;
+    assert_eq!(got["resumable"], true, "{got}");
+
+    let (status, _, resumed) = send(&f.app, with_cookie("POST", &format!("/api/jobs/{job_id}/resume"), &cookie, Some(serde_json::json!({})))).await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    assert_eq!(resumed["job"]["resumeOf"], job_id.as_str());
+    // Resuming again says it was already resumed, rather than doing it twice.
+    let (status, _, again) = send(&f.app, with_cookie("POST", &format!("/api/jobs/{job_id}/resume"), &cookie, Some(serde_json::json!({})))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{again}");
+
+    // Everything is finished, so there is nothing to cancel.
+    let (status, _, cancelled) = send(&f.app, with_cookie("POST", &format!("/api/jobs/{job_id}/cancel"), &cookie, Some(serde_json::json!({})))).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    assert_eq!(cancelled["cancelled"], false);
+    let _ = project;
+}

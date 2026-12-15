@@ -162,6 +162,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/runs", get(list_runs).post(create_run))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/jobs/{id}", get(get_job))
+        .route("/api/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/jobs/{id}/resume", post(resume_job))
         .route("/api/runs/{id}/review", post(review_run))
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/stats", get(project_stats))
@@ -1350,9 +1352,150 @@ async fn get_job(
         .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
         .cloned()
         .ok_or_else(|| ApiError::not_found("unknown job"))?;
-    Ok(Json(json!({ "job": job })))
+    // A job whose items did not all succeed can be run again — except one that
+    // has already been resumed, or that never recorded what it ran.
+    let resumable = job.get("status").and_then(Value::as_str) != Some("running")
+        && job.get("resumedBy").is_none()
+        && job
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .any(|i| i.get("status").and_then(Value::as_str) != Some("succeeded"))
+            })
+            .unwrap_or(false);
+    // Read from the same guard — locking again here would deadlock this handler
+    // against itself.
+    let run = if job.get("items").and_then(Value::as_array).map(Vec::len) == Some(1) {
+        let run_id = job.pointer("/items/0/runId").and_then(Value::as_str).unwrap_or("");
+        state
+            .extra
+            .get("runs")
+            .and_then(Value::as_array)
+            .and_then(|runs| runs.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(run_id)).cloned())
+    } else {
+        None
+    };
+    Ok(Json(json!({ "job": job, "resumable": resumable, "run": run })))
 }
 
+/// `POST /api/jobs/{id}/cancel`: jobs here run to completion before the response,
+/// so a finished job cannot be cancelled — and the answer says that rather than
+/// pretending to have stopped something.
+async fn cancel_job(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let mut state = store.lock();
+    let job = jobs_list(&mut state)
+        .iter_mut()
+        .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| ApiError::not_found("unknown job (the last 200 jobs are kept)"))?;
+    if job.get("userId").and_then(Value::as_str) != Some(user.id.as_str()) {
+        return Err(ApiError::new(403, "not your job"));
+    }
+    let running = matches!(
+        job.get("status").and_then(Value::as_str),
+        Some("running") | Some("queued")
+    );
+    if running {
+        job["status"] = json!("cancelled");
+        job["finishedAt"] = json!(gh_core::now_iso());
+    }
+    let snapshot = job.clone();
+    store.save(&state)?;
+    Ok(Json(json!({ "cancelled": running, "job": snapshot })))
+}
+
+/// `POST /api/jobs/{id}/resume`: run again the items that did not succeed.
+///
+/// Each failed item is re-run from the run that was recorded for it (its plan and
+/// task), as a new job that remembers what it resumes from.
+async fn resume_job(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let job = {
+        let mut state = store.lock();
+        jobs_list(&mut state)
+            .iter()
+            .find(|j| j.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .cloned()
+    }
+    .ok_or_else(|| ApiError::not_found("unknown job (the last 200 jobs are kept)"))?;
+    if job.get("resumedBy").is_some() {
+        return Err(ApiError::new(
+            409,
+            format!("already resumed as {}", job["resumedBy"].as_str().unwrap_or("?")),
+        ));
+    }
+    let items = job.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let todo: Vec<Value> = items
+        .iter()
+        .filter(|i| i.get("status").and_then(Value::as_str) != Some("succeeded"))
+        .cloned()
+        .collect();
+    if todo.is_empty() {
+        return Err(ApiError::new(409, "every item succeeded; nothing to resume"));
+    }
+    let job_id = gh_core::new_id("job");
+    let mut ran: Vec<Value> = Vec::new();
+    for item in &todo {
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("").to_string();
+        let Some(run_id) = item.get("runId").and_then(Value::as_str) else {
+            ran.push(json!({ "label": label, "status": "skipped", "error": "this item recorded no run to resume from" }));
+            continue;
+        };
+        match report::run_and_plan(&store, run_id) {
+            Ok((_run, task, plan)) if !task.is_null() && !plan.is_null() => {
+                match executor::execute_plan(&store, &plan, &task, &user, &project, None) {
+                    Ok(run) => ran.push(json!({ "label": label, "runId": run.get("id"), "status": run.get("status") })),
+                    Err(code) => ran.push(json!({ "label": label, "status": "failed", "error": code })),
+                }
+            }
+            _ => ran.push(json!({ "label": label, "status": "skipped", "error": "the run this item came from is gone" })),
+        }
+    }
+    let queued = job.get("kind").and_then(Value::as_str) == Some("sweep") || items.len() > 1;
+    let new_job = json!({
+        "id": job_id,
+        "kind": job.get("kind").cloned().unwrap_or(json!("run")),
+        "status": "done",
+        "userId": user.id,
+        "projectId": project.id,
+        "resumeOf": id,
+        "createdAt": gh_core::now_iso(),
+        "finishedAt": gh_core::now_iso(),
+        "items": ran,
+    });
+    {
+        let mut state = store.lock();
+        for old in state
+            .extra
+            .get_mut("jobs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if old.get("id").and_then(Value::as_str) == Some(id.as_str()) {
+                old["resumedBy"] = json!(job_id);
+            }
+        }
+        let jobs = jobs_list(&mut state);
+        jobs.push(new_job.clone());
+        let excess = jobs.len().saturating_sub(500);
+        if excess > 0 { jobs.drain(0..excess); }
+        store.save(&state)?;
+    }
+    let _ = queued;
+    Ok(Json(json!({ "job": new_job })))
+}
 
 /// `GET /api/settings`: the stored settings and what the model layer can do.
 async fn get_settings(State(store): State<Shared>, headers: HeaderMap) -> Json<Value> {
@@ -2790,6 +2933,8 @@ async fn rerun_run(
         "id": job_id,
         "kind": "rerun",
         "status": "done",
+        "userId": user.id,
+        "projectId": project.id,
         "createdAt": gh_core::now_iso(),
         "finishedAt": gh_core::now_iso(),
         "items": [{ "label": format!("rerun of {id}"), "runId": fresh_id, "status": fresh.get("status") }],
@@ -2832,6 +2977,8 @@ async fn batch_runs(
         "id": job_id,
         "kind": "compound",
         "status": "done",
+        "userId": user.id,
+        "projectId": project.id,
         "createdAt": gh_core::now_iso(),
         "finishedAt": gh_core::now_iso(),
         "items": ran,
@@ -3843,6 +3990,8 @@ async fn run_sweep(
         "id": job_id,
         "kind": "sweep",
         "status": "done",
+        "userId": user.id,
+        "projectId": project.id,
         "createdAt": gh_core::now_iso(),
         "finishedAt": gh_core::now_iso(),
         "vary": vary,

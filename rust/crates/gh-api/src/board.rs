@@ -1066,6 +1066,8 @@ pub fn run_parts(
         "id": job_id,
         "kind": if items.len() > 1 { "compound" } else { "run" },
         "status": "done",
+        "userId": user.id,
+        "projectId": project.id,
         "createdAt": now(),
         "finishedAt": now(),
         "items": items,
