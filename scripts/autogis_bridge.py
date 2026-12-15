@@ -225,7 +225,7 @@ def health(params: dict, context) -> dict:
             info = r.json() if r.status_code < 400 else {"status": f"HTTP {r.status_code}"}
         except httpx.HTTPError as error:  # the node being down is an answer too
             info = {"status": "unreachable", "error": str(error)[:200]}
-    return {**info, "token_configured": bool(token())}
+    return {**info, "url": BASE, "token_configured": bool(token())}
 
 
 def demo(params: dict, context) -> dict:

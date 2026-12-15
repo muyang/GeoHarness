@@ -3766,3 +3766,21 @@ async fn an_uploaded_card_is_read_by_the_local_adapter_and_clipped_to_the_area()
     assert!(read["detail"].as_str().unwrap().contains("uploaded file"), "{read}");
     assert!(std::path::Path::new(features["path"].as_str().unwrap()).is_file(), "the clipped file exists");
 }
+
+#[tokio::test]
+async fn autogis_status_says_when_there_is_no_bridge_and_only_admins_set_the_token() {
+    let _guard = lock_secrets();
+    let _peers = set_peers("");
+    let f = fixture();
+    let user = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/autogis/status", &user, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reachable"], false);
+    assert_eq!(body["token_configured"], false);
+    assert_eq!(body["cards"], 0);
+
+    // The first account is the admin; a second one may not set the token.
+    let member = sign_in(&f.app, "bob").await;
+    let (status, _, body) = send(&f.app, with_cookie("PUT", "/api/autogis/account", &member, Some(serde_json::json!({ "token": "x" })))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}

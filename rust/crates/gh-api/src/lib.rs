@@ -161,6 +161,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/plan/repair", post(repair_plan_endpoint))
         .route("/api/oge/status", get(oge_status))
         .route("/api/oge/account", axum::routing::put(oge_account))
+        .route("/api/autogis/status", get(autogis_status))
+        .route("/api/autogis/account", axum::routing::put(autogis_account))
         .route("/api/kg", get(kg_concepts))
         .route("/api/kg/ontology", get(kg_ontology))
         .route("/api/kg/layers", get(kg_layers))
@@ -1744,6 +1746,84 @@ async fn oge_account(
     oge_status(State(store), headers).await
 }
 
+
+
+/// `GET /api/autogis/status`: the AutoGIS bridge and whether it has a token.
+///
+/// The bridge is a node like OGE's: it publishes cards bound to `autogis` and
+/// runs analysis on the Tsinghua AutoGIS service. What the operator configures
+/// is the token the bridge signs in with — kept on this server in a 0600 file.
+async fn autogis_status(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let cards = {
+        let state = store.lock();
+        state
+            .cards
+            .iter()
+            .filter(|c| {
+                c.get("invocable")
+                    .and_then(|i| i.get("binding"))
+                    .and_then(|b| b.get("uri"))
+                    .and_then(Value::as_str)
+                    .map(|u| u.starts_with("geomcp://autogis/"))
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    let Some(bridge) = node::find("autogis") else {
+        return Ok(Json(json!({
+            "url": "", "reachable": false, "token_configured": false, "cards": cards,
+        })));
+    };
+    let outcome = tokio::task::spawn_blocking(move || {
+        node::execute(&bridge, json!({ "skill": "autogis.health", "params": {} }))
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "status task failed"))?;
+    if !outcome.ok {
+        return Ok(Json(json!({
+            "url": "", "reachable": false, "token_configured": false, "cards": cards,
+            "error": outcome.error,
+        })));
+    }
+    let envelope = outcome.result.get("outputs").cloned().unwrap_or_else(|| outcome.result.clone());
+    let mut view = envelope.get("outputs").cloned().unwrap_or(envelope);
+    view["reachable"] = json!(true);
+    view["cards"] = json!(cards);
+    Ok(Json(view))
+}
+
+/// `PUT /api/autogis/account`: store or clear the AutoGIS token (admin).
+async fn autogis_account(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    if user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "only an admin sets the AutoGIS token"));
+    }
+    let token = body.get("token").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let home = std::env::var("HOME").map_err(|_| ApiError::new(500, "no HOME"))?;
+    let path = std::path::PathBuf::from(format!("{home}/.config/geonexus/autogis.token"));
+    if token.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        if token.chars().count() > 400 {
+            return Err(ApiError::bad_request("that token is too long"));
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| ApiError::new(500, e.to_string()))?;
+        }
+        std::fs::write(&path, &token).map_err(|e| ApiError::new(500, e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    autogis_status(State(store), headers).await
+}
 
 /// `DELETE /api/nodes/{id}`: take a node out of the network.
 ///
