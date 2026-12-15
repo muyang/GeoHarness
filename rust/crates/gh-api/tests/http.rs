@@ -3316,3 +3316,75 @@ async fn a_job_can_be_resumed_and_a_finished_one_cannot_be_cancelled() {
     assert_eq!(cancelled["cancelled"], false);
     let _ = project;
 }
+
+/// A GeoKG stand-in: answers any geo.execute with one place, so the wrapper can
+/// be checked without the real node.
+async fn mock_geokg() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(|Json(body): Json<Value>| async move {
+            let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+            let params = body.pointer("/params/params").cloned().unwrap_or(serde_json::json!({}));
+            Json(serde_json::json!({
+                "jsonrpc": "2.0", "id": body.get("id").cloned().unwrap_or(serde_json::json!(1)),
+                "result": { "status": "ok", "outputs": { "outputs": {
+                    "skill": skill, "params": params,
+                    "places": [{ "id": "place.1791247", "name": "Wuhan", "type": "Place" }],
+                    "total": 1
+                } } }
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn geo_near_and_within_ask_the_geokg_node_with_bounded_limits() {
+    let _guard = lock_secrets();
+    let url = mock_geokg().await;
+    std::env::set_var("GH_PEERS", format!("geokg={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/kg/geo/near?lon=114.3&lat=30.58&km=40&limit=80", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1, "{body}");
+    assert_eq!(body["skill"], "kg.near");
+    assert_eq!(body["params"]["radius_km"], 40.0);
+    assert_eq!(body["params"]["limit"], 80);
+    assert_eq!(body["places"][0]["id"], "place.1791247");
+
+    // A radius over the cap is clamped, not refused.
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/kg/geo/near?lon=114.3&lat=30.58&km=9999", &cookie, None),
+    )
+    .await;
+    assert_eq!(body["params"]["radius_km"], 300.0, "{body}");
+
+    // No lon/lat: 400 with the reason.
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/kg/geo/near?lat=30.58", &cookie, None)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("lon and lat"), "{body}");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("GET", "/api/kg/geo/within/admin.boundary.l0.249", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skill"], "kg.within");
+    assert_eq!(body["params"]["id"], "admin.boundary.l0.249");
+    assert_eq!(body["params"]["limit"], 500, "the default limit is bounded");
+}

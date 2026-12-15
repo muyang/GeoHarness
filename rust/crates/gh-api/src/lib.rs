@@ -152,6 +152,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/kg/stats", get(kg_stats))
         .route("/api/kg/bridges", get(kg_bridges))
         .route("/api/kg/geo/entity/{id}", get(kg_geo_entity))
+        .route("/api/kg/geo/near", get(kg_geo_near))
+        .route("/api/kg/geo/within/{id}", get(kg_geo_within))
         .route("/api/goals", get(list_goals))
         .route("/api/peers/{id}/import", post(import_peer))
         .route("/api/runs/summary", get(runs_summary))
@@ -3638,24 +3640,136 @@ async fn kg_geo_entity(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
+    let id = decode_uri_component(&id);
+    if !good_entity_id(&id) {
+        return Err(ApiError::bad_request("bad entity id"));
+    }
+    // The node's answer, unwrapped the way near/within are: the page reads
+    // `found`, `name`, `path` from the top level, not from an execute envelope.
+    let out = geokg_call("kg.entity", json!({ "id": id })).await?;
+    if out.get("found").and_then(Value::as_bool) == Some(false) {
+        return Err(ApiError::not_found("no such geo-entity"));
+    }
+    Ok(Json(out))
+}
+
+
+
+/// A call to the GeoKG node, unwrapped the way the rest of the knowledge
+/// endpoints unwrap it — the node's outputs, not the JSON-RPC envelope.
+async fn geokg_call(skill: &str, params: Value) -> Result<Value, ApiError> {
     let Some(geokg) = node::find("geokg") else {
-        return Err(ApiError::not_found("no GeoKG node is configured"));
+        return Err(ApiError::new(503, "the GeoKG node is not configured (add geokg=<url> to GH_PEERS)"));
     };
-    let entity = id.clone();
+    let skill = skill.to_string();
     let outcome = tokio::task::spawn_blocking(move || {
-        node::execute(
-            &geokg,
-            json!({ "skill": "kg.entity", "params": { "id": entity } }),
-        )
+        node::execute(&geokg, json!({ "skill": skill, "params": params }))
     })
     .await
     .map_err(|_| ApiError::new(500, "kg task failed"))?;
     if !outcome.ok {
         return Err(ApiError::new(502, outcome.error.unwrap_or_else(|| "the node refused the call".into())));
     }
-    Ok(Json(outcome.result))
+    let envelope = outcome
+        .result
+        .get("outputs")
+        .cloned()
+        .unwrap_or_else(|| outcome.result.clone());
+    Ok(envelope.get("outputs").cloned().unwrap_or(envelope))
 }
 
+fn good_entity_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= 120
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+}
+
+/// `GET /api/kg/geo/near`: geo-entities within a radius of a point.
+async fn kg_geo_near(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let lon: f64 = query
+        .get("lon")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("lon and lat are required"))?;
+    let lat: f64 = query
+        .get("lat")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("lon and lat are required"))?;
+    if lon.abs() > 180.0 || lat.abs() > 90.0 {
+        return Err(ApiError::bad_request("lon and lat are required"));
+    }
+    let km: f64 = query
+        .get("km")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v > 0.0)
+        .unwrap_or(40.0)
+        .min(300.0);
+    let limit: u64 = query
+        .get("limit")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(60)
+        .min(200);
+    let out = geokg_call("kg.near", json!({ "lon": lon, "lat": lat, "radius_km": km, "limit": limit })).await?;
+    Ok(Json(out))
+}
+
+/// `GET /api/kg/geo/within/{id}`: geo-entities inside a boundary entity.
+async fn kg_geo_within(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let id = decode_uri_component(&id);
+    if !good_entity_id(&id) {
+        return Err(ApiError::bad_request("bad entity id"));
+    }
+    let limit: u64 = query
+        .get("limit")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(500)
+        .min(2000);
+    let out = geokg_call("kg.within", json!({ "id": id, "limit": limit })).await?;
+    Ok(Json(out))
+}
+
+/// Entities are addressed with their natural key (`place.1791247`); the router
+/// may hand a path segment still percent-encoded.
+fn decode_uri_component(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(hi * 16 + lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// `PUT /api/settings/llm/key`: store or clear one provider's key (admin).
 async fn set_llm_key(
