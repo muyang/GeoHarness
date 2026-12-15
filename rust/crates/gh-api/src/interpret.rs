@@ -264,6 +264,10 @@ pub fn merge(task: &mut Value, answer: &Value, goals: &[String]) -> Vec<String> 
     }
 
     if !applied.is_empty() {
+        // Plain sentences, as the workbench renders them (`<li>{x}</li>`):
+        // wrapping them as {en: text} objects crashes the page ("Objects are not
+        // valid as a React child (found: object with keys {en})"). The TS
+        // interpretation keeps these as string[] too.
         let notes: Vec<Value> = answer
             .get("assumptions")
             .and_then(Value::as_array)
@@ -271,7 +275,7 @@ pub fn merge(task: &mut Value, answer: &Value, goals: &[String]) -> Vec<String> 
                 list.iter()
                     .filter_map(Value::as_str)
                     .take(8)
-                    .map(|text| json!({ "en": text }))
+                    .map(|text| json!(text))
                     .collect()
             })
             .unwrap_or_default();
@@ -342,6 +346,9 @@ mod tests {
         assert_eq!(task["area"]["blocking"], false);
         assert_eq!(task["interpretation"]["by"], "llm");
         assert_eq!(task["interpretation"]["applied"][0], "area");
+        // The page renders these as children of a list item: they must be strings,
+        // not {en: text} objects.
+        assert_eq!(task["interpretation"]["assumptions"][0], "Read 'Wuhan' as the prefecture-level city.");
     }
 
     #[test]
