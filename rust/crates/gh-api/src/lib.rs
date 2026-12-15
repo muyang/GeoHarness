@@ -89,6 +89,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/users/{id}", axum::routing::put(update_user))
         .route("/api/runs/{id}/publish", post(publish_run))
         .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
+        .route("/api/projects/{id}/settings", get(get_project_settings).put(put_project_settings))
         .route("/api/projects/{id}/members", post(add_member))
         .route("/api/projects/{id}/members/{member}", delete(remove_member))
         .route("/api/workspaces/{id}", delete(delete_workspace))
@@ -1926,6 +1927,30 @@ fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<
     })))
 }
 
+
+/// The human name of a step parameter, read from the card that declares it.
+fn card_param_label(store: &Shared, step: &Value, name: &str) -> Option<String> {
+    let card_id = step.get("cardId").and_then(Value::as_str)?;
+    let state = store.lock();
+    let card = state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(card_id))?;
+    let param = card
+        .get("invocable")
+        .and_then(|i| i.get("params"))
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| p.get("name").and_then(Value::as_str) == Some(name))?;
+    param
+        .get("label")
+        .and_then(|l| l.get("en").or_else(|| l.get("zh-CN")))
+        .and_then(Value::as_str)
+        .or_else(|| param.get("description").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
 /// `POST /api/runs/{id}/publish`: turn a run that worked into a case.
 ///
 /// A case is not a TaskSpec. A TaskSpec is one instance — this area, this period —
@@ -2029,11 +2054,14 @@ async fn publish_run(
                         .iter()
                         .filter(|(_, v)| v.is_number() || v.is_boolean() || v.is_string())
                         .map(|(name, value)| {
+                            // The card may name the parameter better than `s2.distance`
+                            // does; when it does not, the key at least says which step.
+                            let readable = card_param_label(&store, step, name).unwrap_or_else(|| name.clone());
                             json!({
                                 "key": format!("{step_id}.{name}"),
                                 "type": if value.is_number() { "number" } else if value.is_boolean() { "boolean" } else { "string" },
                                 "default": value,
-                                "label": { "en": format!("{step_id}.{name}"), "zh-CN": format!("{step_id}.{name}") },
+                                "label": { "en": format!("{} · {readable}", step_id), "zh-CN": format!("{} · {readable}", step_id) },
                             })
                         })
                         .collect::<Vec<_>>()
@@ -2125,21 +2153,15 @@ async fn list_cases_live(
             let name = card.get("discoverable").and_then(|d| d.get("name")).cloned().unwrap_or(Value::Null);
             let steps = case.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
             let nodes = case.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
-            let area = case.get("area").and_then(|a| a.get("value")).cloned().unwrap_or(Value::Null);
             let time = case.get("time").and_then(|t| t.get("value")).cloned().unwrap_or(Value::Null);
+            // Slots are what a reader may change in a text control. The area is
+            // not one of them: it is a box on a map, and showing it as an empty
+            // text field invites typing a bbox as if it were a string.
             let mut params: Vec<Value> = case
                 .get("params")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if let Some(bbox) = area.get("bbox").and_then(Value::as_array) {
-                params.push(json!({
-                    "key": "area",
-                    "type": "bbox",
-                    "default": bbox,
-                    "label": { "en": "Area", "zh-CN": "区域" },
-                }));
-            }
             if let Some(start) = time.get("start").and_then(Value::as_str) {
                 params.push(json!({
                     "key": "period",
@@ -2281,6 +2303,153 @@ fn owned_workspace(store: &Shared, user: &gh_core::User, id: &str) -> Result<Val
     Ok(ws)
 }
 
+
+
+/// What the settings page shows. A member may read it; only an owner writes it.
+fn project_settings(store: &Shared, project: &gh_core::Project) -> Value {
+    let since = now_millis() - 86_400_000;
+    let runs24h = {
+        let state = store.lock();
+        state
+            .extra
+            .get("runs")
+            .and_then(Value::as_array)
+            .map(|runs| {
+                runs.iter()
+                    .filter(|r| r.get("projectId").and_then(Value::as_str) == Some(project.id.as_str()))
+                    .filter(|r| {
+                        r.get("createdAt")
+                            .and_then(Value::as_str)
+                            .and_then(parse_time)
+                            .map(|at| at > since)
+                            .unwrap_or(false)
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    json!({
+        "llm": project.llm.clone().unwrap_or_else(|| json!({})),
+        "keys": llm::project_key_hints(&project.id),
+        "quota": project.quota.clone().unwrap_or_else(|| json!({})),
+        "usage": { "runs24h": runs24h },
+    })
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn parse_time(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// `GET /api/projects/{id}/settings`.
+async fn get_project_settings(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = project_for(&store, &user, &id)?;
+    Ok(Json(project_settings(&store, &project)))
+}
+
+/// `PUT /api/projects/{id}/settings`: the project's LLM, its own key, and (for an
+/// admin only) the daily run quota.
+async fn put_project_settings(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    crate::collab::require_owner(&store, &user, &id)?;
+    if let Some(llm_body) = body.get("llm") {
+        let provider = llm_body
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !provider.is_empty() && llm::provider(&provider).is_none() {
+            return Err(ApiError::bad_request(format!("unknown provider {provider}")));
+        }
+        let model: String = llm_body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(80)
+            .collect();
+        let mut state = store.lock();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ApiError::not_found("unknown project"))?;
+        project.llm = if provider.is_empty() {
+            None
+        } else if model.is_empty() {
+            Some(json!({ "provider": provider }))
+        } else {
+            Some(json!({ "provider": provider, "model": model }))
+        };
+        store.save(&state)?;
+    }
+    if let Some(key) = body.get("key") {
+        let provider = key.get("provider").and_then(Value::as_str).unwrap_or("");
+        if llm::provider(provider).is_none() {
+            return Err(ApiError::bad_request(format!("unknown provider {provider}")));
+        }
+        let value = match key.get("key") {
+            Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                let trimmed = text.trim();
+                if trimmed.len() < 8 || trimmed.len() > 400 {
+                    return Err(ApiError::bad_request("that does not look like an API key"));
+                }
+                Some(trimmed.to_string())
+            }
+            _ => return Err(ApiError::bad_request("key must be a string or null")),
+        };
+        llm::set_project_key(&id, provider, value.as_deref())
+            .map_err(|e| ApiError::new(500, e))?;
+    }
+    if body.get("quota").is_some() {
+        if user.role != gh_core::Role::Admin {
+            return Err(ApiError::new(403, "only administrators set quotas"));
+        }
+        let n = body
+            .get("quota")
+            .and_then(|q| q.get("runsPerDay"))
+            .and_then(|v| v.as_f64());
+        let mut state = store.lock();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ApiError::not_found("unknown project"))?;
+        project.quota = n.map(|n| json!({ "runsPerDay": n.round().clamp(1.0, 100_000.0) as i64 }));
+        store.save(&state)?;
+    }
+    let project = {
+        let state = store.lock();
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("unknown project"))?
+    };
+    Ok(Json(project_settings(&store, &project)))
+}
 
 /// `POST /api/projects/{id}/members`: an owner adds someone, by user name.
 async fn add_member(

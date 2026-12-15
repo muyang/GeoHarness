@@ -137,6 +137,80 @@ fn keys_path() -> PathBuf {
     secrets_dir().join("llm-keys.json")
 }
 
+/// Project-scoped keys: a project's own key wins over the server's for that
+/// project's requests, and lives in the same 0600 directory as the others.
+fn project_keys_path() -> PathBuf {
+    secrets_dir().join("project-llm-keys.json")
+}
+
+fn read_project_keys() -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(project_keys_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// What the settings page may see: which providers have a project key, and only
+/// the last four characters of each.
+pub fn project_key_hints(project_id: &str) -> Value {
+    let all = read_project_keys();
+    let keys = all
+        .get(project_id)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut hints = serde_json::Map::new();
+    for (provider, value) in keys {
+        if let Some(key) = value.as_str() {
+            let tail: String = key.chars().rev().take(4).collect::<String>().chars().rev().collect();
+            hints.insert(provider, json!(format!("…{tail}")));
+        }
+    }
+    Value::Object(hints)
+}
+
+pub fn set_project_key(project_id: &str, provider: &str, key: Option<&str>) -> Result<(), String> {
+    let mut all = read_project_keys();
+    let mut entry = all
+        .get(project_id)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    match key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(k) => {
+            entry.insert(provider.to_string(), json!(k));
+        }
+        None => {
+            entry.remove(provider);
+        }
+    }
+    if entry.is_empty() {
+        all.remove(project_id);
+    } else {
+        all.insert(project_id.to_string(), Value::Object(entry));
+    }
+    let dir = secrets_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(project_keys_path(), serde_json::to_vec_pretty(&Value::Object(all)).unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(project_keys_path(), std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// A project's key for a provider, when it brought one.
+pub fn project_key(project_id: &str, provider_id: &str) -> Option<String> {
+    read_project_keys()
+        .get(project_id)
+        .and_then(|m| m.get(provider_id))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 fn read_keys() -> BTreeMap<String, String> {
     std::fs::read_to_string(keys_path())
         .ok()

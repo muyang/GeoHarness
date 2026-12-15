@@ -2907,3 +2907,46 @@ async fn a_member_sees_a_lent_computer_once_the_loan_is_on() {
     let found: Vec<&str> = after["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
     assert!(found.iter().any(|i| i.contains("-roads")), "lent: {found:?}");
 }
+
+#[tokio::test]
+async fn project_settings_hold_an_llm_a_masked_key_and_a_quota() {
+    let _guard = lock_secrets();
+    // The key is written to a secrets directory: point it at a temporary one so
+    // the test never touches the operator's own ~/.config.
+    let secrets = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", secrets.path());
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/projects/{project}/settings"), &owner, Some(serde_json::json!({
+            "llm": { "provider": "qwen", "model": "qwen-plus" },
+            "key": { "provider": "qwen", "key": "sk-1234567890abcdef" }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["llm"]["provider"], "qwen");
+    assert_eq!(body["keys"]["qwen"], "…cdef", "only the tail is shown: {body}");
+    assert!(body["usage"]["runs24h"].is_number());
+
+    // Reading back must never return the key itself.
+    let (_, _, got) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/settings"), &owner, None)).await;
+    assert!(got.to_string().find("1234567890").is_none(), "the key leaked: {got}");
+
+    // A member may read, not write.
+    let bob = sign_in(&f.app, "bob").await;
+    send(&f.app, with_cookie("POST", &format!("/api/projects/{project}/members"), &owner, Some(serde_json::json!({ "name": "bob" })))).await;
+    let (status, _, _) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/settings"), &bob, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/projects/{project}/settings"), &bob, Some(serde_json::json!({ "llm": { "provider": "qwen" } })))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Quota is an admin decision; a bad provider or key is refused.
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/projects/{project}/settings"), &owner, Some(serde_json::json!({ "llm": { "provider": "nope" } })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/projects/{project}/settings"), &owner, Some(serde_json::json!({ "key": { "provider": "qwen", "key": "short" } })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
