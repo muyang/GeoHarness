@@ -24,14 +24,10 @@ use crate::store::Shared;
 
 /// The goals a task could be about, as short lines the model can choose from.
 fn candidate_goals(store: &Shared, limit: usize) -> Vec<(String, String)> {
-    let state = store.lock();
-    let goals = state
-        .extra
-        .get("goals")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    goals
+    // The static goal catalogue plus the goals open data cards create. (This used
+    // to read state.extra["goals"], which is not where goals live — the model got an
+    // empty list and could never name a goal or criteria.)
+    crate::knowledge::goal_choices(store)
         .iter()
         .filter_map(|goal| {
             let id = goal.get("id").and_then(Value::as_str)?;
@@ -46,8 +42,36 @@ fn candidate_goals(store: &Shared, limit: usize) -> Vec<(String, String)> {
         .collect()
 }
 
-fn system_prompt(goals: &[(String, String)]) -> String {
+/// The expert fields the model may name, as id + label lines.
+fn candidate_experts(store: &Shared) -> Vec<(String, String)> {
+    let state = store.lock();
+    state
+        .extra
+        .get("expertSkills")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|skill| {
+                    let id = skill.get("id").and_then(Value::as_str)?;
+                    let label = skill
+                        .get("name")
+                        .and_then(|n| n.get("en"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(id);
+                    Some((id.to_string(), label.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn system_prompt(goals: &[(String, String)], experts: &[(String, String)]) -> String {
     let goal_lines = goals
+        .iter()
+        .map(|(id, label)| format!("- {id}: {label}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expert_lines = experts
         .iter()
         .map(|(id, label)| format!("- {id}: {label}"))
         .collect::<Vec<_>>()
@@ -57,6 +81,10 @@ fn system_prompt(goals: &[(String, String)]) -> String {
 
 Fields:
   "goal"    one id from the list below, or null when none fits
+  "criteria" array of {{"goal": goal id, "direction": "high"|"low"}} when several indicators
+             are combined to rank or select zones (e.g. "sites where slope is low and
+             population is high"); empty otherwise
+  "field"   one id from the expert list below, or null when none fits
   "area"    {{"name": string, "bbox": [west, south, east, north]}} or null
   "period"  {{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}} or null
   "outputs" array of {{"semantic": string, "form": "map"|"table"|"chart"|"report"|"number"}}
@@ -66,10 +94,19 @@ Rules:
 - Never invent an area the user did not name or draw; use null instead.
 - A bbox must be real geography; west < east, south < north, degrees.
 - Only use a goal id from the list; if nothing fits, use null.
+- A request such as "where is suitable for X" / "X 选址" / "什么地方适合 X" with no
+  indicator named is a multi-criteria site selection: name the field expert whose
+  profile defines what X needs, and list the criteria that profile calls for in
+  "criteria". Leave "goal" null in that case — the platform derives the ranking goal
+  from the criteria.
+- "field" only from the expert list, or null.
 - Keep assumptions to what you actually decided, one sentence each.
 
 Goals:
-{goal_lines}"#
+{goal_lines}
+
+Expert fields:
+{expert_lines}"#
     )
 }
 
@@ -174,8 +211,54 @@ fn is_open(field: Option<&Value>) -> bool {
 ///
 /// Public so the merge can be tested without a network: the interesting part is
 /// which fields the model is allowed to touch.
-pub fn merge(task: &mut Value, answer: &Value, goals: &[String]) -> Vec<String> {
+pub fn merge(task: &mut Value, answer: &Value, goals: &[String], experts: &[String]) -> Vec<String> {
     let mut applied: Vec<String> = Vec::new();
+
+    // The field: an expert id from the offered list becomes the task's expertise.
+    if let Some(field) = answer.get("field").and_then(Value::as_str) {
+        if experts.iter().any(|e| e == field) {
+            task["expertise"] = json!([field]);
+            applied.push("field".into());
+        }
+    }
+
+    // Several indicators combined into a ranking: the platform's multi-criteria goal.
+    // (TS builds this from `criteria` in compositeFromCriteria; here the model's
+    // criteria are kept on the task, so the planner can plan the ranking.)
+    let criteria: Vec<Value> = answer
+        .get("criteria")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| {
+                    let goal = entry.get("goal").and_then(Value::as_str)?;
+                    let direction = entry.get("direction").and_then(Value::as_str)?;
+                    if !goals.iter().any(|g| g == goal) || !matches!(direction, "high" | "low") {
+                        return None;
+                    }
+                    Some(json!({ "goal": goal, "direction": direction }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if criteria.len() >= 2 && is_open(task.get("goal")) {
+        task["goal"] = json!({
+            "value": "composite.score",
+            "status": "assumption",
+            "source": "llm",
+            "blocking": false,
+            "note": { "en": "Read as a multi-criteria ranking of the areas.", "zh-CN": "按多准则区域排名理解。" },
+        });
+        task["composite"] = json!({
+            "value": { "criteria": criteria },
+            "status": "assumption",
+            "source": "llm",
+            "blocking": false,
+            "note": { "en": "Criteria read from the request; check them.", "zh-CN": "由请求读出的准则，请核对。" },
+        });
+        applied.push("goal".into());
+        applied.push("criteria".into());
+    }
 
     // The goal: only when the rules did not bind one, and only an offered id.
     if is_open(task.get("goal")) {
@@ -303,15 +386,17 @@ pub fn refine(store: &Shared, task: &mut Value, utterance: &str) -> Result<Vec<S
     let model = llm::model_of(store, provider);
     let goals = candidate_goals(store, 60);
     let id_list: Vec<String> = goals.iter().map(|(id, _)| id.clone()).collect();
+    let experts = candidate_experts(store);
+    let expert_ids: Vec<String> = experts.iter().map(|(id, _)| id.clone()).collect();
     let reply = llm::chat(
         store,
         provider_id.as_str(),
         &model,
-        &system_prompt(&goals),
+        &system_prompt(&goals, &experts),
         &user_prompt(task, utterance),
     )?;
     let answer = parse_reply(&reply).ok_or_else(|| "the model did not answer with a JSON object".to_string())?;
-    Ok(merge(task, &answer, &id_list))
+    Ok(merge(task, &answer, &id_list, &expert_ids))
 }
 
 #[cfg(test)]
@@ -339,7 +424,7 @@ mod tests {
             "outputs": [],
             "assumptions": ["Read 'Wuhan' as the prefecture-level city."],
         });
-        let applied = merge(&mut task, &answer, &[]);
+        let applied = merge(&mut task, &answer, &[], &[]);
         assert_eq!(applied, vec!["area".to_string()]);
         assert_eq!(task["area"]["value"]["name"], "Wuhan");
         assert_eq!(task["area"]["source"], "llm");
@@ -352,6 +437,52 @@ mod tests {
     }
 
     #[test]
+    fn a_site_selection_becomes_a_multi_criteria_ranking() {
+        let mut task = rules_task();
+        let answer = json!({
+            "goal": null,
+            "area": null,
+            "period": null,
+            "outputs": [],
+            "field": "commercial-real-estate",
+            "criteria": [
+                { "goal": "indicator.slope", "direction": "low" },
+                { "goal": "indicator.population_density", "direction": "high" }
+            ],
+            "assumptions": ["Read as a site selection."],
+        });
+        let applied = merge(
+            &mut task,
+            &answer,
+            &["composite.score".to_string(), "indicator.slope".to_string(), "indicator.population_density".to_string()],
+            &["commercial-real-estate".to_string()],
+        );
+        assert!(applied.contains(&"criteria".to_string()), "{applied:?}");
+        assert_eq!(task["goal"]["value"], "composite.score");
+        assert_eq!(task["goal"]["blocking"], false);
+        assert_eq!(task["expertise"][0], "commercial-real-estate");
+        assert_eq!(task["composite"]["value"]["criteria"].as_array().unwrap().len(), 2);
+        assert_eq!(task["composite"]["value"]["criteria"][0]["goal"], "indicator.slope");
+    }
+
+    #[test]
+    fn the_model_is_offered_the_real_goal_catalogue() {
+        let store = crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-interpret-test.json"),
+        );
+        let store = std::sync::Arc::new(store);
+        let goals = candidate_goals(&store, 200);
+        assert!(
+            goals.iter().any(|(id, _)| id == "composite.score"),
+            "the static goal catalogue must be visible to the model: {}",
+            goals.len()
+        );
+        let experts = candidate_experts(&store);
+        assert!(experts.iter().any(|(id, _)| id == "commercial-real-estate"));
+    }
+
+    #[test]
     fn a_gazetteer_area_is_not_open_for_the_model_to_redo() {
         let mut task = rules_task();
         task["area"] = json!({
@@ -359,7 +490,7 @@ mod tests {
             "status": "assumption", "source": "gazetteer", "blocking": false
         });
         let answer = json!({ "area": { "name": "Wuhan city", "bbox": [114.0, 30.0, 115.0, 31.0] } });
-        let applied = merge(&mut task, &answer, &[]);
+        let applied = merge(&mut task, &answer, &[], &[]);
         assert!(applied.is_empty(), "the model must not overwrite a resolved place");
         assert_eq!(task["area"]["value"]["place"], "osm:R3076268");
         assert_eq!(task["area"]["value"]["bbox"][1], 29.97, "the box is untouched");
@@ -373,7 +504,7 @@ mod tests {
             "status": "assumption", "source": "selection", "blocking": false
         });
         let answer = json!({ "area": { "name": "East Africa", "bbox": [34.0, -5.0, 42.0, 6.0] } });
-        assert!(merge(&mut task, &answer, &[]).is_empty());
+        assert!(merge(&mut task, &answer, &[], &[]).is_empty());
         assert_eq!(task["area"]["value"]["countries"][1], "KEN", "the ISO list must survive");
     }
 
@@ -385,7 +516,7 @@ mod tests {
             "status": "explicit", "source": "user", "blocking": false
         });
         let answer = json!({ "area": { "name": "Elsewhere", "bbox": [10.0, 10.0, 20.0, 20.0] } });
-        let applied = merge(&mut task, &answer, &[]);
+        let applied = merge(&mut task, &answer, &[], &[]);
         assert!(applied.is_empty());
         assert_eq!(task["area"]["value"]["name"], "Drawn box");
         assert_eq!(task["interpretation"]["by"], "rules");
@@ -399,7 +530,7 @@ mod tests {
             "area": { "name": "Broken", "bbox": [120.0, 10.0, 100.0, 95.0] },
             "period": { "start": "2024-13-45", "end": "2024-01-01" },
         });
-        let applied = merge(&mut task, &answer, &[]);
+        let applied = merge(&mut task, &answer, &[], &[]);
         assert!(applied.is_empty(), "nothing invalid may be applied");
         assert!(task["area"]["value"].is_null());
         assert!(task["time"]["value"].is_null());
@@ -409,11 +540,11 @@ mod tests {
     fn a_goal_outside_the_offered_list_is_ignored() {
         let mut task = rules_task();
         let answer = json!({ "goal": "made.up.goal" });
-        let applied = merge(&mut task, &answer, &["indicator.population".to_string()]);
+        let applied = merge(&mut task, &answer, &["indicator.population".to_string()], &[]);
         assert!(applied.is_empty());
 
         let answer = json!({ "goal": "indicator.population" });
-        let applied = merge(&mut task, &answer, &["indicator.population".to_string()]);
+        let applied = merge(&mut task, &answer, &["indicator.population".to_string()], &[]);
         assert_eq!(applied, vec!["goal".to_string()]);
         assert_eq!(task["goal"]["source"], "llm");
     }
