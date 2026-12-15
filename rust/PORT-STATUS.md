@@ -10,7 +10,7 @@ Vite on 8188. On this machine the linker is broken (`xcrun` / SDK); builds need
 the `-C linker=…ld-wrapper.sh -C link-arg=-syslibroot …` flags described in the
 script's history.
 
-Tests: **298 passing** — 60 `gh-core`, 103 `gh-api` lib + 120 `gh-api` HTTP +
+Tests: **301 passing** — 60 `gh-core`, 103 `gh-api` lib + 120 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace`. (The last full run also
 caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 
@@ -33,35 +33,43 @@ caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
 | Federation | nodes, health, import catalog, restore, broadcast; OGE / GGPG / GeoKG / AutoGIS via GeoMCP |
 | Movement | policy per card, grants for "ask me" data, placement check (what would move) |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project |
-| Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key wins for its own requests (`llm::with_project`; parse and plan pass the request's project) |
+| Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key, provider and model win for its own requests (`llm::with_project`; parse and plan pass the request's project) |
+| Execution inputs | `card:` inputs to an operator are read through the card's node (or the local adapter) and handed over as artifacts; the request bbox is expressed in the card's CRS (WGS84→UTM) and the CRS is kept through SDK import |
 
 ## Known gaps — stated, not hidden
 
 1. **The local adapter reads GeoJSON only** and only in WGS84; a raster upload
    (or a result that is not GeoJSON) is still refused with a reason.
-2. **A project's LLM *key* is used for its requests, but its LLM *provider/model*
-   choice (`project.llm`) is not yet passed to the planner** — the global
-   settings still choose which provider is called.
-3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
+2. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
    not survive a restart; the connector/py geonode re-registers itself.
-4. **Placement approximations**: a `once` grant's use is not recorded by the
+3. **Placement approximations**: a `once` grant's use is not recorded by the
    checklist; a node's own restricted output decides "kept" by counting
    downstream references rather than the TS engine's consumer rule.
-5. **Board report** only reports a merged version; the TS server can build one
+4. **Board report** only reports a merged version; the TS server can build one
    from the parts' runs without a merge.
-6. **Board `run`/`accept`** are implemented but not covered end-to-end by tests:
+5. **Board `run`/`accept`** are implemented but not covered end-to-end by tests:
    the fixture's plan does not validate against its task, so the run stops at
    "its plan has errors" before the executor.
 7. **Quotas are reported, not enforced.** `/api/me/usage` shows plans and use;
    no `runsPerDay` enforcement anywhere.
-8. **Registry submission** is not wired: pre-release/submit answer "no registry
+7. **Registry submission** is not wired: pre-release/submit answer "no registry
    is configured in this deployment" instead of pretending.
-9. **AutoGIS** is a Python bridge (outside this crate): GeoMCP → `/v1/jobs`;
+8. **AutoGIS** is a Python bridge (outside this crate): GeoMCP → `/v1/jobs`;
    platform data → AutoGIS goes through `/v1/datasets`, reading the step's local
    path or inline `preview.geojson` when the path is on the node's own disk.
-10. **Frontend fixes made along the way**: runs link in the sidebar, the
+9. **Frontend fixes made along the way**: runs link in the sidebar, the
     labelled chat-restore button, the dev-only map handle, card-page guards for
     missing optional fields, result map framing.
+
+## Import & reload timing (measured)
+
+- Local import work is negligible: validating 672 GGPG cards took **39 ms**; the
+  reload request now reports `ms` so the wait is attributable.
+- The wait is the node's own catalogue call: GGPG `catalog.cards` (672 cards,
+  1.48 MB) took **65 s**, `geo.describe` 20 s; a reload took 315 s once.
+  `gh-data-01` reload took 317 ms. Nothing here makes a remote node faster.
+- Cards imported before the CRS fix have no `crs` on their coverage/output;
+  reload that node to refresh them.
 
 ## Notes for whoever continues
 

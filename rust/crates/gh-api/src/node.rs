@@ -315,6 +315,14 @@ pub fn from_geonode_card(raw: &Value, node: &Node) -> Option<Value> {
         .and_then(|s| s.get("bbox"))
         .cloned()
         .unwrap_or(Value::Null);
+    // The bbox is in the asset's own CRS (the SDK declares it that way): keep the
+    // CRS with the coverage, and on the output, so a request can be expressed in
+    // it instead of being compared with it.
+    let crs = raw
+        .get("spatial")
+        .and_then(|s| s.get("crs"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     let mut discoverable = serde_json::json!({
         "name": { "en": text("name").unwrap_or_else(|| name.to_string()) },
@@ -325,7 +333,19 @@ pub fn from_geonode_card(raw: &Value, node: &Node) -> Option<Value> {
         "keywords": keywords,
     });
     if !bbox.is_null() {
-        discoverable["coverage"] = serde_json::json!({ "bbox": bbox });
+        let mut coverage = serde_json::json!({ "bbox": bbox });
+        if let Some(crs) = &crs {
+            coverage["crs"] = serde_json::json!(crs);
+        }
+        discoverable["coverage"] = coverage;
+    }
+    let mut output = serde_json::json!({
+        "name": "value",
+        "kind": if keywords.iter().any(|k| k == "raster") { "raster" } else { "vector" },
+        "semantic": concepts.first().cloned().unwrap_or_else(|| "data.generic".to_string()),
+    });
+    if let Some(crs) = &crs {
+        output["crs"] = serde_json::json!(crs);
     }
     if let Some(license) = text("license") {
         discoverable["license"] = serde_json::json!(license);
@@ -349,11 +369,7 @@ pub fn from_geonode_card(raw: &Value, node: &Node) -> Option<Value> {
             },
             "auth": "public",
             "inputs": [],
-            "outputs": [{
-                "name": "value",
-                "kind": if keywords.iter().any(|k| k == "raster") { "raster" } else { "vector" },
-                "semantic": concepts.first().cloned().unwrap_or_else(|| "data.generic".to_string()),
-            }],
+            "outputs": [output],
             "params": [],
         },
         "evaluation": { "runs": 0, "ratings": 0 },

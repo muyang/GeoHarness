@@ -351,6 +351,21 @@ pub fn base_url(store: &Shared, p: &Provider) -> String {
 /// The model in effect for a provider: saved per provider, else the server default.
 pub fn model_of(store: &Shared, p: &Provider) -> String {
     let state = store.lock();
+    // A project's own choice wins for its own requests.
+    if let Some(project) = current_project() {
+        if let Some(llm) = state
+            .projects
+            .iter()
+            .find(|pr| pr.id == project)
+            .and_then(|pr| pr.llm.as_ref())
+        {
+            if llm.get("provider").and_then(Value::as_str) == Some(p.id) {
+                if let Some(model) = llm.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {
+                    return model.to_string();
+                }
+            }
+        }
+    }
     state
         .settings
         .get("llm")
@@ -369,6 +384,20 @@ pub fn configured(store: &Shared, p: &Provider) -> bool {
 /// The selected provider id, from the settings (`llm.provider`).
 pub fn active_provider_id(store: &Shared) -> Option<String> {
     let state = store.lock();
+    if let Some(project) = current_project() {
+        if let Some(chosen) = state
+            .projects
+            .iter()
+            .find(|pr| pr.id == project)
+            .and_then(|pr| pr.llm.as_ref())
+            .and_then(|llm| llm.get("provider"))
+            .and_then(Value::as_str)
+        {
+            if provider(chosen).is_some() {
+                return Some(chosen.to_string());
+            }
+        }
+    }
     state
         .settings
         .get("llm")
@@ -592,6 +621,35 @@ mod tests {
     /// a parallel test cannot observe a key another one just wrote.
     fn secrets_guard() -> std::sync::MutexGuard<'static, ()> {
         crate::test_env::lock()
+    }
+
+    #[test]
+    fn a_project_chooses_its_own_provider_and_model() {
+        let store = store();
+        {
+            let mut state = store.lock();
+            state.settings["llm"] = json!({
+                "enabled": true, "provider": "anthropic",
+                "models": { "anthropic": "claude-haiku-4-5" }
+            });
+            state.projects.push(gh_core::Project {
+                id: "p1".into(), name: "P".into(), description: None, members: vec![],
+                created_at: "2026-01-01T00:00:00Z".into(),
+                llm: Some(json!({ "provider": "qwen", "model": "deepseek-v4.1-flash-1214" })),
+                quota: None, workspace_id: None,
+            });
+        }
+        // Outside a project: the global choice.
+        assert_eq!(active_provider_id(&store).as_deref(), Some("anthropic"));
+        assert_eq!(model_of(&store, provider("anthropic").unwrap()), "claude-haiku-4-5");
+        // Inside its own project: the project's provider and model.
+        assert_eq!(with_project(Some("p1"), || active_provider_id(&store)).as_deref(), Some("qwen"));
+        assert_eq!(
+            with_project(Some("p1"), || model_of(&store, provider("qwen").unwrap())),
+            "deepseek-v4.1-flash-1214"
+        );
+        // A project naming a provider that does not exist falls back to the global one.
+        assert_eq!(with_project(Some("missing"), || active_provider_id(&store)).as_deref(), Some("anthropic"));
     }
 
     #[test]

@@ -583,16 +583,22 @@ async fn reload_node(
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     let peer = node::find(&id).ok_or_else(|| ApiError::not_found(format!("unknown node {id}")))?;
+    let started = std::time::Instant::now();
     let outcome = tokio::task::spawn_blocking({
         let store = store.clone();
         move || node::import_catalog(&store, &peer)
     })
     .await
     .map_err(|_| ApiError::new(500, "import task failed"))?;
+    // How long the reload took is part of the answer: a big node's own catalogue
+    // call dominates it (GGPG's catalog.cards alone took 65 s), and only the
+    // timing makes that distinguishable from this server being slow.
+    let ms = started.elapsed().as_millis() as u64;
     match outcome {
         Ok(report) => Ok(Json(json!({
             "cards": report.get("imported").cloned().unwrap_or(json!(0)),
             "rejected": report.get("rejected").cloned().unwrap_or(json!([])),
+            "ms": ms,
         }))),
         Err(message) => Err(ApiError::new(502, format!("{id}: {message}"))),
     }

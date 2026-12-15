@@ -955,13 +955,19 @@ async fn a_run_records_evidence_for_every_step_it_could_not_run() {
     assert_eq!(run["failure"], "execution_failed");
     let evidence = run["evidence"].as_array().unwrap();
     assert_eq!(evidence.len(), 3);
-    // The first step cannot run: no node is registered for its card.
+    // The first step cannot run: the data cards it names live on nodes that are
+    // not registered in this test, so reading them already fails.
     assert_eq!(evidence[0]["stepId"], "s1");
     assert_eq!(evidence[0]["status"], "failed");
-    assert!(evidence[0]["error"].as_str().unwrap().contains("offline"));
+    assert!(
+        evidence[0]["error"].as_str().unwrap().contains("Required input not connected"),
+        "{run}"
+    );
     let checks = evidence[0]["checks"].as_array().unwrap();
-    assert!(checks.iter().any(|c| c["name"] == "inputs:connected" && c["ok"] == true));
-    assert!(checks.iter().any(|c| c["name"] == "node:available" && c["ok"] == false));
+    assert!(checks.iter().any(|c| c["name"] == "inputs:connected" && c["ok"] == false));
+    assert!(checks
+        .iter()
+        .any(|c| c["name"].as_str().unwrap_or("").starts_with("read:") && c["ok"] == false));
     assert!(run["timing"]["wallMs"].as_u64().is_some());
 }
 
@@ -3783,4 +3789,112 @@ async fn autogis_status_says_when_there_is_no_bridge_and_only_admins_set_the_tok
     let member = sign_in(&f.app, "bob").await;
     let (status, _, body) = send(&f.app, with_cookie("PUT", "/api/autogis/account", &member, Some(serde_json::json!({ "token": "x" })))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+/// A node that serves one data card and one operator which insists on receiving
+/// a file path: what a composite step wired by `card:` needs.
+async fn mock_reader_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use axum::routing::post;
+    use axum::Json;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded = seen.clone();
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+                let inputs = body.pointer("/params/params/inputs").cloned().unwrap_or(serde_json::json!({}));
+                recorded.lock().unwrap().push(serde_json::json!({ "skill": skill, "inputs": inputs }));
+                if skill == "layer.get" {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "features": { "path": "/tmp/mock-layer.geojson", "kind": "vector", "crs": "EPSG:4326", "summary": "mock layer", "count": 2 }
+                        } } }
+                    }));
+                }
+                if skill == "compose" && inputs.pointer("/features/path").is_some() {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "composite": { "path": "/tmp/mock-composite.geojson", "kind": "vector", "summary": "mock composite" }
+                        } } }
+                    }));
+                }
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": 2003, "message": "compose needs inputs.features.path" }
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), seen)
+}
+
+// The run handler executes a node call synchronously, so the mock node needs
+// another worker thread to answer on — the default single-thread test runtime
+// would hold it until the 60 s read timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_reference_is_read_through_its_node_before_the_operator_gets_it() {
+    let _guard = lock_secrets();
+    let (url, seen) = mock_reader_node().await;
+    let _peers = set_peers(format!("mock={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    // A data card on the mock node and a composite operator that needs its path.
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:data/mock-layer", "version": "1.0.0", "type": "data", "source": "local",
+            "discoverable": { "name": { "en": "Mock layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/compose", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/compose" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "composite", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let task = serde_json::json!({
+        "id": "t_card", "utterance": "compose",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_card", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/compose", "inputs": { "features": "card:gc:data/mock-layer" }, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let evidence = &run["evidence"][0];
+    assert_eq!(evidence["status"], "ok", "{evidence}");
+    let read = evidence["checks"].as_array().unwrap().iter().find(|c| c["name"] == "read:gc:data/mock-layer").expect("a read check for the card input");
+    assert_eq!(read["ok"], true, "{read}");
+    // The operator's request carried the artifact, path and all.
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests[0]["skill"], "layer.get", "{requests:?}");
+    let compose = requests.iter().find(|r| r["skill"] == "compose").expect("the operator was called");
+    assert_eq!(compose["inputs"]["features"]["path"], "/tmp/mock-layer.geojson", "{compose}");
 }

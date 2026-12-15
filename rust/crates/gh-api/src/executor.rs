@@ -175,6 +175,142 @@ fn task_bbox(task: &Value) -> Option<Vec<f64>> {
         .filter(|b| b.len() == 4)
 }
 
+
+/// Read a data card from the node that holds it, for an operator that names the
+/// card directly (`card:gc:data/...`) instead of a prior step's output.
+///
+/// The TS executor reads data through `readData` in both cases; without this the
+/// operator would receive only `{uri: "card://..."}` and fail with missing paths.
+
+/// `requestSpatial()`: WGS84 → UTM (Snyder's series; sub-metre in the zone), so a
+/// card whose CRS is projected is asked in its own coordinates. The contract gate
+/// compares in the card's CRS — a WGS84 bbox against a UTM coverage bbox can
+/// only fail, which is exactly what a composite step reading the flood mask hit.
+fn utm(lon: f64, lat: f64, zone: u32, south: bool) -> (f64, f64) {
+    let a = 6_378_137.0;
+    let f = 1.0 / 298.257_223_563;
+    let k0 = 0.999_6;
+    let e2 = f * (2.0 - f);
+    let ep2 = e2 / (1.0 - e2);
+    let phi = lat.to_radians();
+    let lambda0 = (((zone as f64 - 1.0) * 6.0 - 180.0 + 3.0) * std::f64::consts::PI) / 180.0;
+    let sin_phi = phi.sin();
+    let cos_phi = phi.cos();
+    let tan_phi = phi.tan();
+    let n = a / (1.0 - e2 * sin_phi * sin_phi).sqrt();
+    let t = tan_phi * tan_phi;
+    let c = ep2 * cos_phi * cos_phi;
+    let x = cos_phi * (lon.to_radians() - lambda0);
+    let m = a
+        * ((1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * e2 * e2 * e2 / 256.0) * phi
+            - (3.0 * e2 / 8.0 + 3.0 * e2 * e2 / 32.0 + 45.0 * e2 * e2 * e2 / 1024.0) * (2.0 * phi).sin()
+            + (15.0 * e2 * e2 / 256.0 + 45.0 * e2 * e2 * e2 / 1024.0) * (4.0 * phi).sin()
+            - (35.0 * e2 * e2 * e2 / 3072.0) * (6.0 * phi).sin());
+    let easting = k0
+        * n
+        * (x + (1.0 - t + c) * x.powi(3) / 6.0
+            + (5.0 - 18.0 * t + t * t + 72.0 * c - 58.0 * ep2) * x.powi(5) / 120.0)
+        + 500_000.0;
+    let north = k0
+        * (m + n * tan_phi
+            * (x * x / 2.0
+                + (5.0 - t + 9.0 * c + 4.0 * c * c) * x.powi(4) / 24.0
+                + (61.0 - 58.0 * t + t * t + 600.0 * c - 330.0 * ep2) * x.powi(6) / 720.0));
+    let northing = if south { north + 10_000_000.0 } else { north };
+    (easting, northing)
+}
+
+/// The request bbox expressed in the card's CRS (WGS84 unless it is a UTM zone).
+fn request_spatial(bbox: &[f64], crs: Option<&str>) -> Value {
+    let utm_zone = crs.and_then(|c| {
+        let rest = c.strip_prefix("EPSG:32")?;
+        if rest.len() == 3 {
+            let zone: u32 = rest[1..].parse().ok()?;
+            match rest.as_bytes()[0] {
+                b'6' => Some((zone, false)),
+                b'7' => Some((zone, true)),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    });
+    let Some((zone, south)) = utm_zone else {
+        return json!({ "bbox": bbox, "crs": "EPSG:4326" });
+    };
+    let [w, s, e, n] = [bbox[0], bbox[1], bbox[2], bbox[3]];
+    let points = [
+        (w, s), (w, n), (e, s), (e, n),
+        ((w + e) / 2.0, s), ((w + e) / 2.0, n),
+    ];
+    let projected: Vec<(f64, f64)> = points.iter().map(|(x, y)| utm(*x, *y, zone, south)).collect();
+    let xs: Vec<f64> = projected.iter().map(|p| p.0).collect();
+    let ys: Vec<f64> = projected.iter().map(|p| p.1).collect();
+    json!({
+        "bbox": [
+            xs.iter().cloned().fold(f64::INFINITY, f64::min),
+            ys.iter().cloned().fold(f64::INFINITY, f64::min),
+            xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+            ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        ],
+        "crs": crs.unwrap_or("EPSG:4326"),
+    })
+}
+
+fn card_crs(card: &Value) -> Option<String> {
+    card.pointer("/invocable/outputs/0/crs")
+        .and_then(Value::as_str)
+        .or_else(|| card.pointer("/discoverable/coverage/crs").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+fn read_data_card(
+    card: &Value,
+    task: &Value,
+    checks: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let node = node_of(card);
+    let Some(config) = crate::node::find(&node) else {
+        checks.push(json!({
+            "name": format!("read:{card_id}"), "ok": false,
+            "detail": format!("{node} is not configured in this deployment"),
+        }));
+        return Err(format!("{card_id} is served by {node}, which is not configured"));
+    };
+    let skill = crate::node::skill_of(card).unwrap_or_else(|| "layer.get".to_string());
+    let mut call = Map::new();
+    call.insert("skill".into(), json!(skill));
+    call.insert("geocards".into(), json!([crate::node::sdk_id(&card_id)]));
+    if let Some(bbox) = task_bbox(task) {
+        let crs = card_crs(card);
+        call.insert("spatial".into(), request_spatial(&bbox, crs.as_deref()));
+    }
+    let mut params = Map::new();
+    if let Some(period) = task.get("time").and_then(|t| t.get("value")) {
+        if !period.is_null() {
+            params.insert("period".into(), period.clone());
+        }
+    }
+    call.insert("params".into(), Value::Object(params));
+    let outcome = crate::node::execute(&config, Value::Object(call));
+    checks.push(json!({
+        "name": format!("read:{card_id}"),
+        "ok": outcome.ok,
+        "detail": outcome.error.clone().unwrap_or_else(|| format!("read from {node}")),
+    }));
+    if !outcome.ok {
+        return Err(outcome.error.unwrap_or_else(|| format!("the node {node} refused the read")));
+    }
+    let ports = node_outputs(&outcome.result);
+    let value = ports
+        .values()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| json!({ "uri": format!("card://{card_id}"), "summary": card_id }));
+    Ok(value)
+}
+
 fn run_step(
     store: &Shared,
     step: &Value,
@@ -256,6 +392,19 @@ fn run_step(
                                     }));
                                     missing.push(name.clone());
                                 }
+                            }
+                        }
+                        // A data card held by a node: read it through its node
+                        // so the operator gets the artifact (path, kind, preview),
+                        // not a name it cannot use.
+                        Some(referenced)
+                            if referenced.get("type").and_then(Value::as_str) == Some("data") =>
+                        {
+                            match read_data_card(&referenced, task, &mut checks) {
+                                Ok(artifact) => {
+                                    resolved.insert(name.clone(), artifact);
+                                }
+                                Err(_) => missing.push(name.clone()),
                             }
                         }
                         Some(_) => {
@@ -412,12 +561,9 @@ fn run_step(
         let mut call = serde_json::Map::new();
         call.insert("skill".into(), json!(skill));
         call.insert("geocards".into(), json!([crate::node::sdk_id(&card_id)]));
-        if let Some(bbox) = task
-            .get("area")
-            .and_then(|a| a.get("value"))
-            .and_then(|v| v.get("bbox"))
-        {
-            call.insert("spatial".into(), json!({ "bbox": bbox, "crs": "EPSG:4326" }));
+        if let Some(bbox) = task_bbox(task) {
+            let crs = card_crs(&card);
+            call.insert("spatial".into(), request_spatial(&bbox, crs.as_deref()));
         }
         let mut params = serde_json::Map::new();
         if let Some(period) = task.get("time").and_then(|t| t.get("value")) {
