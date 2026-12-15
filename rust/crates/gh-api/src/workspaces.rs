@@ -367,9 +367,31 @@ pub fn connect(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiErr
 }
 
 /// The lease: a connector that stops heartbeating goes offline after [`LEASE_S`].
+///
+/// A heartbeat is also the connector's pull: whatever the project wants written on
+/// that computer comes back with it, and the connector confirms what it wrote by
+/// naming those paths in `synced` next time.
 pub fn heartbeat(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiError> {
-    let id = ws.get("id").and_then(Value::as_str).unwrap_or("");
-    let updated = update(store, id, |map| {
+    let id = ws.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let connected = ws
+        .get("node")
+        .and_then(|n| n.get("connectedAt"))
+        .and_then(Value::as_str)
+        .is_some();
+    if !connected {
+        return Err(ApiError::new(409, "not connected: the connector connects first"));
+    }
+    let synced: Vec<String> = body
+        .get("synced")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let updated = update(store, &id, |map| {
         let mut node = map.get("node").cloned().unwrap_or_else(|| json!({}));
         node["lastSeen"] = json!(now());
         if let Some(revision) = body.get("revision") {
@@ -379,11 +401,71 @@ pub fn heartbeat(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiE
             node["skills"] = skills.clone();
         }
         map.insert("node".into(), node);
-        if let Some(synced) = body.get("synced").and_then(Value::as_array) {
-            map.insert("synced".into(), json!(synced.len()));
+        // The connector's inventory: what the project may plan with.
+        if let Some(resources) = body.get("resources").and_then(Value::as_array) {
+            map.insert("resources".into(), json!(resources));
+        }
+        if !synced.is_empty() {
+            let remaining: Vec<Value> = map
+                .get("outbox")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter(|entry| {
+                            entry
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .map(|path| !synced.iter().any(|s| s == path))
+                                .unwrap_or(true)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            map.insert("outbox".into(), json!(remaining));
+            let total = map.get("synced").and_then(Value::as_u64).unwrap_or(0);
+            map.insert("synced".into(), json!(total + synced.len() as u64));
         }
     })?;
-    Ok(json!({ "ok": true, "workspace": updated.get("id"), "heartbeatS": 20 }))
+    let pull: Vec<Value> = updated
+        .get("outbox")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .take(20)
+                .map(|entry| json!({ "path": entry.get("path"), "ref": entry.get("ref") }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "heartbeat_s": 20,
+        "policy": updated.get("movement").cloned().unwrap_or(json!({})),
+        "pull": pull,
+    }))
+}
+
+/// `POST /api/workspaces/{id}/deliver`: put something in a local workspace's outbox
+/// for its connector to write. The connector pulls it on the next heartbeat.
+pub fn deliver(store: &Shared, id: &str, path: &str, reference: Value) -> Result<Value, ApiError> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err(ApiError::bad_request("path is required"));
+    }
+    update(store, id, |map| {
+        let mut outbox = map
+            .get("outbox")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // The same path twice is the same file: the newest entry replaces it.
+        outbox.retain(|entry| entry.get("path").and_then(Value::as_str) != Some(path));
+        outbox.push(json!({ "path": path, "ref": reference, "at": now() }));
+        if outbox.len() > 200 {
+            outbox.drain(..outbox.len() - 200);
+        }
+        map.insert("outbox".into(), json!(outbox));
+    })
 }
 
 pub fn remove(store: &Shared, id: &str) -> Result<(), ApiError> {

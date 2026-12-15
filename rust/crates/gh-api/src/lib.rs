@@ -95,6 +95,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/workspaces/{id}/lend", put(lend_workspace))
         .route("/api/workspaces/{id}/movement", put(move_policy))
         .route("/api/workspaces/{id}/concepts", put(concept_policy))
+        .route("/api/workspaces/{id}/deliver", post(deliver_workspace))
         .route("/api/workspaces/{id}/connect", post(connect_workspace))
         .route("/api/workspaces/{id}/heartbeat", post(heartbeat_workspace))
         .route("/api/reviews", get(list_reviews))
@@ -2401,6 +2402,30 @@ async fn concept_policy(
     let concept = body.get("concept").and_then(Value::as_str);
     workspaces::set_concept(&store, &id, resource, concept)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// `POST /api/workspaces/{id}/deliver`: queue a file for a local workspace's
+/// connector. The owner asks for it; the connector writes it on its next pull.
+async fn deliver_workspace(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let ws = owned_workspace(&store, &user, &id)?;
+    if ws.get("kind").and_then(Value::as_str) != Some("local") {
+        return Err(ApiError::bad_request("only a local workspace has an outbox"));
+    }
+    let path = body.get("path").and_then(Value::as_str).unwrap_or("");
+    let reference = body.get("ref").cloned().unwrap_or(Value::Null);
+    let updated = workspaces::deliver(&store, &id, path, reference)?;
+    let pending = updated
+        .get("outbox")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    Ok(Json(json!({ "ok": true, "pending": pending })))
 }
 
 /// `POST /api/workspaces/{id}/connect`: the connector says where it is.

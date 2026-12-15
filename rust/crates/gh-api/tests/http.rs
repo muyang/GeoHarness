@@ -2561,6 +2561,12 @@ async fn a_local_workspace_hands_back_a_token_once_and_never_again() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
+    // A connector introduces itself first; only then does a heartbeat keep a lease.
+    let mut hello = with_cookie("POST", &format!("/api/workspaces/{id}/connect"), "", Some(serde_json::json!({ "endpoint": "http://127.0.0.1:9" })));
+    hello.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    let (status, _, body) = send(&f.app, hello).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
     let mut beat = with_cookie("POST", &format!("/api/workspaces/{id}/heartbeat"), "", Some(serde_json::json!({ "revision": 3 })));
     beat.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
     let (status, _, body) = send(&f.app, beat).await;
@@ -2606,4 +2612,66 @@ async fn deleting_a_workspace_clears_the_projects_main() {
     assert_eq!(status, StatusCode::OK);
     let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &cookie, None)).await;
     assert_eq!(list["workspaces"].as_array().unwrap().len(), 0, "{list}");
+}
+
+#[tokio::test]
+async fn a_connector_connects_pulls_what_is_queued_and_confirms_it() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let call = |method: &str, path: &str, payload: Value| {
+        let mut request = with_cookie(method, path, "", Some(payload));
+        request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        request
+    };
+
+    // A heartbeat before the connector has introduced itself is not a lease.
+    let (status, _, body) = send(&f.app, call("POST", &format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, _, body) = send(
+        &f.app,
+        call("POST", &format!("/api/workspaces/{id}/connect"), serde_json::json!({
+            "endpoint": "http://127.0.0.1:9911", "folder": "/tmp/ws", "host": "laptop", "revision": 1
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["layout"], "geoharness.workspace/1");
+
+    // The owner queues a report; the connector's heartbeat carries it back.
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/workspaces/{id}/deliver"), &cookie, Some(serde_json::json!({
+            "path": "reports/flood.html", "ref": { "kind": "report", "id": "run_1" }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pending"], 1);
+
+    let (status, _, beat) = send(&f.app, call("POST", &format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({ "revision": 2 }))).await;
+    assert_eq!(status, StatusCode::OK, "{beat}");
+    assert_eq!(beat["pull"][0]["path"], "reports/flood.html");
+    assert_eq!(beat["pull"][0]["ref"]["kind"], "report");
+
+    // Confirming the write empties the outbox, and the count of synced files grows.
+    let (_, _, beat) = send(&f.app, call("POST", &format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({
+        "synced": ["reports/flood.html"]
+    }))).await;
+    assert_eq!(beat["pull"].as_array().unwrap().len(), 0, "{beat}");
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &cookie, None)).await;
+    let ws = &list["workspaces"][0];
+    assert_eq!(ws["synced"], 1, "{ws}");
+    assert_eq!(ws["pending"], 0);
+    assert_eq!(ws["node"]["online"], true);
+    assert_eq!(ws["node"]["revision"], 2);
 }
