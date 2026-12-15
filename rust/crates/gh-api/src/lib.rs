@@ -50,6 +50,8 @@ pub mod store;
 pub mod sweep;
 pub mod validator;
 pub mod carddemo;
+pub mod uploads;
+pub mod workflows;
 pub mod workspaces;
 pub mod value;
 
@@ -93,6 +95,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/runs/{id}/publish", post(publish_run))
         .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/projects/{id}/settings", get(get_project_settings).put(put_project_settings))
+        .route("/api/workflows", post(create_workflow))
+        .route("/api/uploads", post(upload_data))
+        .route("/api/me/usage", get(my_usage))
         .route("/api/projects/{id}/members", post(add_member))
         .route("/api/projects/{id}/members/{member}", delete(remove_member))
         .route("/api/workspaces/{id}", delete(delete_workspace))
@@ -2402,6 +2407,117 @@ fn parse_time(text: &str) -> Option<i64> {
         .map(|at| at.timestamp_millis())
 }
 
+
+/// The account's plan: an admin is Team, anyone else Free unless set.
+fn plan_of(user: &gh_core::User) -> &'static str {
+    match user.plan.as_deref() {
+        Some("pro") => "pro",
+        Some("team") => "team",
+        Some("free") => "free",
+        _ if user.role == gh_core::Role::Admin => "team",
+        _ => "free",
+    }
+}
+
+fn plan_limits(tier: &str) -> Value {
+    match tier {
+        "pro" => json!({ "storageMB": 20480, "cloudWorkspaces": 20, "localWorkspaces": 10, "runsPerDay": 500, "concurrentJobs": 3, "parallelItems": 4, "retentionDays": 365, "uploadMB": 200, "projectMembers": 10 }),
+        "team" => json!({ "storageMB": 102400, "cloudWorkspaces": 100, "localWorkspaces": 50, "runsPerDay": 3000, "concurrentJobs": 8, "parallelItems": 8, "retentionDays": 0, "uploadMB": 500, "projectMembers": 100 }),
+        _ => json!({ "storageMB": 1024, "cloudWorkspaces": 2, "localWorkspaces": 2, "runsPerDay": 50, "concurrentJobs": 1, "parallelItems": 2, "retentionDays": 30, "uploadMB": 30, "projectMembers": 3 }),
+    }
+}
+
+/// `GET /api/me/usage`: what the account uses against its plan.
+async fn my_usage(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let tier = plan_of(&user);
+    let since = now_millis() - 86_400_000;
+    let state = store.lock();
+    let runs_today = state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter(|r| r.get("userId").and_then(Value::as_str) == Some(user.id.as_str()))
+                .filter(|r| {
+                    r.get("createdAt")
+                        .and_then(Value::as_str)
+                        .and_then(parse_time)
+                        .map(|at| at > since)
+                        .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let list = state
+        .extra
+        .get("workspaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mine: Vec<&Value> = list
+        .iter()
+        .filter(|w| w.get("ownerId").and_then(Value::as_str) == Some(user.id.as_str()))
+        .collect();
+    let cloud = mine.iter().filter(|w| w.get("kind").and_then(Value::as_str) == Some("cloud")).count();
+    let local = mine.iter().filter(|w| w.get("kind").and_then(Value::as_str) == Some("local")).count();
+    drop(state);
+    let mut bytes = 0u64;
+    for ws in &mine {
+        if ws.get("kind").and_then(Value::as_str) != Some("cloud") {
+            continue;
+        }
+        let id = ws.get("id").and_then(Value::as_str).unwrap_or("");
+        bytes += dir_size(&workspaces::workspace_dir(id));
+    }
+    let tiers = ["free", "pro", "team"];
+    let names = [("free", "Free", "免费版", "free", "免费"), ("pro", "Pro", "专业版", "paid, per user", "付费，按用户"), ("team", "Team", "团队版", "paid, per organisation", "付费，按机构")];
+    let plans: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|(key, en, zh, price_en, price_zh)| {
+            (
+                key.to_string(),
+                json!({
+                    "name": { "en": en, "zh-CN": zh },
+                    "price": { "en": price_en, "zh-CN": price_zh },
+                    "limits": plan_limits(key),
+                }),
+            )
+        })
+        .collect();
+    let _ = tiers;
+    let current = names.iter().find(|(key, ..)| *key == tier).copied().unwrap_or(names[0]);
+    Ok(Json(json!({
+        "plan": tier,
+        "name": { "en": current.1, "zh-CN": current.2 },
+        "price": { "en": current.3, "zh-CN": current.4 },
+        "limits": plan_limits(tier),
+        "used": {
+            "runsToday": runs_today,
+            "jobs": 0,
+            "storageMB": ((bytes as f64 / 1e6).round() * 10.0) / 10.0,
+            "cloudWorkspaces": cloud,
+            "localWorkspaces": local,
+        },
+        "plans": plans,
+    })))
+}
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            total += dir_size(&entry.path());
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
 /// `GET /api/projects/{id}/settings`.
 async fn get_project_settings(
     State(store): State<Shared>,
@@ -2502,6 +2618,72 @@ async fn put_project_settings(
             .ok_or_else(|| ApiError::not_found("unknown project"))?
     };
     Ok(Json(project_settings(&store, &project)))
+}
+
+
+
+/// `POST /api/uploads`: data the user brings becomes a local data card.
+async fn upload_data(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref())
+        .ok_or_else(ApiError::unauthorized)?;
+    let project_header = headers
+        .get("x-gh-project")
+        .and_then(|value| value.to_str().ok());
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header,
+        gh_core::ProjectRole::Editor,
+    )?;
+    let workspace = project.workspace_id.as_deref().filter(|id| {
+        workspaces::find(&store, id)
+            .map(|w| w.get("kind").and_then(Value::as_str) == Some("cloud"))
+            .unwrap_or(false)
+    });
+    let (card, checks) = uploads::make(&store, &user, &body, workspace)?;
+    let checked = cards::check_card(&card);
+    let Some(card) = checked.card else {
+        let messages: Vec<String> = checked.checks.iter().map(|c| c.message.clone()).collect();
+        return Err(ApiError::bad_request(messages.join("; ")));
+    };
+    let id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut state = store.lock();
+    state.user_cards.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
+    state.user_cards.push(card.clone());
+    state.ownership.insert(
+        id,
+        gh_store::Ownership {
+            user_id: user.id.clone(),
+            project_id: project.id.clone(),
+        },
+    );
+    store.save(&state)?;
+    Ok(Json(json!({ "card": card, "checks": checks })))
+}
+
+/// `POST /api/workflows`: save what is on the canvas as a workflow card.
+async fn create_workflow(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref())
+        .ok_or_else(ApiError::unauthorized)?;
+    let project_header = headers
+        .get("x-gh-project")
+        .and_then(|value| value.to_str().ok());
+    let project = auth::require_project(
+        &store,
+        &user,
+        project_header,
+        gh_core::ProjectRole::Editor,
+    )?;
+    let body = workflows::create(&store, &user, &project, &body)?;
+    Ok(Json(body))
 }
 
 /// `POST /api/projects/{id}/members`: an owner adds someone, by user name.

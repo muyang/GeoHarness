@@ -3010,3 +3010,78 @@ async fn a_card_preview_never_calls_a_node_the_card_does_not_name() {
     assert_eq!(body["bbox"], serde_json::json!([114.2, 30.5, 114.4, 30.66]));
     assert_eq!(body["geojsonKind"], "data");
 }
+
+#[tokio::test]
+async fn the_canvas_saves_as_a_workflow_card_with_its_ports() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/workflows", &cookie, Some(serde_json::json!({
+            "name": "Flood exposure by district",
+            "steps": [
+                { "id": "s1", "cardId": "gc:data/s1-flood-mask", "inputs": {}, "params": {} },
+                { "id": "s2", "cardId": "gc:operator/choropleth", "inputs": { "zones": "step:s0.zones", "values": "step:s1.port" }, "params": {} }
+            ]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card = &body["card"];
+    assert_eq!(card["type"], "workflow");
+    assert_eq!(card["status"], "draft");
+    assert!(card["id"].as_str().unwrap().starts_with("gc:workflow/"));
+    // `task:area` was not a step in the selection: it became the workflow's own input.
+    let inputs = card["workflow"]["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0]["name"], "zones");
+    // The last step's outputs are the workflow's outputs.
+    assert!(!card["workflow"]["outputs"].as_array().unwrap().is_empty(), "{card}");
+    assert!(body["valid"].is_boolean());
+    assert!(body["issues"].is_number());
+}
+
+#[tokio::test]
+async fn an_uploaded_geojson_becomes_a_local_data_card() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let _project = a_project(&cookie, &f.app, "Nairobi").await;
+    let geojson = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{"name":"a"},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}},
+        {"type":"Feature","properties":{"name":"b"},"geometry":{"type":"Point","coordinates":[36.83,-1.28]}}
+    ]}"#;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "Nairobi clinics", "semantic": "facility.hospital",
+            "filename": "clinics.geojson", "content": geojson
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["card"]["id"].as_str().unwrap().starts_with("gc:data/upload."), "{body}");
+    assert_eq!(body["card"]["invocable"]["outputs"][0]["geometry"], "point");
+    assert_eq!(body["card"]["discoverable"]["coverage"]["bbox"], serde_json::json!([36.82, -1.29, 36.83, -1.28]));
+    assert!(body["checks"][0].as_str().unwrap().contains("2 point features"), "{body}");
+}
+
+#[tokio::test]
+async fn usage_reports_the_plan_and_what_was_used() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/me/usage", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["plan"].is_string(), "{body}");
+    assert_eq!(body["used"]["localWorkspaces"], 1);
+    assert_eq!(body["used"]["cloudWorkspaces"], 0);
+    assert!(body["used"]["storageMB"].is_number());
+    assert!(body["limits"]["uploadMB"].is_number());
+    assert!(body["plans"]["free"]["limits"]["runsPerDay"].is_number());
+}
