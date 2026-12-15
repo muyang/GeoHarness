@@ -3485,3 +3485,47 @@ async fn submit_needs_a_pre_release_first() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(body["error"].as_str().unwrap().contains("pre-release"), "{body}");
 }
+
+#[tokio::test]
+async fn a_move_is_approved_only_when_the_card_asks_for_it() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &owner, Some(serde_json::json!({
+            "name": "Roads", "semantic": "network.road", "filename": "r.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[114.3,30.58],[114.32,30.59]]}}]}"#
+        }))),
+    )
+    .await;
+    let id = created["card"]["id"].as_str().unwrap().to_string();
+    let encoded = id.replace('/', "%2F").replace(':', "%3A");
+    // Default policy is open: nothing to approve.
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/movement/grants", &owner, Some(serde_json::json!({ "cardId": id, "to": "ggpg", "scope": "always" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("no approval is needed"), "{body}");
+
+    // Ask me, then approve.
+    send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "ask" })))).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/movement/grants", &owner, Some(serde_json::json!({ "cardId": id, "to": "ggpg", "scope": "always", "note": "flood study" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let grant_id = body["grant"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["grant"]["toName"], "ggpg");
+    assert_eq!(body["grant"]["active"], true);
+
+    let (_, _, listed) = send(&f.app, with_cookie("GET", "/api/movement/grants", &owner, None)).await;
+    assert_eq!(listed["grants"].as_array().unwrap().len(), 1, "{listed}");
+
+    let (status, _, revoked) = send(&f.app, with_cookie("DELETE", &format!("/api/movement/grants/{grant_id}"), &owner, None)).await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    assert_eq!(revoked["grant"]["active"], false);
+    assert!(revoked["grant"]["revokedAt"].is_string());
+}

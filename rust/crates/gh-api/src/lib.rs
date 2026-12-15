@@ -81,6 +81,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/{id}/demo", get(card_demo))
         .route("/api/cards/{id}/preview", get(card_preview))
         .route("/api/cards/{id}/movement", put(set_card_movement))
+        .route("/api/movement/grants", get(list_grants).post(add_grant))
+        .route("/api/movement/grants/{id}", delete(revoke_grant))
         .route("/api/cards/{id}/prerelease", post(prerelease_card))
         .route("/api/cards/{id}/submit", post(submit_card))
         .route("/api/nodes", get(list_nodes))
@@ -3917,6 +3919,217 @@ async fn set_card_movement(
         store.save(&state)?;
     }
     Ok(Json(json!({ "id": id, "policy": policy })))
+}
+
+
+// ── movement approvals: the grants an "ask me" card collects ────────────
+
+fn grants_of(store: &Shared) -> Vec<Value> {
+    store
+        .lock()
+        .extra
+        .get("grants")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Who owns a card's movement decision: the card's owner, or an admin for a card
+/// nobody owns (platform and peer data). Returns the error a caller should get.
+fn movement_decider(store: &Shared, card: &Value, user: &gh_core::User) -> Result<(), ApiError> {
+    let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+    let owner = {
+        let state = store.lock();
+        state.ownership.get(id).map(|o| o.user_id.clone())
+    };
+    match owner {
+        Some(owner) if owner != user.id => Err(ApiError::new(403, "only the owner of this data decides how it moves")),
+        Some(_) => Ok(()),
+        None if user.role != gh_core::Role::Admin => {
+            Err(ApiError::new(403, "only an administrator decides how platform and peer data moves"))
+        }
+        None => Ok(()),
+    }
+}
+
+fn grant_view(store: &Shared, grant: &Value, viewer: &gh_core::User) -> Value {
+    let card_id = grant.get("cardId").and_then(Value::as_str).unwrap_or("");
+    let card = card_named(store, card_id);
+    let name = card
+        .as_ref()
+        .and_then(|c| c.pointer("/discoverable/name/en").and_then(Value::as_str))
+        .unwrap_or(card_id);
+    let owner = card.as_ref().map(|c| {
+        let card_id = c.get("id").and_then(Value::as_str).unwrap_or("");
+        let state = store.lock();
+        state.ownership.get(card_id).map(|o| o.user_id.clone())
+    }).unwrap_or(None);
+    let to = grant.get("to").and_then(Value::as_str).unwrap_or("");
+    let node_name = match to {
+        "*" => "any node".to_string(),
+        "geoharness" => "GeoHarness (results shown here)".to_string(),
+        other => other.to_string(),
+    };
+    json!({
+        "id": grant.get("id"),
+        "cardId": card_id,
+        "card": { "en": name },
+        "to": to,
+        "toName": node_name,
+        "scope": grant.get("scope"),
+        "projectId": grant.get("projectId"),
+        "by": grant.get("by"),
+        "byName": grant.get("byName"),
+        "at": grant.get("at"),
+        "note": grant.get("note"),
+        "revokedAt": grant.get("revokedAt"),
+        "active": grant.get("revokedAt").is_none(),
+        "mine": owner.as_deref() == Some(viewer.id.as_str()) || user_is(grant, viewer),
+    })
+}
+
+fn user_is(grant: &Value, user: &gh_core::User) -> bool {
+    grant.get("by").and_then(Value::as_str) == Some(user.id.as_str())
+}
+
+fn may_manage(store: &Shared, grant: &Value, user: &gh_core::User) -> bool {
+    if user_is(grant, user) {
+        return true;
+    }
+    let card_id = grant.get("cardId").and_then(Value::as_str).unwrap_or("");
+    let owner = {
+        let state = store.lock();
+        state.ownership.get(card_id).map(|o| o.user_id.clone())
+    };
+    match owner {
+        Some(owner) => owner == user.id,
+        None => user.role == gh_core::Role::Admin,
+    }
+}
+
+/// `GET /api/movement/grants`: the approvals this person may see and manage.
+async fn list_grants(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let list = grants_of(&store);
+    let mut views: Vec<Value> = list
+        .iter()
+        .filter(|g| may_manage(&store, g, &user))
+        .map(|g| grant_view(&store, g, &user))
+        .collect();
+    views.reverse();
+    views.truncate(200);
+    Ok(Json(json!({ "grants": views })))
+}
+
+/// `POST /api/movement/grants`: approve one move of a card whose policy is "ask me".
+async fn add_grant(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let card_id = body.get("cardId").and_then(Value::as_str).unwrap_or("").to_string();
+    let card = card_named(&store, &card_id).ok_or_else(|| ApiError::not_found("unknown card"))?;
+    if card.get("type").and_then(Value::as_str) != Some("data") {
+        return Err(ApiError::bad_request("only data has a movement policy"));
+    }
+    movement_decider(&store, &card, &user)?;
+    // A move is approved only when it is actually asked for.
+    let policy = {
+        let state = store.lock();
+        state
+            .extra
+            .get("movement")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(&card_id))
+            .and_then(Value::as_str)
+            .unwrap_or("open")
+            .to_string()
+    };
+    if policy != "ask" {
+        return Err(ApiError::new(
+            409,
+            if policy == "stay" {
+                "this data stays on its node: change its policy to \"ask me\" before approving a move"
+            } else {
+                "this data may already be copied: no approval is needed"
+            },
+        ));
+    }
+    let scope = body.get("scope").and_then(Value::as_str).unwrap_or("");
+    if !matches!(scope, "once" | "project" | "always") {
+        return Err(ApiError::bad_request("scope must be once, project or always"));
+    }
+    let to = body.get("to").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if to.is_empty() {
+        return Err(ApiError::bad_request("to (a node) is required"));
+    }
+    let project = if scope == "project" {
+        Some(auth::require_project(
+            &store,
+            &user,
+            project_header(&headers),
+            gh_core::ProjectRole::Editor,
+        )?)
+    } else {
+        None
+    };
+    let id = gh_core::new_id("gr");
+    let grant = json!({
+        "id": id,
+        "cardId": card_id,
+        "to": to,
+        "scope": scope,
+        "projectId": project.as_ref().map(|p| p.id.clone()),
+        "by": user.id,
+        "byName": user.name,
+        "at": gh_core::now_iso(),
+        "note": body.get("note").and_then(Value::as_str).map(|n| n.chars().take(300).collect::<String>()),
+        "uses": [],
+    });
+    {
+        let mut state = store.lock();
+        state
+            .extra
+            .entry("grants".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("grants is an array")
+            .push(grant.clone());
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "grant": grant_view(&store, &grant, &user) })))
+}
+
+/// `DELETE /api/movement/grants/{id}`: revoke an approval.
+async fn revoke_grant(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let mut state = store.lock();
+    let list = state
+        .extra
+        .entry("grants".to_string())
+        .or_insert_with(|| json!([]));
+    let Some(list) = list.as_array_mut() else {
+        return Err(ApiError::not_found("unknown approval"));
+    };
+    let Some(position) = list.iter().position(|g| g.get("id").and_then(Value::as_str) == Some(id.as_str())) else {
+        return Err(ApiError::not_found("unknown approval"));
+    };
+    if !may_manage(&store, &list[position], &user) {
+        return Err(ApiError::not_found("unknown approval"));
+    }
+    list[position]["revokedAt"] = json!(gh_core::now_iso());
+    let grant = list[position].clone();
+    store.save(&state)?;
+    drop(state);
+    Ok(Json(json!({ "grant": grant_view(&store, &grant, &user) })))
 }
 
 /// `POST /api/cards/{id}/prerelease`: try the card once in a sandbox before
