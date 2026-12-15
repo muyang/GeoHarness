@@ -38,7 +38,7 @@ fn card_of(store: &Shared, id: &str) -> Option<Value> {
 
 /// `resultGeojson(run)`: the map result — a geojson with numeric values if any,
 /// else the last geojson with features.
-fn result_geojson(run: &Value) -> Option<(Value, String, String)> {
+pub(crate) fn result_geojson(run: &Value) -> Option<(Value, String, String)> {
     let evidence = run.get("evidence").and_then(Value::as_array)?;
     let mut any: Option<(Value, String, String)> = None;
     for e in evidence.iter().rev() {

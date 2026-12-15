@@ -1158,3 +1158,462 @@ pub fn accept_run(
     let _ = post_event(store, project_id, id, "status", &format!("accepted run {run_id}"), &user.id);
     Ok(view(store, &updated, user))
 }
+
+// ── merging part results ────────────────────────────────────────────────
+
+fn zone_key(props: &Value) -> String {
+    for key in ["id", "zone_id", "name_en", "name", "region"] {
+        if let Some(text) = props.get(key) {
+            if let Some(s) = text.as_str() {
+                return s.to_string();
+            }
+            if text.is_number() {
+                return text.to_string();
+            }
+        }
+    }
+    "?".into()
+}
+
+fn zone_label(props: &Value) -> String {
+    for key in ["name_en", "name", "region", "id"] {
+        if let Some(s) = props.get(key).and_then(Value::as_str) {
+            return s.to_string();
+        }
+    }
+    "?".into()
+}
+
+/// The run a part's result comes from: accepted, or (with `include: latest`) its
+/// latest finished one.
+fn part_run(store: &Shared, part: &Value, include_latest: bool) -> Option<Value> {
+    let run_id = if include_latest {
+        part.get("runs")
+            .and_then(Value::as_array)
+            .and_then(|runs| {
+                runs.iter()
+                    .rev()
+                    .find(|r| matches!(r.get("status").and_then(Value::as_str), Some("succeeded") | Some("accepted")))
+                    .and_then(|r| r.get("runId").and_then(Value::as_str))
+                    .map(str::to_string)
+            })?
+    } else {
+        part.get("acceptedRunId").and_then(Value::as_str)?.to_string()
+    };
+    let state = store.lock();
+    state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .and_then(|runs| runs.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(run_id.as_str())).cloned())
+}
+
+/// `POST /api/board/{id}/merge`: join the parts' results into one version.
+pub fn merge_results(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    body: &Value,
+) -> Result<(Value, Value), ApiError> {
+    let mut tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    if tasks[index].get("parentId").is_some() {
+        return Err(ApiError::bad_request("merge the whole task, not a part"));
+    }
+    let root = tasks[index].clone();
+    let children: Vec<Value> = tasks
+        .iter()
+        .filter(|t| t.get("parentId").and_then(Value::as_str) == Some(id))
+        .cloned()
+        .collect();
+    let parts: Vec<Value> = if children.is_empty() { vec![root.clone()] } else { children };
+    let include_latest = body.get("include").and_then(Value::as_str) == Some("latest");
+    let usable: Vec<(Value, Value, Vec<Value>)> = parts
+        .iter()
+        .filter_map(|part| {
+            let run = part_run(store, part, include_latest)?;
+            let (geojson, _step, _port) = crate::publish_result::result_geojson(&run)?;
+            let features: Vec<Value> = geojson
+                .get("features")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| f.pointer("/properties/value").and_then(Value::as_f64).is_some())
+                .collect();
+            Some((part.clone(), run, features))
+        })
+        .collect();
+    if usable.is_empty() {
+        return Err(ApiError::new(
+            409,
+            if include_latest {
+                "no part has a finished run yet"
+            } else {
+                "no part is accepted yet: accept the runs to merge (or merge the latest runs)"
+            },
+        ));
+    }
+    // Parts split by year or by parameter are a series; by place (or by hand) they
+    // are joined, and a zone two parts disagree on is a conflict.
+    let series = usable.len() > 1
+        && usable.iter().all(|(part, _, _)| {
+            matches!(
+                part.pointer("/split/by").and_then(Value::as_str),
+                Some("year") | Some("param")
+            )
+        });
+    let mut keys: Vec<String> = Vec::new();
+    for (_, _, features) in &usable {
+        for f in features {
+            let key = zone_key(f.pointer("/properties").unwrap_or(&Value::Null));
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    let labels: Vec<String> = usable
+        .iter()
+        .map(|(part, _, _)| {
+            part.pointer("/split/value")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| part.get("title").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| "?".into())
+        })
+        .collect();
+    let previous = tasks[index]
+        .get("merges")
+        .and_then(Value::as_array)
+        .and_then(|m| m.last())
+        .cloned();
+    let resolve = body.get("resolve").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut conflicts: Vec<Value> = Vec::new();
+    let mut merged_features: Vec<Value> = Vec::new();
+    for key in &keys {
+        let have: Vec<usize> = usable
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, feats))| {
+                feats
+                    .iter()
+                    .any(|f| zone_key(f.pointer("/properties").unwrap_or(&Value::Null)) == *key)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if have.is_empty() {
+            continue;
+        }
+        let feature_of = |i: usize| -> Option<&Value> {
+            usable[i].2.iter().find(|f| zone_key(f.pointer("/properties").unwrap_or(&Value::Null)) == *key)
+        };
+        if series {
+            let values: Vec<Value> = usable
+                .iter()
+                .map(|(_, _, feats)| {
+                    feats
+                        .iter()
+                        .find(|f| zone_key(f.pointer("/properties").unwrap_or(&Value::Null)) == *key)
+                        .and_then(|f| f.pointer("/properties/value").cloned())
+                        .unwrap_or(Value::Null)
+                })
+                .collect();
+            let last = have.last().copied().unwrap_or(0);
+            let Some(f) = feature_of(last) else { continue };
+            let props = f.get("properties").cloned().unwrap_or(json!({}));
+            merged_features.push(json!({
+                "type": "Feature",
+                "geometry": f.get("geometry").cloned().unwrap_or(Value::Null),
+                "properties": {
+                    "id": key,
+                    "name": zone_label(&props),
+                    "value": values.iter().rev().find(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
+                    "series": values,
+                    "periods": labels,
+                    "merged_from": have.iter().map(|i| usable[*i].0.get("id").cloned().unwrap_or(Value::Null)).collect::<Vec<_>>(),
+                },
+            }));
+            continue;
+        }
+        let values: Vec<(usize, f64)> = have
+            .iter()
+            .filter_map(|i| feature_of(*i).and_then(|f| f.pointer("/properties/value").and_then(Value::as_f64)).map(|v| (*i, v)))
+            .collect();
+        let first_value = values.first().map(|(_, v)| *v).unwrap_or(f64::NAN);
+        let differ = values
+            .iter()
+            .any(|(_, v)| ((v - first_value).abs()) > 1e-9 * first_value.abs().max(1.0));
+        let mut chosen = values.first().map(|(i, _)| *i).unwrap_or(have[0]);
+        if differ {
+            if let Some(pick) = resolve.get(key).and_then(Value::as_str) {
+                if let Some((i, _)) = values
+                    .iter()
+                    .find(|(i, _)| usable[*i].0.get("id").and_then(Value::as_str) == Some(pick))
+                {
+                    chosen = *i;
+                }
+            }
+            let chosen_task = usable[chosen].0.get("id").cloned().unwrap_or(Value::Null);
+            conflicts.push(json!({
+                "zone": key,
+                "name": zone_label(&usable[chosen].2.iter().find(|f| zone_key(f.pointer("/properties").unwrap_or(&Value::Null)) == *key).and_then(|f| f.get("properties")).unwrap_or(&Value::Null)),
+                "values": values.iter().map(|(i, v)| json!({ "taskId": usable[*i].0.get("id"), "label": labels[*i], "value": v })).collect::<Vec<_>>(),
+                "chosen": chosen_task,
+            }));
+        }
+        let Some(f) = feature_of(chosen) else { continue };
+        let mut props = f.get("properties").cloned().unwrap_or(json!({}));
+        props["merged_from"] = usable[chosen].0.get("id").cloned().unwrap_or(Value::Null);
+        if differ {
+            props["conflict"] = json!(values.len());
+        }
+        merged_features.push(json!({
+            "type": "Feature",
+            "geometry": f.get("geometry").cloned().unwrap_or(Value::Null),
+            "properties": props,
+        }));
+    }
+    // What changed since the previous version, if there was one.
+    let previous_version = previous.as_ref().and_then(|m| m.get("v")).and_then(Value::as_u64).unwrap_or(0);
+    let changed: Option<usize> = if previous_version > 0 {
+        let old = read_merge(store, id, previous_version);
+        old.and_then(|old| old.get("features").and_then(Value::as_array).cloned()).map(|before| {
+            merged_features
+                .iter()
+                .filter(|f| {
+                    let key = zone_key(f.pointer("/properties").unwrap_or(&Value::Null));
+                    let value = f.pointer("/properties/value").cloned().unwrap_or(Value::Null);
+                    !before.iter().any(|b| {
+                        zone_key(b.pointer("/properties").unwrap_or(&Value::Null)) == key
+                            && b.pointer("/properties/value") == Some(&value)
+                    })
+                })
+                .count()
+        })
+    } else {
+        None
+    };
+    let version = previous_version + 1;
+    let fc = json!({ "type": "FeatureCollection", "features": merged_features });
+    // Beside the store, not in a global data directory: a store and its merged
+    // versions are one unit, and two stores on one machine must not write into
+    // each other's versions (which is exactly what a test caught).
+    let dir = merge_dir(store).join(id);
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError::new(500, e.to_string()))?;
+    std::fs::write(dir.join(format!("v{version}.geojson")), serde_json::to_vec(&fc).unwrap_or_default())
+        .map_err(|e| ApiError::new(500, e.to_string()))?;
+    let now = now();
+    let plan_id = head_plan_id(&root)
+        .or_else(|| usable.first().and_then(|(part, _, _)| head_plan_id(part)));
+    let run_id = gh_core::new_id("run");
+    let run = json!({
+        "id": run_id,
+        "taskId": root.get("taskId"),
+        "planId": plan_id,
+        "status": "succeeded",
+        "acceptance": {},
+        "createdAt": now,
+        "userId": user.id,
+        "projectId": project_id,
+        "label": format!("{} · merged v{version}", root.get("title").and_then(Value::as_str).unwrap_or("task")),
+        "evidence": [{
+            "stepId": "merge",
+            "cardId": "gc:operator/merge-parts",
+            "version": version.to_string(),
+            "nodeId": root.get("coordinator").cloned().unwrap_or(json!("geoharness")),
+            "status": "ok",
+            "startedAt": now,
+            "finishedAt": now,
+            "checks": [{
+                "name": "merge",
+                "ok": true,
+                "detail": format!("{} part(s) → {} zones{}", usable.len(), merged_features.len(), if series { ", as a series" } else { "" }),
+            }],
+            "outputs": { "zones": { "uri": format!("merge://{id}/v{version}"), "summary": format!("{} zones merged from {} parts", merged_features.len(), usable.len()), "geojson": fc, "file": format!("/api/board/{id}/merges/{version}") } },
+        }],
+    });
+    {
+        let mut state = store.lock();
+        let runs = state.extra.entry("runs".to_string()).or_insert_with(|| json!([]));
+        if let Some(list) = runs.as_array_mut() {
+            list.push(run.clone());
+        }
+        store.save(&state)?;
+    }
+    let merge = json!({
+        "v": version,
+        "at": now,
+        "by": user.id,
+        "mode": if series { "series" } else { "union" },
+        "parts": usable.iter().map(|(part, run, _)| json!({
+            "taskId": part.get("id"),
+            "runId": run.get("id"),
+            "label": part.pointer("/split/value").and_then(Value::as_str).or_else(|| part.get("title").and_then(Value::as_str)),
+        })).collect::<Vec<_>>(),
+        "zones": merged_features.len(),
+        "conflicts": conflicts,
+        "changed": changed,
+        "runId": run_id,
+    });
+    if let Some(index) = find_task(&tasks, id) {
+        let merges = tasks[index].get_mut("merges").and_then(Value::as_array_mut);
+        match merges {
+            Some(list) => list.push(merge.clone()),
+            None => {
+                tasks[index]["merges"] = json!([merge]);
+            }
+        }
+        tasks[index]["updatedAt"] = json!(now);
+    }
+    let children_all_done = tasks
+        .iter()
+        .filter(|t| t.get("parentId").and_then(Value::as_str) == Some(id))
+        .all(|t| t.get("status").and_then(Value::as_str) == Some("done"));
+    if tasks.iter().any(|t| t.get("parentId").and_then(Value::as_str) == Some(id)) && children_all_done {
+        if let Some(index) = find_task(&tasks, id) {
+            tasks[index]["status"] = json!("done");
+        }
+    }
+    let updated = find_task(&tasks, id).map(|i| tasks[i].clone());
+    save_board(store, tasks)?;
+    let _ = post_event(store, project_id, id, "merge", &format!("merged v{version}: {} zones from {} parts", merged_features.len(), usable.len()), &user.id);
+    Ok((merge, updated.map(|t| view(store, &t, user)).unwrap_or(Value::Null)))
+}
+
+fn merge_dir(store: &Shared) -> std::path::PathBuf {
+    store
+        .path
+        .parent()
+        .map(|dir| dir.join("merges"))
+        .unwrap_or_else(|| std::path::PathBuf::from("merges"))
+}
+
+pub fn read_merge(store: &Shared, id: &str, version: u64) -> Option<Value> {
+    let path = merge_dir(store).join(id).join(format!("v{version}.geojson"));
+    std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn run_with(run_id: &str, values: &[(&str, f64)]) -> Value {
+        let features: Vec<Value> = values
+            .iter()
+            .map(|(zone, value)| {
+                json!({
+                    "type": "Feature",
+                    "geometry": { "type": "Point", "coordinates": [0.0, 0.0] },
+                    "properties": { "id": zone, "value": value }
+                })
+            })
+            .collect();
+        json!({
+            "id": run_id, "taskId": "t1", "planId": "p1", "status": "succeeded",
+            "evidence": [{
+                "stepId": "s1", "cardId": "gc:operator/x", "version": "1", "nodeId": "n1", "status": "ok",
+                "outputs": { "zones": { "geojson": { "type": "FeatureCollection", "features": features } } }
+            }]
+        })
+    }
+
+    fn store_with(tasks: Vec<Value>, runs: Vec<Value>) -> (crate::store::Shared, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = gh_store::State::fresh();
+        state.extra.insert("boardTasks".to_string(), Value::Array(tasks));
+        state.extra.insert("runs".to_string(), Value::Array(runs));
+        let shared = Arc::new(crate::store::SharedState::new(state, dir.path().join("s.json")));
+        (shared, dir)
+    }
+
+    fn user() -> gh_core::User {
+        gh_core::User {
+            id: "u1".into(),
+            name: "ann".into(),
+            password_hash: String::new(),
+            role: gh_core::Role::Member,
+            created_at: now(),
+            plan: None,
+        }
+    }
+
+    fn task(id: &str, parent: Option<&str>, title: &str, accepted: Option<&str>, runs: Vec<Value>) -> Value {
+        let mut t = json!({
+            "id": id, "projectId": "p1", "title": title, "status": "open",
+            "versions": [], "runs": runs,
+        });
+        if let Some(parent) = parent {
+            t["parentId"] = json!(parent);
+        }
+        if let Some(run) = accepted {
+            t["acceptedRunId"] = json!(run);
+        }
+        t
+    }
+
+    #[test]
+    fn merging_parts_joins_their_zones_and_reports_conflicts() {
+        let (store, _dir) = store_with(
+            vec![
+                task("root", None, "Flood", None, vec![]),
+                task("a", Some("root"), "North", Some("r1"), vec![json!({ "runId": "r1", "status": "succeeded" })]),
+                task("b", Some("root"), "South", Some("r2"), vec![json!({ "runId": "r2", "status": "succeeded" })]),
+            ],
+            vec![
+                run_with("r1", &[("z1", 0.5), ("z2", 0.2)]),
+                run_with("r2", &[("z2", 0.9), ("z3", 0.1)]),
+            ],
+        );
+        let (merge, view) = merge_results(&store, "p1", "root", &user(), &json!({})).unwrap();
+        assert_eq!(merge["mode"], "union");
+        assert_eq!(merge["zones"], 3);
+        // z2 differs between the two parts and is listed as a conflict.
+        assert_eq!(merge["conflicts"].as_array().unwrap().len(), 1, "{merge}");
+        assert_eq!(merge["conflicts"][0]["zone"], "z2");
+        assert_eq!(view["id"], "root");
+        let fc = read_merge(&store, "root", 1).unwrap();
+        assert_eq!(fc["features"].as_array().unwrap().len(), 3);
+        // A zone only one part has is not a conflict.
+        let z1 = fc["features"].as_array().unwrap().iter().find(|f| f["properties"]["id"] == "z1").unwrap();
+        assert!(z1["properties"].get("conflict").is_none(), "{z1}");
+    }
+
+    #[test]
+    fn merging_with_a_resolution_picks_the_named_part() {
+        let (store, _dir) = store_with(
+            vec![
+                task("root", None, "Flood", None, vec![]),
+                task("a", Some("root"), "North", Some("r1"), vec![json!({ "runId": "r1", "status": "succeeded" })]),
+                task("b", Some("root"), "South", Some("r2"), vec![json!({ "runId": "r2", "status": "succeeded" })]),
+            ],
+            vec![
+                run_with("r1", &[("z1", 0.5)]),
+                run_with("r2", &[("z1", 0.9)]),
+            ],
+        );
+        let (merge, _) = merge_results(&store, "p1", "root", &user(), &json!({ "resolve": { "z1": "b" } })).unwrap();
+        assert_eq!(merge["conflicts"][0]["chosen"], "b", "{merge}");
+        let fc = read_merge(&store, "root", 1).unwrap();
+        assert_eq!(fc["features"][0]["properties"]["value"], 0.9, "the resolved part's own value is kept");
+        assert_eq!(fc["features"][0]["properties"]["merged_from"], "b");
+    }
+
+    #[test]
+    fn merging_with_nothing_accepted_says_so() {
+        let (store, _dir) = store_with(
+            vec![
+                task("root", None, "Flood", None, vec![]),
+                task("a", Some("root"), "North", None, vec![json!({ "runId": "r1", "status": "succeeded" })]),
+            ],
+            vec![run_with("r1", &[("z1", 0.5)])],
+        );
+        let error = merge_results(&store, "p1", "root", &user(), &json!({})).unwrap_err();
+        assert_eq!(error.status, 409);
+        assert!(error.message.contains("no part is accepted yet"), "{}", error.message);
+    }
+}

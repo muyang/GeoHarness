@@ -138,6 +138,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/board/{id}/plan", post(board_plan))
         .route("/api/board/{id}/run", post(board_run))
         .route("/api/board/{id}/accept", post(board_accept))
+        .route("/api/board/{id}/merge", post(board_merge))
+        .route("/api/board/{id}/merges/{version}", get(board_merge_get))
+        .route("/api/board/{id}/report", get(board_report))
         .route("/api/tasks/regoal", post(regoal_task))
         .route("/api/runs/sweep", post(run_sweep))
         .route("/api/gaps/suggest", post(gap_suggest))
@@ -2828,6 +2831,80 @@ async fn regoal_task(
         }
     }
     Ok(Json(json!({ "task": task })))
+}
+
+
+/// `POST /api/board/{id}/merge`: join the parts' results into a landed version.
+async fn board_merge(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let (merge, task) = board::merge_results(&store, &project.id, &id, &user, &body)?;
+    Ok(Json(json!({ "merge": merge, "task": task })))
+}
+
+/// `GET /api/board/{id}/merges/{v}`: the merged features of one version.
+async fn board_merge_get(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path((id, version)): Path<(String, u64)>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    let _ = project;
+    match board::read_merge(&store, &id, version) {
+        Some(fc) => Ok(Json(fc)),
+        None => Err(ApiError::not_found("no such version")),
+    }
+}
+
+/// `GET /api/board/{id}/report`: the report of the latest merged version (or `v`).
+///
+/// A board without a merge has no report here: the TS server builds one from the
+/// parts' runs; this port reports the merged result when one exists and says so
+/// when none does.
+async fn board_report(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    let _ = project;
+    let merges: Vec<Value> = {
+        let state = store.lock();
+        state
+            .extra
+            .get("boardTasks")
+            .and_then(Value::as_array)
+            .and_then(|tasks| tasks.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(id.as_str())))
+            .and_then(|t| t.get("merges").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+    };
+    let wanted = query.get("v").and_then(|v| v.parse::<u64>().ok());
+    let merge = wanted
+        .and_then(|v| merges.iter().find(|m| m.get("v").and_then(Value::as_u64) == Some(v)).cloned())
+        .or_else(|| merges.last().cloned());
+    let Some(merge) = merge else {
+        return Err(ApiError::new(409, "this task has no merged result yet: merge its parts first"));
+    };
+    let run_id = merge.get("runId").and_then(Value::as_str).unwrap_or("");
+    let (run, task, _plan) = report::run_and_plan(&store, run_id)?;
+    let lang = query.get("lang").map(String::as_str).unwrap_or("en");
+    let report = report::report(&store, &run, &task, lang);
+    let markdown = report::markdown(&report);
+    let format = query.get("format").map(String::as_str).unwrap_or("json");
+    let (content_type, body) = match format {
+        "md" => ("text/markdown; charset=utf-8", markdown),
+        "html" => ("text/html; charset=utf-8", report::html(&report)),
+        _ => return Ok(Json(json!({ "report": report, "markdown": markdown })).into_response()),
+    };
+    Ok(([(header::CONTENT_TYPE, content_type)], body).into_response())
 }
 
 /// `POST /api/board/{id}/messages`.
