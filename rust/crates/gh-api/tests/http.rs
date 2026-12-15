@@ -2675,3 +2675,48 @@ async fn a_connector_connects_pulls_what_is_queued_and_confirms_it() {
     assert_eq!(ws["node"]["online"], true);
     assert_eq!(ws["node"]["revision"], 2);
 }
+
+#[tokio::test]
+async fn an_inventory_becomes_cards_only_its_owner_can_see() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (_, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &cookie, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let call = |path: &str, payload: Value| {
+        let mut request = with_cookie("POST", path, "", Some(payload));
+        request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        request
+    };
+    let (status, _, body) = send(&f.app, call(&format!("/api/workspaces/{id}/connect"), serde_json::json!({ "endpoint": "http://127.0.0.1:9" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, beat) = send(
+        &f.app,
+        call(&format!("/api/workspaces/{id}/heartbeat"), serde_json::json!({
+            "resources": [{
+                "id": "flood_2026", "name": "Flood extent 2026", "kind": "vector",
+                "adapter": "geojson", "concept": "hazard.flood", "bbox": [36.7, -1.4, 37.0, -1.2]
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{beat}");
+    assert_eq!(beat["cards"], 1, "{beat}");
+
+    // The owner finds it in the catalogue.
+    let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Flood%20extent", &cookie, None)).await;
+    let ids: Vec<&str> = mine["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(ids.iter().any(|i| i.contains("flood_2026")), "{ids:?}");
+
+    // Someone else does not, even knowing the id.
+    let other = sign_in(&f.app, "bob").await;
+    let (_, _, theirs) = send(&f.app, with_cookie("GET", "/api/cards?q=Flood%20extent", &other, None)).await;
+    let their_ids: Vec<&str> = theirs["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(!their_ids.iter().any(|i| i.contains("flood_2026")), "a workspace file must not leak: {their_ids:?}");
+}

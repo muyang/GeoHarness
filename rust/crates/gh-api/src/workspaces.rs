@@ -427,6 +427,12 @@ pub fn heartbeat(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiE
             map.insert("synced".into(), json!(total + synced.len() as u64));
         }
     })?;
+    // A connector that reports its inventory makes those files plannable — for the
+    // owner only, which `can_see` enforces through extensions.workspace.owner.
+    let mut cards = 0;
+    if let Some(resources) = body.get("resources").and_then(Value::as_array) {
+        cards = sync_cards(store, &updated, resources);
+    }
     let pull: Vec<Value> = updated
         .get("outbox")
         .and_then(Value::as_array)
@@ -442,6 +448,7 @@ pub fn heartbeat(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiE
         "heartbeat_s": 20,
         "policy": updated.get("movement").cloned().unwrap_or(json!({})),
         "pull": pull,
+        "cards": cards,
     }))
 }
 
@@ -466,6 +473,80 @@ pub fn deliver(store: &Shared, id: &str, path: &str, reference: Value) -> Result
         }
         map.insert("outbox".into(), json!(outbox));
     })
+}
+
+
+/// Turn the inventory a connector reported into cards only its owner can see.
+///
+/// A file on someone's computer is a resource of the project while that person
+/// lends it, and never a public card: `extensions.workspace.owner` is what
+/// `can_see` reads, so another member searching the catalogue does not find it.
+pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
+    let ws_id = ws.get("id").and_then(Value::as_str).unwrap_or("");
+    let owner = ws.get("ownerId").and_then(Value::as_str).unwrap_or("");
+    let mut written = 0;
+    let mut state = store.lock();
+    for resource in resources {
+        let Some(rid) = resource.get("id").and_then(Value::as_str) else { continue };
+        let name = resource.get("name").and_then(Value::as_str).unwrap_or(rid);
+        let card_id = format!("gc:data/ws-{}-{rid}", ws_id.replace("ws_", ""));
+        let concept = resource
+            .get("concept")
+            .and_then(Value::as_str)
+            .unwrap_or("data.vector");
+        let mut coverage = json!({});
+        if let Some(bbox) = resource.get("bbox") {
+            coverage["bbox"] = bbox.clone();
+        }
+        let card = json!({
+            "id": card_id,
+            "version": "1.0.0",
+            "type": "data",
+            "source": "local",
+            "status": "public",
+            "level": 2,
+            "composable": true,
+            "discoverable": {
+                "name": { "en": name, "zh-CN": name },
+                "summary": {
+                    "en": format!("A file on the owner's computer ({})", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
+                    "zh-CN": format!("属主电脑上的一份文件（{}）", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
+                },
+                "provider": { "id": owner, "name": "local workspace", "node": ws_id },
+                "topics": ["local"],
+                "concepts": [concept],
+                "keywords": ["workspace", "local"],
+                "coverage": coverage,
+            },
+            "invocable": {
+                "binding": { "protocol": "workspace", "uri": format!("workspace://{ws_id}/{rid}") },
+                "auth": "private",
+                "inputs": [],
+                "outputs": [{ "name": "data", "kind": resource.get("kind").cloned().unwrap_or(json!("vector")), "semantic": concept }],
+                "params": [],
+            },
+            "extensions": {
+                "workspace": { "id": ws_id, "owner": owner, "resource": rid },
+                "coverage": { "sha256": resource.get("sha256") },
+            },
+            "evaluation": { "runs": 0 },
+        });
+        match state
+            .user_cards
+            .iter()
+            .position(|c| c.get("id").and_then(Value::as_str) == Some(card_id.as_str()))
+        {
+            Some(index) => state.user_cards[index] = card,
+            None => state.user_cards.push(card),
+        }
+        state.ownership.entry(card_id).or_insert(gh_store::Ownership {
+            user_id: owner.to_string(),
+            project_id: ws.get("projectId").and_then(Value::as_str).unwrap_or("").to_string(),
+        });
+        written += 1;
+    }
+    let _ = store.save(&state);
+    written
 }
 
 pub fn remove(store: &Shared, id: &str) -> Result<(), ApiError> {
