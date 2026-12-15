@@ -1107,7 +1107,7 @@ async fn nodes_come_back_in_the_shape_the_network_page_reads() {
     let _guard = lock_secrets();
     let f = fixture();
     // One peer, so the test does not depend on the deployment's configuration.
-    std::env::set_var("GH_PEERS", "probe-node=http://127.0.0.1:9");
+    let _peers = set_peers("probe-node=http://127.0.0.1:9");
     let (status, _, body) = send(
         &f.app,
         Request::builder().uri("/api/nodes").body(Body::empty()).unwrap(),
@@ -1269,7 +1269,7 @@ async fn no_case_node_means_an_empty_list_not_a_fake_card() {
 async fn removing_a_node_keeps_its_cards_but_takes_it_off_the_network() {
     let _guard = lock_secrets();
     let f = fixture();
-    std::env::set_var("GH_PEERS", "gone-node=http://127.0.0.1:9");
+    let _peers = set_peers("gone-node=http://127.0.0.1:9");
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, removed) = send(
         &f.app,
@@ -1617,6 +1617,25 @@ async fn a_card_that_does_not_cover_the_period_is_reported() {
 /// `GH_SECRETS_DIR` is process-wide and tests run in parallel, so every test
 /// that points the secret store somewhere takes this lock first.
 static SECRETS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+
+/// Set GH_PEERS for one test and put the previous value back when it ends.
+/// Environment is process-wide: a test that changes it without restoring it
+/// changes the answer every other test gets.
+struct EnvGuard(&'static str, Option<String>);
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.1 {
+            Some(value) => std::env::set_var(self.0, value),
+            None => std::env::remove_var(self.0),
+        }
+    }
+}
+fn set_peers(value: impl Into<String>) -> EnvGuard {
+    let prev = std::env::var("GH_PEERS").ok();
+    std::env::set_var("GH_PEERS", value.into());
+    EnvGuard("GH_PEERS", prev)
+}
 
 fn lock_secrets() -> std::sync::MutexGuard<'static, ()> {
     SECRETS_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2186,7 +2205,7 @@ async fn a_node_item_is_attempted_against_the_node() {
 async fn without_a_gazetteer_the_lookup_says_why() {
     let _guard = lock_secrets();
     // A dead port, so the test does not depend on what this machine can reach.
-    std::env::set_var("GH_PEERS", "gaz=http://127.0.0.1:9");
+    let _peers = set_peers("gaz=http://127.0.0.1:9");
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(
@@ -3349,7 +3368,7 @@ async fn mock_geokg() -> String {
 async fn geo_near_and_within_ask_the_geokg_node_with_bounded_limits() {
     let _guard = lock_secrets();
     let url = mock_geokg().await;
-    std::env::set_var("GH_PEERS", format!("geokg={url}"));
+    let _peers = set_peers(format!("geokg={url}"));
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
 
@@ -3422,7 +3441,7 @@ async fn an_admin_assigns_a_plan_and_only_plans_that_exist() {
 #[tokio::test]
 async fn restoring_a_node_takes_its_removal_back() {
     let _guard = lock_secrets();
-    std::env::set_var("GH_PEERS", "probe-node=http://127.0.0.1:9");
+    let _peers = set_peers("probe-node=http://127.0.0.1:9");
     let f = fixture();
     let admin = sign_in(&f.app, "ann").await;
     let (status, _, removed) = send(&f.app, with_cookie("DELETE", "/api/nodes/probe-node", &admin, None)).await;
@@ -3582,7 +3601,7 @@ async fn mock_guest_node() -> String {
 #[tokio::test]
 async fn a_guest_node_takes_part_in_one_project_only() {
     let _guard = lock_secrets();
-    std::env::set_var("GH_PEERS", "geokg=http://127.0.0.1:9");
+    let _peers = set_peers("geokg=http://127.0.0.1:9");
     let url = mock_guest_node().await;
     let f = fixture();
     let owner = sign_in(&f.app, "ann").await;
@@ -3640,7 +3659,7 @@ async fn a_guest_node_takes_part_in_one_project_only() {
 #[tokio::test]
 async fn a_plan_is_checked_for_what_would_move_before_it_runs() {
     let _guard = lock_secrets();
-    std::env::set_var("GH_PEERS", "gh-compute-01=http://127.0.0.1:9");
+    let _peers = set_peers("gh-compute-01=http://127.0.0.1:9");
     let f = fixture();
     let owner = sign_in(&f.app, "ann").await;
 
