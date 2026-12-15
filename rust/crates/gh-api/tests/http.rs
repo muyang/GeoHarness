@@ -3085,3 +3085,46 @@ async fn usage_reports_the_plan_and_what_was_used() {
     assert!(body["limits"]["uploadMB"].is_number());
     assert!(body["plans"]["free"]["limits"]["runsPerDay"].is_number());
 }
+
+#[tokio::test]
+async fn a_run_has_a_manifest_and_a_report() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (_, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    let id = run["id"].as_str().unwrap().to_string();
+
+    // Unknown run: 404, not a fabricated record.
+    let (status, _, _) = send(&f.app, with_cookie("GET", "/api/runs/run_missing/manifest", &cookie, None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, manifest) = send(&f.app, with_cookie("GET", &format!("/api/runs/{id}/manifest"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{manifest}");
+    assert_eq!(manifest["manifest"], "geoharness.run/1");
+    assert_eq!(manifest["run"]["id"], id.as_str());
+    assert_eq!(manifest["steps"].as_array().unwrap().len(), run["evidence"].as_array().unwrap().len());
+    assert!(!manifest["cards"].as_array().unwrap().is_empty(), "{manifest}");
+    let card = &manifest["cards"][0];
+    assert!(card["digest"].as_str().map(|d| d.len() == 64).unwrap_or(false), "{card}");
+    assert!(manifest["drift"].is_array());
+
+    let (status, _, report) = send(&f.app, with_cookie("GET", &format!("/api/runs/{id}/report"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["report"]["format"], "geoharness.report/1");
+    assert_eq!(report["report"]["parts"][0]["runId"], id.as_str());
+    assert!(!report["report"]["citations"].as_array().unwrap().is_empty());
+    assert!(report["markdown"].as_str().unwrap().contains("## 方法"), "{report}");
+
+    // Markdown and HTML are the same report, rendered.
+    let (status, headers, body) = send(&f.app, with_cookie("GET", &format!("/api/runs/{id}/report?format=md"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/markdown"));
+    let (status, headers, _) = send(&f.app, with_cookie("GET", &format!("/api/runs/{id}/report?format=html&lang=zh-CN"), &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/html"));
+    let _ = body;
+}

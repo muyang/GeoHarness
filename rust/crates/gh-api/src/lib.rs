@@ -50,6 +50,7 @@ pub mod store;
 pub mod sweep;
 pub mod validator;
 pub mod carddemo;
+pub mod report;
 pub mod uploads;
 pub mod workflows;
 pub mod workspaces;
@@ -98,6 +99,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/workflows", post(create_workflow))
         .route("/api/uploads", post(upload_data))
         .route("/api/me/usage", get(my_usage))
+        .route("/api/runs/{id}/manifest", get(run_manifest))
+        .route("/api/runs/{id}/report", get(run_report))
         .route("/api/projects/{id}/members", post(add_member))
         .route("/api/projects/{id}/members/{member}", delete(remove_member))
         .route("/api/workspaces/{id}", delete(delete_workspace))
@@ -2621,6 +2624,46 @@ async fn put_project_settings(
 }
 
 
+
+
+/// `GET /api/runs/{id}/manifest`: the run's record, for reproduction.
+async fn run_manifest(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let _user = caller(&store, &headers)?;
+    let (run, task, plan) = report::run_and_plan(&store, &id)?;
+    Ok(Json(report::manifest(&store, &run, &task, &plan)))
+}
+
+/// `GET /api/runs/{id}/report`: json (with markdown), markdown, or html.
+async fn run_report(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let _user = caller(&store, &headers)?;
+    let (run, task, _plan) = report::run_and_plan(&store, &id)?;
+    let lang = query.get("lang").map(String::as_str).unwrap_or("en");
+    let report = report::report(&store, &run, &task, lang);
+    let markdown = report::markdown(&report);
+    let format = query.get("format").map(String::as_str).unwrap_or("json");
+    let (content_type, body) = match format {
+        "md" => ("text/markdown; charset=utf-8", markdown),
+        "html" => ("text/html; charset=utf-8", report::html(&report)),
+        _ => {
+            let body = json!({ "report": report, "markdown": markdown });
+            return Ok(Json(body).into_response());
+        }
+    };
+    Ok((
+        [(header::CONTENT_TYPE, content_type)],
+        body,
+    )
+        .into_response())
+}
 
 /// `POST /api/uploads`: data the user brings becomes a local data card.
 async fn upload_data(
