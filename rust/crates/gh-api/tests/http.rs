@@ -3128,3 +3128,69 @@ async fn a_run_has_a_manifest_and_a_report() {
     assert!(headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/html"));
     let _ = body;
 }
+
+#[tokio::test]
+async fn a_run_can_be_rerun_and_a_batch_of_plans_runs_in_one_job() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (_, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    let id = run["id"].as_str().unwrap().to_string();
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/runs/{id}/rerun"), &cookie, Some(serde_json::json!({ "cache": false }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["job"]["kind"], "rerun");
+    let rerun_id = body["job"]["items"][0]["runId"].as_str().unwrap().to_string();
+    let (_, _, again) = send(&f.app, with_cookie("GET", &format!("/api/runs/{rerun_id}"), &cookie, None)).await;
+    assert_eq!(again["run"]["rerunOf"], id.as_str(), "{again}");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs/batch", &cookie, Some(serde_json::json!({
+            "items": [
+                { "label": "first", "plan": again["plan"], "task": again["task"] },
+                { "label": "second", "plan": again["plan"], "task": again["task"] }
+            ]
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["job"]["kind"], "compound");
+    assert_eq!(body["job"]["items"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_run_cannot_be_published() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (_, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    let id = run["id"].as_str().unwrap().to_string();
+
+    // This run failed, so it cannot be published — and the refusal says which run
+    // state stopped it, whether or not a licence was offered.
+    for body in [
+        serde_json::json!({ "name": "x" }),
+        serde_json::json!({ "name": "x", "license": "CC-BY-4.0" }),
+    ] {
+        let (status, _, reply) = send(
+            &f.app,
+            with_cookie("POST", &format!("/api/runs/{id}/publish-result"), &cookie, Some(body)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("only a finished run"), "{reply}");
+    }
+}

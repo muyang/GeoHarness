@@ -50,6 +50,7 @@ pub mod store;
 pub mod sweep;
 pub mod validator;
 pub mod carddemo;
+pub mod publish_result;
 pub mod report;
 pub mod uploads;
 pub mod workflows;
@@ -101,6 +102,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/me/usage", get(my_usage))
         .route("/api/runs/{id}/manifest", get(run_manifest))
         .route("/api/runs/{id}/report", get(run_report))
+        .route("/api/runs/{id}/rerun", post(rerun_run))
+        .route("/api/runs/{id}/publish-result", post(publish_run_result))
+        .route("/api/runs/batch", post(batch_runs))
         .route("/api/projects/{id}/members", post(add_member))
         .route("/api/projects/{id}/members/{member}", delete(remove_member))
         .route("/api/workspaces/{id}", delete(delete_workspace))
@@ -2625,6 +2629,143 @@ async fn put_project_settings(
 
 
 
+
+
+/// `POST /api/runs/{id}/rerun`: run the same plan and task again, as a new run.
+async fn rerun_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let (run, task, plan) = report::run_and_plan(&store, &id)?;
+    if task.is_null() || plan.is_null() {
+        return Err(ApiError::not_found("plan or task of this run is missing"));
+    }
+    let project = match run.get("projectId").and_then(Value::as_str) {
+        Some(pid) => {
+            let state = store.lock();
+            state.projects.iter().find(|p| p.id == pid).cloned()
+        }
+        None => None,
+    };
+    let project = project.ok_or_else(|| ApiError::not_found("the run's project is gone"))?;
+    if !project
+        .members
+        .iter()
+        .any(|m| m.user_id == user.id && m.role != gh_core::ProjectRole::Viewer)
+    {
+        return Err(ApiError::new(403, "not a member of this run's project"));
+    }
+    let fresh = executor::execute_plan(&store, &plan, &task, &user, &project, None)
+        .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?;
+    let fresh_id = fresh.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    // The new run records what it re-runs; `cache` is accepted but there is no
+    // step cache in this port, so the rerun is always fresh.
+    let _cache = body.get("cache").and_then(Value::as_bool).unwrap_or(false);
+    {
+        let mut state = store.lock();
+        if let Some(stored) = state
+            .extra
+            .get_mut("runs")
+            .and_then(Value::as_array_mut)
+            .and_then(|runs| runs.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(fresh_id.as_str())))
+        {
+            stored["rerunOf"] = json!(id);
+            stored["cache"] = json!(_cache);
+        }
+        store.save(&state)?;
+    }
+    let job_id = gh_core::new_id("job");
+    let job = json!({
+        "id": job_id,
+        "kind": "rerun",
+        "status": "done",
+        "createdAt": gh_core::now_iso(),
+        "finishedAt": gh_core::now_iso(),
+        "items": [{ "label": format!("rerun of {id}"), "runId": fresh_id, "status": fresh.get("status") }],
+    });
+    {
+        let mut state = store.lock();
+        let jobs = jobs_list(&mut state);
+        jobs.push(job.clone());
+        let excess = jobs.len().saturating_sub(500);
+        if excess > 0 { jobs.drain(0..excess); }
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/runs/batch`: several (plan, task) pairs, one after another.
+async fn batch_runs(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let items = body.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    if items.is_empty() || items.len() > 12 {
+        return Err(ApiError::bad_request("1–12 items are required"));
+    }
+    let job_id = gh_core::new_id("job");
+    let mut ran: Vec<Value> = Vec::new();
+    for item in &items {
+        let label = item.get("label").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
+        let plan = item.get("plan").cloned().unwrap_or(Value::Null);
+        let task = item.get("task").cloned().unwrap_or(Value::Null);
+        match executor::execute_plan(&store, &plan, &task, &user, &project, None) {
+            Ok(run) => ran.push(json!({ "label": label, "runId": run.get("id"), "status": run.get("status") })),
+            Err(code) => ran.push(json!({ "label": label, "runId": Value::Null, "status": "failed", "error": code })),
+        }
+    }
+    let job = json!({
+        "id": job_id,
+        "kind": "compound",
+        "status": "done",
+        "createdAt": gh_core::now_iso(),
+        "finishedAt": gh_core::now_iso(),
+        "items": ran,
+    });
+    {
+        let mut state = store.lock();
+        let jobs = jobs_list(&mut state);
+        jobs.push(job.clone());
+        let excess = jobs.len().saturating_sub(500);
+        if excess > 0 { jobs.drain(0..excess); }
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/runs/{id}/publish-result`: the run's map result becomes a data card.
+async fn publish_run_result(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let (run, _task, _plan) = report::run_and_plan(&store, &id)?;
+    let project = match run.get("projectId").and_then(Value::as_str) {
+        Some(pid) => {
+            let state = store.lock();
+            state.projects.iter().find(|p| p.id == pid).cloned()
+        }
+        None => None,
+    };
+    let project = project.ok_or_else(|| ApiError::not_found("the run's project is gone"))?;
+    if !project
+        .members
+        .iter()
+        .any(|m| m.user_id == user.id && m.role != gh_core::ProjectRole::Viewer)
+    {
+        return Err(ApiError::new(403, "not a member of this run's project"));
+    }
+    let body = publish_result::publish(&store, &user, &project, &run, &body)?;
+    Ok(Json(body))
+}
 
 /// `GET /api/runs/{id}/manifest`: the run's record, for reproduction.
 async fn run_manifest(
