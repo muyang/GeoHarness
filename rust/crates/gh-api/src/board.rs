@@ -781,3 +781,378 @@ mod tests {
         assert!(patch(&store, "proj_1", id, &user, &json!({ "status": "open" })).is_ok());
     }
 }
+// ── actions: messages, nodes, plan versions, run, accept ────────────────
+
+fn load_task(store: &Shared, project_id: &str, id: &str) -> Result<(Vec<Value>, usize), ApiError> {
+    let tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    Ok((tasks, index))
+}
+
+fn spec_of(store: &Shared, task: &Value) -> Option<Value> {
+    let spec_id = task.get("taskId").and_then(Value::as_str)?;
+    let state = store.lock();
+    state
+        .extra
+        .get("taskSpecs")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(spec_id)).cloned())
+}
+
+/// `POST /api/board/{id}/messages`: a note on a task, from a person.
+pub fn message(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let (tasks, index) = load_task(store, project_id, id)?;
+    let _ = index;
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return Err(ApiError::bad_request("empty message"));
+    }
+    let _ = tasks;
+    Ok(post_event(store, project_id, id, "note", &text.chars().take(2000).collect::<String>(), &user.id))
+}
+
+/// `POST /api/board/{id}/nodes`: which node coordinates, which may work on it.
+///
+/// A node must be one this project can reach. A member's own computer may only be
+/// set by that member — the same rule the workspace connector follows.
+pub fn set_nodes(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let known: Vec<String> = crate::node::configured().into_iter().map(|n| n.id).collect();
+    let mut tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    let mut check = |node: &str| -> Result<(), ApiError> {
+        if node.is_empty() {
+            return Ok(());
+        }
+        if !known.iter().any(|k| k == node) {
+            return Err(ApiError::bad_request(format!("unknown node {node} for this project")));
+        }
+        // A workspace computer belongs to someone: only its owner may assign it.
+        let state = store.lock();
+        for ws in state.extra.get("workspaces").and_then(Value::as_array).into_iter().flatten() {
+            if ws.get("node").and_then(|n| n.get("id")).and_then(Value::as_str) == Some(node)
+                && ws.get("ownerId").and_then(Value::as_str) != Some(user.id.as_str())
+            {
+                return Err(ApiError::new(403, "a member's computer can be set only by its owner"));
+            }
+        }
+        Ok(())
+    };
+    let mut changed = false;
+    if let Some(coordinator) = body.get("coordinator") {
+        if tasks[index].get("parentId").is_some() {
+            return Err(ApiError::bad_request("the coordinator is set on the whole task, not on a part"));
+        }
+        match coordinator.as_str() {
+            Some(node) if !node.trim().is_empty() => {
+                check(node.trim())?;
+                tasks[index]["coordinator"] = json!(node.trim());
+            }
+            _ => {
+                let _ = tasks[index].as_object_mut().map(|o| o.remove("coordinator"));
+            }
+        }
+        changed = true;
+    }
+    if let Some(workers) = body.get("workers") {
+        match workers.as_array() {
+            Some(list) if !list.is_empty() => {
+                let mut kept = Vec::new();
+                for w in list {
+                    if let Some(node) = w.as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                        check(node)?;
+                        kept.push(json!(node));
+                    }
+                }
+                tasks[index]["workers"] = json!(kept);
+            }
+            _ => {
+                let _ = tasks[index].as_object_mut().map(|o| o.remove("workers"));
+            }
+        }
+        changed = true;
+    }
+    if !changed {
+        return Err(ApiError::bad_request("say what to set: coordinator or workers"));
+    }
+    tasks[index]["updatedAt"] = json!(now());
+    let updated = tasks[index].clone();
+    save_board(store, tasks)?;
+    let _ = post_event(store, project_id, id, "node", &format!("nodes of \"{}\" updated", updated.get("title").and_then(Value::as_str).unwrap_or("")), &user.id);
+    Ok(view(store, &updated, user))
+}
+
+/// `POST /api/board/{id}/plan`: a new plan version pinned to the task.
+pub fn save_plan(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let mut tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    let mut plan = body.get("plan").cloned().ok_or_else(|| ApiError::bad_request("plan is required"))?;
+    if plan.get("steps").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) {
+        return Err(ApiError::bad_request("the plan has no steps"));
+    }
+    let versions = tasks[index].get("versions").and_then(Value::as_array).cloned().unwrap_or_default();
+    let head = versions.last().cloned().unwrap_or(Value::Null);
+    let next_v = head.get("v").and_then(Value::as_u64).unwrap_or(0) + 1;
+    // Merging an out-of-date plan needs the three-way merge, which is not ported:
+    // say so instead of silently overwriting what someone else changed.
+    if let Some(base) = body.get("base").and_then(Value::as_u64) {
+        if base < next_v.saturating_sub(1) {
+            return Err(ApiError::new(
+                409,
+                format!("the task is at v{} and the change is based on v{base}; reload it — merging an out-of-date plan is not ported", next_v - 1),
+            ));
+        }
+    }
+    let base_id = head
+        .get("planId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split(".v")
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| plan.get("id").and_then(Value::as_str).map(|id| id.split(".v").next().unwrap_or(id).to_string()))
+        .unwrap_or_else(|| gh_core::new_id("p"));
+    let plan_id = format!("{base_id}.v{next_v}");
+    plan["id"] = json!(plan_id);
+    remember_plan(store, &plan);
+    let version = json!({
+        "v": next_v,
+        "planId": plan_id,
+        "by": user.id,
+        "at": now(),
+        "note": body.get("note").and_then(Value::as_str).map(|n| n.chars().take(200).collect::<String>()),
+    });
+    let mut versions = versions;
+    versions.push(version.clone());
+    tasks[index]["versions"] = json!(versions);
+    tasks[index]["updatedAt"] = json!(now());
+    let spec = spec_of(store, &tasks[index]);
+    save_board(store, tasks)?;
+    let check = spec
+        .as_ref()
+        .map(|spec| crate::validator::validate_plan(store, &plan, Some(spec)));
+    let (valid, issues) = match check {
+        Some(report) => (
+            report.get("ok").and_then(Value::as_bool),
+            report
+                .get("issues")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter(|i| i.get("severity").and_then(Value::as_str) == Some("error"))
+                        .filter_map(|i| i.get("message").and_then(Value::as_str).map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+        ),
+        None => (None, Vec::new()),
+    };
+    let _ = post_event(store, project_id, id, "version", &format!("saved plan v{next_v}"), &user.id);
+    Ok(json!({ "version": version, "plan": plan, "valid": valid, "issues": issues }))
+}
+
+/// `POST /api/board/{id}/run`: execute each open part that is mine to run.
+pub fn run_parts(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    project: &gh_core::Project,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    let task = tasks[index].clone();
+    let children: Vec<Value> = tasks
+        .iter()
+        .filter(|t| t.get("parentId").and_then(Value::as_str) == Some(id))
+        .cloned()
+        .collect();
+    let parts: Vec<Value> = if task.get("parentId").is_some() || children.is_empty() {
+        vec![task.clone()]
+    } else {
+        children
+            .iter()
+            .filter(|c| {
+                let status = c.get("status").and_then(Value::as_str).unwrap_or("open");
+                status != "done" && status != "cancelled" && status != "running"
+            })
+            .filter(|c| {
+                c.get("assignee")
+                    .and_then(Value::as_str)
+                    .map(|a| a == user.id)
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect()
+    };
+    if parts.is_empty() {
+        return Err(ApiError::new(409, "every part is done, running, or claimed by someone else"));
+    }
+    let job_id = gh_core::new_id("job");
+    let mut items = Vec::new();
+    let mut updates: Vec<(String, Option<String>, String)> = Vec::new();
+    for part in &parts {
+        let part_id = part.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = part.get("title").and_then(Value::as_str).unwrap_or(&part_id).to_string();
+        if part.get("status").and_then(Value::as_str) == Some("blocked") {
+            return Err(ApiError::new(409, format!("\"{title}\" waits for what it depends on")));
+        }
+        let Some(plan_id) = head_plan_id(part) else {
+            return Err(ApiError::new(409, format!("\"{title}\" has no plan")));
+        };
+        let Some(plan) = plan_of(store, &plan_id) else {
+            return Err(ApiError::new(409, format!("\"{title}\" has no plan")));
+        };
+        let Some(spec) = spec_of(store, part) else {
+            return Err(ApiError::new(409, format!("\"{title}\" has no task spec")));
+        };
+        let report = crate::validator::validate_plan(store, &plan, Some(&spec));
+        if report.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(ApiError::new(409, format!("\"{title}\" does not validate: its plan has errors")));
+        }
+        let run = crate::executor::execute_plan(store, &plan, &spec, user, project, None)
+            .map_err(|code| ApiError::bad_request(format!("\"{title}\": plan cannot run: {code}")))?;
+        let run_id = run.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let status = run.get("status").and_then(Value::as_str).unwrap_or("failed").to_string();
+        items.push(json!({ "label": part_id, "runId": run_id, "status": status }));
+        updates.push((part_id, Some(run_id), status));
+    }
+    // Record the runs on the parts and move a succeeded one to review.
+    let mut tasks = board(store);
+    for (part_id, run_id, status) in &updates {
+        if let Some(index) = find_task(&tasks, part_id) {
+            if let Some(runs) = tasks[index].get_mut("runs").and_then(Value::as_array_mut) {
+                runs.push(json!({
+                    "jobId": job_id, "runId": run_id, "by": user.id, "at": now(), "status": status,
+                }));
+            }
+            tasks[index]["status"] = json!(if status == "succeeded" { "review" } else { "failed" });
+            tasks[index]["updatedAt"] = json!(now());
+        }
+    }
+    save_board(store, tasks)?;
+    let job = json!({
+        "id": job_id,
+        "kind": if items.len() > 1 { "compound" } else { "run" },
+        "status": "done",
+        "createdAt": now(),
+        "finishedAt": now(),
+        "items": items,
+    });
+    {
+        let mut state = store.lock();
+        let jobs = crate::jobs_list(&mut state);
+        jobs.push(job.clone());
+        let excess = jobs.len().saturating_sub(500);
+        if excess > 0 { jobs.drain(0..excess); }
+        store.save(&state)?;
+    }
+    let _ = post_event(store, project_id, id, "run", &format!("started {} part(s) as job {job_id}", updates.len()), &user.id);
+    let _ = body;
+    Ok(json!({ "job": job }))
+}
+
+/// `POST /api/board/{id}/accept`: accept a run as this task's result.
+pub fn accept_run(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    user: &gh_core::User,
+    body: &Value,
+) -> Result<Value, ApiError> {
+    let run_id = body.get("runId").and_then(Value::as_str).unwrap_or("").to_string();
+    let mut tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    let mine = tasks[index]
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| runs.iter().any(|r| r.get("runId").and_then(Value::as_str) == Some(run_id.as_str())))
+        .unwrap_or(false);
+    let run_status = {
+        let state = store.lock();
+        state
+            .extra
+            .get("runs")
+            .and_then(Value::as_array)
+            .and_then(|runs| runs.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(run_id.as_str())))
+            .and_then(|r| r.get("status").and_then(Value::as_str).map(str::to_string))
+    };
+    let Some(run_status) = run_status else {
+        return Err(ApiError::not_found("that run is not one of this task's"));
+    };
+    if !mine {
+        return Err(ApiError::not_found("that run is not one of this task's"));
+    }
+    if !matches!(run_status.as_str(), "succeeded" | "accepted") {
+        return Err(ApiError::new(409, format!("the run is {run_status}")));
+    }
+    tasks[index]["acceptedRunId"] = json!(run_id);
+    tasks[index]["status"] = json!("done");
+    tasks[index]["updatedAt"] = json!(now());
+    // Tasks waiting for this one can start — computed before mutating the list.
+    let unblocked: Vec<(usize, bool)> = tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.get("status").and_then(Value::as_str) == Some("blocked"))
+        .filter_map(|(i, t)| {
+            let depends: Vec<String> = t
+                .get("dependsOn")
+                .and_then(Value::as_array)
+                .map(|d| d.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            if depends.is_empty() {
+                return None;
+            }
+            let all_done = depends.iter().all(|dep| {
+                tasks
+                    .iter()
+                    .find(|x| x.get("id").and_then(Value::as_str) == Some(dep.as_str()))
+                    .and_then(|x| x.get("status").and_then(Value::as_str))
+                    == Some("done")
+            });
+            all_done.then(|| (i, t.get("assignee").and_then(Value::as_str).is_some()))
+        })
+        .collect();
+    for (i, assigned) in unblocked {
+        tasks[i]["status"] = json!(if assigned { "claimed" } else { "open" });
+        tasks[i]["updatedAt"] = json!(now());
+    }
+    let updated = tasks[index].clone();
+    save_board(store, tasks)?;
+    let _ = post_event(store, project_id, id, "status", &format!("accepted run {run_id}"), &user.id);
+    Ok(view(store, &updated, user))
+}

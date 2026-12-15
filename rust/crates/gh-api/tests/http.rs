@@ -3194,3 +3194,91 @@ async fn a_failed_run_cannot_be_published() {
         assert!(reply["error"].as_str().unwrap().contains("only a finished run"), "{reply}");
     }
 }
+
+#[tokio::test]
+async fn a_board_task_takes_messages_nodes_and_a_new_plan_version() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let (task, plan) = planned(&f.app, &cookie).await;
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/board", &cookie, Some(serde_json::json!({
+            "title": "Flood exposure", "task": task, "plan": plan
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["versions"][0]["v"], 1);
+
+    // A note becomes an event on the task.
+    let (status, _, note) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/messages"), &cookie, Some(serde_json::json!({ "text": "check the north edge" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{note}");
+    assert_eq!(note["kind"], "note");
+    let (_, _, detail) = send(&f.app, with_cookie("GET", &format!("/api/board/{id}"), &cookie, None)).await;
+    assert!(detail["events"].as_array().unwrap().iter().any(|e| e["text"] == "check the north edge"), "{detail}");
+
+    // Nodes must be known to this deployment.
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/nodes"), &cookie, Some(serde_json::json!({ "workers": ["no-such-node"] }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A second plan becomes v2 and is validated against the task.
+    let mut plan2 = plan.clone();
+    plan2["steps"] = plan["steps"].clone();
+    let (status, _, saved) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/plan"), &cookie, Some(serde_json::json!({ "plan": plan2, "note": "try again" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["version"]["v"], 2);
+    assert!(saved["version"]["planId"].as_str().unwrap().ends_with(".v2"));
+
+    // An out-of-date base is refused rather than silently overwriting.
+    let (status, _, refused) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{id}/plan"), &cookie, Some(serde_json::json!({ "plan": plan2, "base": 1 }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+
+}
+
+#[tokio::test]
+async fn regoal_keeps_the_area_and_refuses_a_goal_the_catalogue_lost() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let task = serde_json::json!({
+        "id": "t1", "utterance": "What is exposed?",
+        "goal": { "value": "flood.exposure", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Wuhan", "bbox": [114.2, 30.5, 114.4, 30.66] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let (status, _, bad) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/regoal", &cookie, Some(serde_json::json!({ "task": task, "goal": "no.such.goal" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/regoal", &cookie, Some(serde_json::json!({ "task": task, "goal": "indicator.flood_exposed_share" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["task"]["goal"]["value"], "indicator.flood_exposed_share");
+    assert_eq!(body["task"]["goal"]["source"], "user");
+    assert_eq!(body["task"]["area"]["source"], "map", "the area drawn on the map survives the goal change");
+}

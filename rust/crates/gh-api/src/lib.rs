@@ -126,6 +126,12 @@ pub fn app(store: Shared) -> Router {
         .route("/api/board/{id}", get(board_detail).patch(board_patch))
         .route("/api/board/{id}/claim", post(board_claim))
         .route("/api/board/{id}/split", post(board_split))
+        .route("/api/board/{id}/messages", post(board_message))
+        .route("/api/board/{id}/nodes", post(board_nodes))
+        .route("/api/board/{id}/plan", post(board_plan))
+        .route("/api/board/{id}/run", post(board_run))
+        .route("/api/board/{id}/accept", post(board_accept))
+        .route("/api/tasks/regoal", post(regoal_task))
         .route("/api/runs/sweep", post(run_sweep))
         .route("/api/gaps/suggest", post(gap_suggest))
         .route("/api/places/find", get(place_find))
@@ -447,7 +453,7 @@ fn registry_status() -> Value {
 /// One early build wrote jobs as an object keyed by id; a store from that build
 /// must keep working rather than panic on `as_array_mut` — the values are the
 /// same, only the container differs.
-fn jobs_list(state: &mut gh_store::State) -> &mut Vec<Value> {
+pub(crate) fn jobs_list(state: &mut gh_store::State) -> &mut Vec<Value> {
     let entry = state
         .extra
         .entry("jobs".to_string())
@@ -2630,6 +2636,108 @@ async fn put_project_settings(
 
 
 
+
+
+/// `POST /api/tasks/regoal`: the same question, a different thing to assess.
+///
+/// What the user already settled is kept: an area drawn on the map and an
+/// explicit period survive the change; everything else is read from the text
+/// again when the task is planned.
+async fn regoal_task(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let _user = caller(&store, &headers)?;
+    let goal = body.get("goal").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    // The catalogue's own list — the same one `/api/goals` serves — not a copy
+    // that could drift from it.
+    let known = knowledge::goal_choices(&store)
+        .iter()
+        .any(|g| g.get("id").and_then(Value::as_str) == Some(goal.as_str()));
+    if goal.is_empty() || goal.starts_with("composite.") || !known {
+        return Err(ApiError::bad_request(format!("unknown goal {goal}")));
+    }
+    let mut task = body.get("task").cloned().ok_or_else(|| ApiError::bad_request("task is required"))?;
+    task["goal"] = json!({ "value": goal, "status": "explicit", "source": "user", "blocking": false });
+    // The map's area is the user's; do not throw it away with the goal.
+    let keep_area = task
+        .get("area")
+        .map(|a| {
+            a.get("status").and_then(Value::as_str) == Some("explicit")
+                && a.get("source").and_then(Value::as_str) == Some("map")
+        })
+        .unwrap_or(false);
+    if !keep_area {
+        if let Some(area) = task.get_mut("area") {
+            if area.get("value").map(Value::is_null).unwrap_or(true) {
+                area["status"] = json!("assumption");
+            }
+        }
+    }
+    Ok(Json(json!({ "task": task })))
+}
+
+/// `POST /api/board/{id}/messages`.
+async fn board_message(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(board::message(&store, &project.id, &id, &user, &body)?))
+}
+
+/// `POST /api/board/{id}/nodes`.
+async fn board_nodes(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    Ok(Json(board::set_nodes(&store, &project.id, &id, &user, &body)?))
+}
+
+/// `POST /api/board/{id}/plan`.
+async fn board_plan(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    Ok(Json(board::save_plan(&store, &project.id, &id, &user, &body)?))
+}
+
+/// `POST /api/board/{id}/run`.
+async fn board_run(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let job = board::run_parts(&store, &project.id, &id, &user, &project, &body)?;
+    Ok(Json(job))
+}
+
+/// `POST /api/board/{id}/accept`.
+async fn board_accept(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    Ok(Json(board::accept_run(&store, &project.id, &id, &user, &body)?))
+}
 
 /// `POST /api/runs/{id}/rerun`: run the same plan and task again, as a new run.
 async fn rerun_run(
