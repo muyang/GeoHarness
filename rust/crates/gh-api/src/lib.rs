@@ -1651,7 +1651,7 @@ async fn get_metrics(State(store): State<Shared>) -> Json<Value> {
 async fn oge_status(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
     let Some(bridge) = node::find("oge") else {
-        return Ok(Json(json!({ "url": "", "account": false, "signed_in": false, "cards": 0 })));
+        return Ok(Json(json!({ "url": "", "reachable": false, "account": false, "signed_in": false, "cards": 0 })));
     };
     let cards = {
         let state = store.lock();
@@ -1677,6 +1677,7 @@ async fn oge_status(State(store): State<Shared>, headers: HeaderMap) -> Result<J
         // A bridge that is down is reported, not hidden: the page shows the reason.
         return Ok(Json(json!({
             "url": "",
+            "reachable": false,
             "account": false,
             "signed_in": false,
             "cards": cards,
@@ -1694,6 +1695,8 @@ async fn oge_status(State(store): State<Shared>, headers: HeaderMap) -> Result<J
         .get("outputs")
         .cloned()
         .unwrap_or(envelope);
+    // The bridge answered, so it is reachable — the page draws the dot from this.
+    view["reachable"] = json!(true);
     view["cards"] = json!(cards);
     Ok(Json(view))
 }
