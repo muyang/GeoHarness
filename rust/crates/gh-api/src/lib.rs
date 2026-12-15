@@ -51,6 +51,7 @@ pub mod sweep;
 pub mod validator;
 pub mod carddemo;
 pub mod publish_result;
+pub mod guests;
 pub mod report;
 pub mod uploads;
 pub mod workflows;
@@ -83,6 +84,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/{id}/movement", put(set_card_movement))
         .route("/api/movement/grants", get(list_grants).post(add_grant))
         .route("/api/movement/grants/{id}", delete(revoke_grant))
+        .route("/api/guests", get(list_guests).post(join_guest))
+        .route("/api/guests/check", post(check_guest))
+        .route("/api/guests/{id}", put(extend_guest).delete(remove_guest))
         .route("/api/cards/{id}/prerelease", post(prerelease_card))
         .route("/api/cards/{id}/submit", post(submit_card))
         .route("/api/nodes", get(list_nodes))
@@ -4583,6 +4587,130 @@ async fn board_list(
     let user = caller(&store, &headers)?;
     let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
     Ok(Json(board::board_view(&store, &project.id, &user)))
+}
+
+
+/// `GET /api/guests`: the nodes taking part in this project right now.
+async fn list_guests(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
+    Ok(Json(guests::list(&store, &project, &user)))
+}
+
+/// `POST /api/guests/check`: does the node keep the protocol? Nothing is admitted.
+async fn check_guest(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let _project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let url = body.get("endpoint").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if url.is_empty() {
+        return Err(ApiError::bad_request("endpoint is required"));
+    }
+    let key = body.get("key").and_then(Value::as_str).map(str::to_string);
+    let checked = tokio::task::spawn_blocking(move || guests::check(&url, key.as_deref()))
+        .await
+        .map_err(|_| ApiError::new(500, "the check could not be scheduled"))?;
+    Ok(Json(checked))
+}
+
+/// `POST /api/guests`: admit a node into this project for a few hours.
+async fn join_guest(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let url = body.get("endpoint").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if url.is_empty() {
+        return Err(ApiError::bad_request("endpoint is required"));
+    }
+    let hours = body.get("hours").and_then(Value::as_u64).unwrap_or(8);
+    if !guests::HOURS.contains(&hours) {
+        return Err(ApiError::bad_request(format!(
+            "hours must be one of {}",
+            guests::HOURS.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let key = body.get("key").and_then(Value::as_str).map(str::to_string);
+    let joined = tokio::task::spawn_blocking({
+        let store = store.clone();
+        let user = user.clone();
+        let project = project.clone();
+        move || guests::join(&store, &user, &project, &url, key.as_deref(), hours)
+    })
+    .await
+    .map_err(|_| ApiError::new(500, "the join could not be scheduled"))??;
+    Ok(Json(joined))
+}
+
+fn guest_in_project(store: &Shared, user: &gh_core::User, project: &gh_core::Project, id: &str) -> Result<Value, ApiError> {
+    let guest = {
+        let state = store.lock();
+        state
+            .extra
+            .get("guests")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|g| g.get("id").and_then(Value::as_str) == Some(id)).cloned())
+    };
+    let Some(guest) = guest else {
+        return Err(ApiError::not_found("unknown guest node"));
+    };
+    if guest.get("projectId").and_then(Value::as_str) != Some(project.id.as_str()) {
+        return Err(ApiError::not_found("unknown guest node"));
+    }
+    // Who added it, a project owner, or an admin may change its stay.
+    let may = guest.get("by").and_then(Value::as_str) == Some(user.id.as_str())
+        || user.role == gh_core::Role::Admin
+        || project
+            .members
+            .iter()
+            .any(|m| m.user_id == user.id && m.role == gh_core::ProjectRole::Owner);
+    if !may {
+        return Err(ApiError::new(403, "only who added the node, the project owner or an administrator can change its stay"));
+    }
+    Ok(guest)
+}
+
+/// `PUT /api/guests/{id}`: extend the stay.
+async fn extend_guest(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    let guest = guest_in_project(&store, &user, &project, &id)?;
+    let hours = body.get("hours").and_then(Value::as_u64).unwrap_or(0);
+    if !guests::HOURS.contains(&hours) {
+        return Err(ApiError::bad_request(format!(
+            "hours must be one of {}",
+            guests::HOURS.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let updated = guests::extend(&store, &id, hours)?;
+    let _ = guest;
+    Ok(Json(guests::public(&store, &updated, &user)))
+}
+
+/// `DELETE /api/guests/{id}`: the node leaves.
+async fn remove_guest(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Editor)?;
+    guest_in_project(&store, &user, &project, &id)?;
+    let removed = guests::leave(&store, &id)?;
+    Ok(Json(json!({ "removed": removed })))
 }
 
 /// `POST /api/board`: create a task, optionally pinned to a task and plan.

@@ -126,6 +126,18 @@ struct Query<'a> {
 /// models: workspace-owned cards are private to their owner, public cards are
 /// open, local cards belong to their owner or project members.
 fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
+    // A guest node's cards belong to the project that admitted it, and to nobody
+    // else: they are not part of the platform's own catalogue.
+    if let Some(project_id) = card.pointer("/extensions/guest/project").and_then(Value::as_str) {
+        let Some(user) = user else { return false };
+        let state = store.lock();
+        return state
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .map(|p| p.members.iter().any(|m| m.user_id == user.id))
+            .unwrap_or(false);
+    }
     let workspace_owner = card
         .get("extensions")
         .and_then(|e| e.get("workspace"))

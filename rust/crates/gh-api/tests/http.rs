@@ -3529,3 +3529,110 @@ async fn a_move_is_approved_only_when_the_card_asks_for_it() {
     assert_eq!(revoked["grant"]["active"], false);
     assert!(revoked["grant"]["revokedAt"].is_string());
 }
+
+/// A GeoMCP node that names itself and publishes one card — what a guest looks like.
+async fn mock_guest_node() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let card = serde_json::json!({
+        "id": "gc:data/guest-demo", "version": "1.0.0", "type": "data",
+        "source": "local", "status": "public",
+        "discoverable": {
+            "name": { "en": "Guest demo" }, "summary": { "en": "x" },
+            "provider": { "id": "guestx", "name": "Guest" }, "license": "CC0-1.0"
+        },
+        "invocable": {
+            "binding": { "protocol": "geomcp", "uri": "geomcp://guest-x/layer.get" },
+            "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }]
+        }
+    });
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(|Json(body): Json<Value>| async move {
+            let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+            let result = match method {
+                "geo.health" => serde_json::json!({ "status": "ok", "node": "guest-x", "protocol": "geomcp", "version": "1.0.0" }),
+                "geo.describe" => serde_json::json!({ "node": "guest-x", "geocards": [card.clone()] }),
+                _ => {
+                    let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("");
+                    if skill == "catalog.cards" {
+                        serde_json::json!({ "status": "ok", "outputs": { "cards": [card.clone()] } })
+                    } else {
+                        return Json(serde_json::json!({
+                            "jsonrpc": "2.0", "id": body.get("id").cloned().unwrap_or(serde_json::json!(1)),
+                            "error": { "code": 2001, "message": format!("Skill not found: {skill}") }
+                        }));
+                    }
+                }
+            };
+            Json(serde_json::json!({
+                "jsonrpc": "2.0", "id": body.get("id").cloned().unwrap_or(serde_json::json!(1)),
+                "result": result
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn a_guest_node_takes_part_in_one_project_only() {
+    let _guard = lock_secrets();
+    std::env::set_var("GH_PEERS", "geokg=http://127.0.0.1:9");
+    let url = mock_guest_node().await;
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    let bob = sign_in(&f.app, "bob").await;
+
+    // The check says what it found, and admits nothing.
+    let (status, _, checked) = send(
+        &f.app,
+        with_cookie("POST", "/api/guests/check", &owner, Some(serde_json::json!({ "endpoint": url }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checked}");
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(checked["node"], "guest-x");
+    assert_eq!(checked["cards"], 1);
+
+    let (status, _, joined) = send(
+        &f.app,
+        with_cookie("POST", "/api/guests", &owner, Some(serde_json::json!({ "endpoint": url, "hours": 1 }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["id"], "guest-x");
+    assert_eq!(joined["cards"], 1);
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/guests", &owner, None)).await;
+    assert_eq!(list["guests"].as_array().unwrap().len(), 1, "{list}");
+    assert!(list["hours"].as_array().unwrap().contains(&serde_json::json!(1)));
+
+    // A member of the project finds the guest's card; an outsider does not.
+    let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Guest%20demo", &owner, None)).await;
+    let ids: Vec<&str> = mine["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(ids.contains(&"gc:data/guest-demo"), "{ids:?}");
+    let (_, _, theirs) = send(&f.app, with_cookie("GET", "/api/cards?q=Guest%20demo", &bob, None)).await;
+    let ids: Vec<&str> = theirs["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(!ids.contains(&"gc:data/guest-demo"), "guest cards stay in their project: {ids:?}");
+
+    // Extending the stay: only valid durations.
+    let (status, _, body) = send(&f.app, with_cookie("PUT", "/api/guests/guest-x", &owner, Some(serde_json::json!({ "hours": 3 })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _, body) = send(&f.app, with_cookie("PUT", "/api/guests/guest-x", &owner, Some(serde_json::json!({ "hours": 8 })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Leaving removes the cards with it.
+    let (status, _, body) = send(&f.app, with_cookie("DELETE", "/api/guests/guest-x", &owner, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["removed"], true);
+    let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Guest%20demo", &owner, None)).await;
+    let ids: Vec<&str> = mine["cards"].as_array().unwrap().iter().filter_map(|c| c["id"].as_str()).collect();
+    assert!(!ids.contains(&"gc:data/guest-demo"), "leaving takes its cards: {ids:?}");
+    let _ = project;
+}
