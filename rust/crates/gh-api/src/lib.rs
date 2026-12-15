@@ -49,6 +49,7 @@ pub mod test_env {
 pub mod store;
 pub mod sweep;
 pub mod validator;
+pub mod carddemo;
 pub mod workspaces;
 pub mod value;
 
@@ -73,6 +74,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards", get(list_cards).post(create_card))
         .route("/api/cards/validate", post(validate_card))
         .route("/api/cards/{id}", get(get_card))
+        .route("/api/cards/{id}/demo", get(card_demo))
+        .route("/api/cards/{id}/preview", get(card_preview))
         .route("/api/nodes", get(list_nodes))
         .route("/api/nodes/{id}", axum::routing::patch(patch_node).delete(remove_node))
         .route("/api/nodes/{id}/check", post(check_node))
@@ -1949,6 +1952,56 @@ fn card_param_label(store: &Shared, step: &Value, name: &str) -> Option<String> 
         .and_then(Value::as_str)
         .or_else(|| param.get("description").and_then(Value::as_str))
         .map(str::to_string)
+}
+
+
+/// `GET /api/cards/{id}/demo`: data to try this card with, per input port.
+async fn card_demo(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = auth::current_user(&store, cookie_of(&headers).as_deref());
+    let card = {
+        let state = store.lock();
+        state
+            .cards
+            .iter()
+            .chain(state.user_cards.iter())
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .cloned()
+    }
+    .ok_or_else(|| ApiError::not_found("unknown card"))?;
+    let store_clone = store.clone();
+    let viewer = user.clone();
+    let body = tokio::task::spawn_blocking(move || carddemo::demo(&store_clone, &card, viewer.as_ref()))
+        .await
+        .map_err(|_| ApiError::new(500, "the demo could not be scheduled"))??;
+    Ok(Json(body))
+}
+
+/// `GET /api/cards/{id}/preview`: what this card looks like before anyone runs it.
+async fn card_preview(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let _ = auth::current_user(&store, cookie_of(&headers).as_deref());
+    let card = {
+        let state = store.lock();
+        state
+            .cards
+            .iter()
+            .chain(state.user_cards.iter())
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .cloned()
+    }
+    .ok_or_else(|| ApiError::not_found("unknown card"))?;
+    let store_clone = store.clone();
+    let body = tokio::task::spawn_blocking(move || carddemo::preview(&store_clone, &card))
+        .await
+        .map_err(|_| ApiError::new(500, "the preview could not be scheduled"))?;
+    Ok(Json(body))
 }
 
 /// `POST /api/runs/{id}/publish`: turn a run that worked into a case.

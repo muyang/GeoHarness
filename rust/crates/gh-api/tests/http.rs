@@ -2950,3 +2950,63 @@ async fn project_settings_hold_an_llm_a_masked_key_and_a_quota() {
     let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/projects/{project}/settings"), &owner, Some(serde_json::json!({ "key": { "provider": "qwen", "key": "short" } })))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
+
+#[tokio::test]
+async fn a_card_demo_offers_data_that_fits_each_port() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    // An operator whose single input asks for a vector with a transport semantic.
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/demo-op", "version": "1.0.0", "type": "operator", "source": "local",
+            "status": "public",
+            "discoverable": {
+                "name": { "en": "Demo op" }, "summary": { "en": "x" },
+                "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0"
+            },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-data-01/x" },
+                "auth": "public",
+                "inputs": [{ "name": "roads", "kind": "vector", "semantic": "transport.road" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{status}");
+
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/cards/gc%3Aoperator%2Fdemo-op/demo", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // No data card in the seed fits, so nothing is offered — and `ready` says so
+    // rather than pretending a fake suggestion exists.
+    assert_eq!(body["card"], "gc:operator/demo-op");
+    assert!(body["inputs"].as_array().unwrap().len() == 1, "{body}");
+    assert_eq!(body["inputs"][0]["port"]["name"], "roads");
+    assert_eq!(body["ready"], false, "{body}");
+}
+
+#[tokio::test]
+async fn a_card_preview_never_calls_a_node_the_card_does_not_name() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:data/demo-preview", "version": "1.0.0", "type": "data", "source": "local",
+            "status": "public",
+            "discoverable": { "name": { "en": "Preview" }, "summary": { "en": "x" },
+                              "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0",
+                              "coverage": { "bbox": [114.2, 30.5, 114.4, 30.66] } },
+            "preview": { "geojson": { "type": "FeatureCollection", "features": [] } },
+            "invocable": { "binding": { "protocol": "catalog", "uri": "catalog://x" }, "auth": "public",
+                           "inputs": [], "outputs": [{ "name": "d", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{status}");
+    let (status, _, body) = send(&f.app, with_cookie("GET", "/api/cards/gc%3Adata%2Fdemo-preview/preview", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bbox"], serde_json::json!([114.2, 30.5, 114.4, 30.66]));
+    assert_eq!(body["geojsonKind"], "data");
+}
