@@ -1860,6 +1860,69 @@ async fn drop_favorite(
     Ok(Json(json!({ "ids": ids })))
 }
 
+/// Rebuild a case's plan, applying the task's slot values.
+///
+/// Returns `None` when the case is unknown or unpublished: the caller then plans
+/// from scratch, which is the honest fallback rather than a plan that pretends to
+/// be the case.
+fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<Value>, ApiError> {
+    let card = {
+        let state = store.lock();
+        state
+            .user_cards
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(case_id))
+            .cloned()
+    };
+    let Some(card) = card else { return Ok(None) };
+    if card.get("status").and_then(Value::as_str) != Some("public") {
+        return Ok(None);
+    }
+    let case = card
+        .get("extensions")
+        .and_then(|e| e.get("case"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut steps = case
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    // `s2.distance` names one parameter of one step; anything else is not a slot.
+    if let Some(overrides) = task.get("params").and_then(Value::as_object) {
+        for (key, value) in overrides {
+            let Some((step_id, name)) = key.split_once('.') else { continue };
+            for step in steps.iter_mut() {
+                if step.get("id").and_then(Value::as_str) != Some(step_id) {
+                    continue;
+                }
+                if let Some(params) = step.get_mut("params").and_then(Value::as_object_mut) {
+                    if params.contains_key(name) {
+                        params.insert(name.to_string(), value.clone());
+                    }
+                }
+            }
+        }
+    }
+    let plan = json!({
+        "id": gh_core::new_id("p"),
+        "origin": "case",
+        "caseId": case_id,
+        "attempt": 1,
+        "assumptions": [],
+        "steps": steps,
+    });
+    let validation = validator::validate_plan(store, &plan, Some(task));
+    Ok(Some(json!({
+        "plan": plan,
+        "checks": validation.get("checks").cloned().unwrap_or(json!([])),
+        "ready": validation.get("ok").cloned().unwrap_or(json!(false)),
+    })))
+}
+
 /// `POST /api/runs/{id}/publish`: turn a run that worked into a case.
 ///
 /// A case is not a TaskSpec. A TaskSpec is one instance — this area, this period —
