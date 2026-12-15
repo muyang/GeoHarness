@@ -261,7 +261,7 @@ pub fn join(
     {
         let mut state = store.lock();
         let prefix = format!("geomcp://{node_id}/");
-        let mut tag_cards = |cards: &mut Vec<Value>| {
+        let tag_cards = |cards: &mut Vec<Value>| {
             for card in cards.iter_mut() {
                 let bound = card
                     .pointer("/invocable/binding/uri")
