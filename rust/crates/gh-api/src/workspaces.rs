@@ -275,6 +275,21 @@ pub fn public(store: &Shared, ws: &Value, viewer: &User, project_main: Option<&s
             "connectedAt": node.get("connectedAt"),
         });
         view["lend"] = ws.get("lend").cloned().unwrap_or(Value::Null);
+        // A connector that reports any skill beyond the two every connector has
+        // can run operators; the page says so instead of showing the file as
+        // unusable when it is not.
+        let computes = ws
+            .get("node")
+            .and_then(|n| n.get("skills"))
+            .and_then(Value::as_array)
+            .map(|skills| {
+                skills
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| s != "ws.profile" && s != "job.status")
+            })
+            .unwrap_or(false);
+        view["computes"] = json!(computes);
     }
     let _ = store;
     view
