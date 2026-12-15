@@ -3388,3 +3388,51 @@ async fn geo_near_and_within_ask_the_geokg_node_with_bounded_limits() {
     assert_eq!(body["params"]["id"], "admin.boundary.l0.249");
     assert_eq!(body["params"]["limit"], 500, "the default limit is bounded");
 }
+
+#[tokio::test]
+async fn an_admin_assigns_a_plan_and_only_plans_that_exist() {
+    let f = fixture();
+    let admin = sign_in(&f.app, "ann").await;
+    let bob = sign_in(&f.app, "bob").await;
+    let bob_id = {
+        let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &bob, None)).await;
+        me["user"]["id"].as_str().unwrap().to_string()
+    };
+
+    // A member cannot assign plans.
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/users/{bob_id}/plan"), &bob, Some(serde_json::json!({ "plan": "pro" })))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/users/{bob_id}/plan"), &admin, Some(serde_json::json!({ "plan": "pro" })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["plan"], "pro");
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/users/{bob_id}/plan"), &admin, Some(serde_json::json!({ "plan": "platinum" })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // null takes the override away; the answer still says null.
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/users/{bob_id}/plan"), &admin, Some(serde_json::json!({ "plan": serde_json::Value::Null })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["plan"], serde_json::Value::Null);
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", "/api/users/u_nope/plan", &admin, Some(serde_json::json!({ "plan": "pro" })))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn restoring_a_node_takes_its_removal_back() {
+    let _guard = lock_secrets();
+    std::env::set_var("GH_PEERS", "probe-node=http://127.0.0.1:9");
+    let f = fixture();
+    let admin = sign_in(&f.app, "ann").await;
+    let (status, _, removed) = send(&f.app, with_cookie("DELETE", "/api/nodes/probe-node", &admin, None)).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/nodes", &admin, None)).await;
+    assert!(!list["nodes"].as_array().unwrap().iter().any(|n| n["id"] == "probe-node"), "{list}");
+
+    let (status, _, body) = send(&f.app, with_cookie("POST", "/api/nodes/probe-node/restore", &admin, Some(serde_json::json!({})))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["restored"], true);
+    let (_, _, list) = send(&f.app, with_cookie("GET", "/api/nodes", &admin, None)).await;
+    assert!(list["nodes"].as_array().unwrap().iter().any(|n| n["id"] == "probe-node"), "{list}");
+}

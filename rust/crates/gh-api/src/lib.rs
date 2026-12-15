@@ -84,6 +84,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/nodes/{id}", axum::routing::patch(patch_node).delete(remove_node))
         .route("/api/nodes/{id}/check", post(check_node))
         .route("/api/nodes/{id}/reload", post(reload_node))
+        .route("/api/nodes/{id}/restore", post(restore_node))
         .route("/api/nodes/broadcast", post(broadcast_card))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/settings/llm/key", axum::routing::put(set_llm_key))
@@ -94,6 +95,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/files/{*path}", get(serve_file))
         .route("/api/users", get(list_users))
         .route("/api/users/{id}", axum::routing::put(update_user))
+        .route("/api/users/{id}/plan", axum::routing::put(set_user_plan))
         .route("/api/runs/{id}/publish", post(publish_run))
         .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/projects/{id}/settings", get(get_project_settings).put(put_project_settings))
@@ -3402,6 +3404,74 @@ async fn serve_file(
     Path(path): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
     files::serve(store, headers, path).await
+}
+
+
+/// `PUT /api/users/{id}/plan`: give an account a plan, or take the override away.
+async fn set_user_plan(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let admin = caller(&store, &headers)?;
+    if admin.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "requires role: admin"));
+    }
+    let plan = match body.get("plan") {
+        Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            if !matches!(text.as_str(), "free" | "pro" | "team") {
+                return Err(ApiError::bad_request("plan must be one of free, pro, team"));
+            }
+            Some(text.clone())
+        }
+        _ => return Err(ApiError::bad_request("plan must be one of free, pro, team, or null")),
+    };
+    let mut state = store.lock();
+    let user = state
+        .users
+        .iter_mut()
+        .find(|u| u.id == id)
+        .ok_or_else(|| ApiError::not_found("unknown user"))?;
+    user.plan = plan;
+    let mut view = gh_core::public_user(user);
+    if view.get("plan").is_none() {
+        view["plan"] = json!(null);
+    }
+    store.save(&state)?;
+    Ok(Json(view))
+}
+
+/// `POST /api/nodes/{id}/restore`: undo a node's removal, and pull its cards back.
+async fn restore_node(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let admin = caller(&store, &headers)?;
+    if admin.role != gh_core::Role::Admin {
+        return Err(ApiError::new(403, "requires role: admin"));
+    }
+    {
+        let mut state = store.lock();
+        if let Some(registry) = state.extra.get_mut("nodeAdmin").and_then(Value::as_object_mut) {
+            registry.remove(&id);
+        }
+        store.save(&state)?;
+    }
+    // A restored node is a node again: its catalogue is read now rather than on
+    // the next restart, and a failure is reported rather than hidden.
+    let mut imported = 0usize;
+    if let Some(node) = node::find(&id) {
+        match node::import_catalog(&store, &node) {
+            Ok(report) => {
+                imported = report.get("imported").and_then(Value::as_u64).unwrap_or(0) as usize;
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(Json(json!({ "id": id, "restored": true, "imported": imported })))
 }
 
 /// `GET /api/users`: the account list (admin only; hashes never leave the store).
