@@ -3436,3 +3436,52 @@ async fn restoring_a_node_takes_its_removal_back() {
     let (_, _, list) = send(&f.app, with_cookie("GET", "/api/nodes", &admin, None)).await;
     assert!(list["nodes"].as_array().unwrap().iter().any(|n| n["id"] == "probe-node"), "{list}");
 }
+
+#[tokio::test]
+async fn a_cards_owner_sets_how_its_data_moves() {
+    let f = fixture();
+    let owner = sign_in(&f.app, "ann").await;
+    let bob = sign_in(&f.app, "bob").await;
+    // An uploaded card is owned by the uploader.
+    let (_, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &owner, Some(serde_json::json!({
+            "name": "Clinics", "semantic": "facility.hospital", "filename": "c.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}}]}"#
+        }))),
+    )
+    .await;
+    let id = created["card"]["id"].as_str().unwrap().to_string();
+    let encoded = id.replace('/', "%2F").replace(':', "%3A");
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "stay" })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["policy"], "stay");
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &bob, Some(serde_json::json!({ "policy": "open" })))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, _, body) = send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "wherever" })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn submit_needs_a_pre_release_first() {
+    let f = fixture();
+    let cake = sign_in(&f.app, "ann").await;
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cake, Some(serde_json::json!({
+            "id": "gc:operator/submit-me", "version": "1.0.0", "type": "operator", "source": "local",
+            "status": "draft",
+            "discoverable": { "name": { "en": "O" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://gh-data-01/x" }, "auth": "public", "inputs": [], "outputs": [{ "name": "o", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let encoded = "gc%3Aoperator%2Fsubmit-me";
+    let (status, _, body) = send(&f.app, with_cookie("POST", &format!("/api/cards/{encoded}/submit"), &cake, Some(serde_json::json!({})))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("pre-release"), "{body}");
+}

@@ -80,6 +80,9 @@ pub fn app(store: Shared) -> Router {
         .route("/api/cards/{id}", get(get_card))
         .route("/api/cards/{id}/demo", get(card_demo))
         .route("/api/cards/{id}/preview", get(card_preview))
+        .route("/api/cards/{id}/movement", put(set_card_movement))
+        .route("/api/cards/{id}/prerelease", post(prerelease_card))
+        .route("/api/cards/{id}/submit", post(submit_card))
         .route("/api/nodes", get(list_nodes))
         .route("/api/nodes/{id}", axum::routing::patch(patch_node).delete(remove_node))
         .route("/api/nodes/{id}/check", post(check_node))
@@ -3839,6 +3842,238 @@ fn hex_val(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
+}
+
+
+// ── a card's owner: how it moves, pre-release, submit ──────────────────
+
+fn card_named(store: &Shared, id: &str) -> Option<Value> {
+    let state = store.lock();
+    state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+        .cloned()
+}
+
+fn is_card_owner(store: &Shared, card: &Value, user: &gh_core::User) -> bool {
+    if user.role == gh_core::Role::Admin {
+        return true;
+    }
+    let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+    let state = store.lock();
+    state.ownership.get(id).map(|o| o.user_id == user.id).unwrap_or(false)
+}
+
+/// `PUT /api/cards/{id}/movement`: how the card's data may move between nodes.
+async fn set_card_movement(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let card = card_named(&store, &id).ok_or_else(|| ApiError::not_found("unknown card"))?;
+    if card.get("type").and_then(Value::as_str) != Some("data") {
+        return Err(ApiError::bad_request("only data has a movement policy"));
+    }
+    let owner = {
+        let state = store.lock();
+        state.ownership.get(&id).map(|o| o.user_id.clone())
+    };
+    if owner.as_deref() != Some(user.id.as_str()) && user.role != gh_core::Role::Admin {
+        return Err(ApiError::new(
+            403,
+            if owner.is_some() {
+                "only the owner of this data decides how it moves"
+            } else {
+                "only an administrator decides how platform and peer data moves"
+            },
+        ));
+    }
+    if card.pointer("/extensions/workspace").is_some() {
+        return Err(ApiError::bad_request(
+            "set this file's policy in its workspace",
+        ));
+    }
+    let policy = body.get("policy").and_then(Value::as_str).unwrap_or("");
+    if !matches!(policy, "open" | "ask" | "stay") {
+        return Err(ApiError::bad_request("policy must be one of open, ask, stay"));
+    }
+    {
+        let mut state = store.lock();
+        let movement = state
+            .extra
+            .entry("movement".to_string())
+            .or_insert_with(|| json!({}));
+        if let Some(map) = movement.as_object_mut() {
+            if policy == "open" {
+                map.remove(&id);
+            } else {
+                map.insert(id.clone(), json!(policy));
+            }
+        }
+        store.save(&state)?;
+    }
+    Ok(Json(json!({ "id": id, "policy": policy })))
+}
+
+/// `POST /api/cards/{id}/prerelease`: try the card once in a sandbox before
+/// anyone reviews it — each input bound to a compatible public data card.
+async fn prerelease_card(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let card = card_named(&store, &id).ok_or_else(|| ApiError::not_found("unknown card"))?;
+    if !is_card_owner(&store, &card, &user) {
+        return Err(ApiError::new(403, "only the card owner can do this"));
+    }
+    let checked = cards::check_card(&card);
+    if checked.checks.iter().any(|c| c.severity == "error") {
+        return Err(ApiError::new(409, "resolve contract errors before pre-release"));
+    }
+    // Bind each input to the first public data card that fits it by kind and meaning.
+    let inputs_ports = card
+        .pointer("/invocable/inputs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let pool: Vec<Value> = {
+        let state = store.lock();
+        state
+            .cards
+            .iter()
+            .chain(state.user_cards.iter())
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("data"))
+            .filter(|c| {
+                c.pointer("/invocable/inputs")
+                    .and_then(Value::as_array)
+                    .map(|l| l.is_empty())
+                    .unwrap_or(false)
+            })
+            .filter(|c| {
+                c.pointer("/invocable/binding/protocol")
+                    .and_then(Value::as_str)
+                    != Some("catalog")
+            })
+            .cloned()
+            .collect()
+    };
+    let mut inputs = serde_json::Map::new();
+    for port in &inputs_ports {
+        let kind = port.get("kind").and_then(Value::as_str);
+        let semantic = port.get("semantic").and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "*");
+        let hit = pool.iter().find(|c| {
+            let out = c
+                .pointer("/invocable/outputs/0")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let kind_ok = out.get("kind").and_then(Value::as_str) == kind || kind.is_none();
+            let sem_ok = semantic
+                .map(|wanted| out.get("semantic").and_then(Value::as_str) == Some(wanted))
+                .unwrap_or(true);
+            kind_ok && sem_ok
+        });
+        if let (Some(hit), Some(name)) = (hit, port.get("name").and_then(Value::as_str)) {
+            inputs.insert(
+                name.to_string(),
+                json!(format!("card:{}", hit.get("id").and_then(Value::as_str).unwrap_or(""))),
+            );
+        }
+    }
+    let task = json!({
+        "id": gh_core::new_id("t"),
+        "utterance": "sandbox pre-release",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "outputs": { "value": [], "status": "explicit", "blocking": false },
+        "area": { "value": { "bbox": [114.2, 30.5, 114.4, 30.66], "name": "sandbox" }, "status": "assumption", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "acceptance": [],
+    });
+    let plan = json!({
+        "id": gh_core::new_id("p"),
+        "origin": "manual",
+        "attempt": 1,
+        "assumptions": ["sandbox inputs chosen automatically"],
+        "steps": [{ "id": "sandbox", "cardId": id, "inputs": inputs, "params": {} }],
+    });
+    let report = validator::validate_plan(&store, &plan, Some(&task));
+    let ready = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let project = {
+        let state = store.lock();
+        state
+            .ownership
+            .get(&id)
+            .and_then(|o| state.projects.iter().find(|p| p.id == o.project_id).cloned())
+    };
+    let run = if ready {
+        match project {
+            Some(project) => Some(
+                executor::execute_plan(&store, &plan, &task, &user, &project, None)
+                    .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?,
+            ),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let succeeded = run
+        .as_ref()
+        .and_then(|r| r.get("status"))
+        .and_then(Value::as_str)
+        == Some("succeeded");
+    if succeeded {
+        // The card enters pre-release: it passed a sandbox run on a real node.
+        let mut state = store.lock();
+        if let Some(existing) = state
+            .user_cards
+            .iter_mut()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            existing["status"] = json!("prerelease");
+            store.save(&state)?;
+        }
+    }
+    let status = if succeeded {
+        "prerelease"
+    } else {
+        card.get("status").and_then(Value::as_str).unwrap_or("draft")
+    };
+    Ok(Json(json!({ "report": report, "run": run, "status": status })))
+}
+
+/// `POST /api/cards/{id}/submit`: send a pre-released card to review.
+async fn submit_card(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let card = card_named(&store, &id).ok_or_else(|| ApiError::not_found("unknown card"))?;
+    if !is_card_owner(&store, &card, &user) {
+        return Err(ApiError::new(403, "only the card owner can do this"));
+    }
+    if card.get("status").and_then(Value::as_str) != Some("prerelease") {
+        return Err(ApiError::new(409, "run the sandbox pre-release first"));
+    }
+    {
+        let mut state = store.lock();
+        if let Some(existing) = state
+            .user_cards
+            .iter_mut()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            existing["status"] = json!("review");
+        }
+        store.save(&state)?;
+    }
+    Ok(Json(json!({
+        "status": "review",
+        "registry": "pending in GeoHarness's review queue (no registry is configured in this deployment)",
+    })))
 }
 
 /// `PUT /api/settings/llm/key`: store or clear one provider's key (admin).
