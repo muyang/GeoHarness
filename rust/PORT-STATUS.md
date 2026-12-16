@@ -10,9 +10,8 @@ Vite on 8188. On this machine the linker is broken (`xcrun` / SDK); builds need
 the `-C linker=…ld-wrapper.sh -C link-arg=-syslibroot …` flags described in the
 script's history.
 
-Tests: **301 passing** — 60 `gh-core`, 103 `gh-api` lib + 120 `gh-api` HTTP +
-4, 7, 2 in the other suites. `cargo test --workspace`. (The last full run also
-caught an env leak: tests that changed `GH_PEERS` now restore it via a guard.)
+Tests: **303 passing** — 60 `gh-core`, 107 `gh-api` lib + 123 `gh-api` HTTP +
+4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-16).
 
 ## Ported
 
