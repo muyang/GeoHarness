@@ -20,12 +20,12 @@ is not yet delivery-ready.** The deterministic chain planner now covers indicato
 ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
 is fixed; automatic execution spot checks pass. The phase-2 work below adds model-first reading of new
 tasks, runtime replanning, node job polling and independent-root concurrency. `cargo test --workspace` is
-322 passing (§7). The executor now expands plan loop groups, selects planned fallbacks when their primary
+323 passing (§7). The executor now expands plan loop groups, selects planned fallbacks when their primary
 step fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off
 the HTTP handler. The full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution
 29/29, acceptance 29/29** (the expected-gap case is excluded from the execution denominator; §7). The
 remaining planner/runtime gaps are the follow-up/query/retrieval branches of the TypeScript model-first
-interpreter, a general DAG scheduler for every ready step and the local raster adapter. The other delivery
+interpreter, a general DAG scheduler for fallback-bearing plans and the local raster adapter. The other delivery
 gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
 closed.
 
@@ -49,7 +49,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **322 passing** (60 gh-core, 124 gh-api lib, 125 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **323 passing** (60 gh-core, 124 gh-api lib, 126 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -126,12 +126,13 @@ data, not committed); record them with the environment.
 1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
    reference (30/30 vs 24/30); the executor expands loop groups, selects planned fallbacks on failure, applies
    node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
-   another public source, and runs independent root steps concurrently. The 30-case `--run` completes at
+   another public source, runs each ready level of fallback-free plans concurrently, and prefetches independent
+   roots in fallback plans. The 30-case `--run` completes at
    **29/29 execution and 29/29 acceptance** (expected-gap case excluded). Remaining: the
    follow-up/query/retrieval branches of the TypeScript model-first interpreter are not ported (new-task
-   model-first reading is); the executor still has no general DAG scheduler for every ready step (it
-   prefetches independent roots, not arbitrary ready steps); and the chain planner is specialised to the
-   covered shapes.
+   model-first reading is); fallback-free plans execute every ready level concurrently, but fallback-bearing
+   plans still prefetch independent roots and then handle the rest sequentially (no general conditional DAG);
+   and the chain planner is specialised to the covered shapes.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -246,7 +247,7 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
   ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
   ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
-- `cargo test --workspace`: **312 passing at that point** (now 322; 60 + 124 + 125 + 4 + 7 + 2). Tests cover loop expansion,
+- `cargo test --workspace`: **312 passing at that point** (now 323; 60 + 124 + 126 + 4 + 7 + 2). Tests cover loop expansion,
   `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
   zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
@@ -271,7 +272,7 @@ is `docs/evidence/bench-rust-2026-12-18-run-phase2.json`; it exposed a model-fir
 ## 8. Residual work before external production
 
 1. Close the remaining planner/runtime gaps above: the TypeScript model-first follow-up/query/retrieval
-   branches and a general DAG scheduler for every ready step. Keep the 30-case plan-only benchmark and the
+   branches and a general DAG scheduler for fallback-bearing plans. Keep the 30-case plan-only benchmark and the
    final 29/29 `--run` green while generalising; do not call the whole pipeline at parity on that basis
    alone. The completed full `--run` is recorded (29/29 execution and acceptance).
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.

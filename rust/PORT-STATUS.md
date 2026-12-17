@@ -1,6 +1,6 @@
 # GeoHarness Rust port — status
 
-> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The full 30-case `--run` is recorded at **29/29 execution and 29/29 acceptance** (discovery/composability 30/30; expected-gap case excluded from execution). New-task model-first interpretation, runtime replanning, node job polling, independent-root concurrency and China four-part area handling are implemented. Remaining: the follow-up/query/retrieval branches of the model-first interpreter, a general DAG scheduler for every ready step (the current parallel path covers independent roots), and the other gaps below; do not claim whole-pipeline parity yet.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The full 30-case `--run` is recorded at **29/29 execution and 29/29 acceptance** (discovery/composability 30/30; expected-gap case excluded from execution). New-task model-first interpretation, runtime replanning, node job polling, ready-level concurrency for fallback-free plans, independent-root prefetch for fallback plans, and China four-part area handling are implemented. Remaining: the follow-up/query/retrieval branches of the model-first interpreter, a general conditional DAG scheduler for fallback-bearing plans, and the other gaps below; do not claim whole-pipeline parity yet.
 
 Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
@@ -13,7 +13,7 @@ compatibility wrapper for `dev.mjs`. On this machine the linker is broken
 (`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
 `scripts/dev.mjs` adds when it finds the wrapper.
 
-Tests: **322 passing** — 60 `gh-core`, 124 `gh-api` lib + 125 `gh-api` HTTP +
+Tests: **323 passing** — 60 `gh-core`, 124 `gh-api` lib + 126 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-18). The
 storage and quota code is not yet covered by dedicated integration tests.
 
@@ -52,7 +52,7 @@ storage and quota code is not yet covered by dedicated integration tests.
 | Movement | policy per card, grants for "ask me" data, placement check (what would move) |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project |
 | Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key, provider and model win for its own requests (`llm::with_project`; parse and plan pass the request's project) |
-| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice; a model-first reading for new tasks validated against the catalogue, rules and gazetteer. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Executor expands loops/gathers, selects planned fallbacks on failure, applies node checks/partial coverage and automatic acceptance, runs batch/sweep jobs off the request thread, long-polls node jobs, runtime-replans failed steps and runs independent roots concurrently. Full `--run`: **29/29 execution, 29/29 acceptance**. Remaining: model-first follow-up/query/retrieval branches and a general DAG for every ready step |
+| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice; a model-first reading for new tasks validated against the catalogue, rules and gazetteer. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Executor expands loops/gathers, selects planned fallbacks on failure, applies node checks/partial coverage and automatic acceptance, runs batch/sweep jobs off the request thread, long-polls node jobs, runtime-replans failed steps, runs every ready level of fallback-free plans concurrently and prefetches independent roots in fallback plans. Full `--run`: **29/29 execution, 29/29 acceptance**. Remaining: model-first follow-up/query/retrieval branches and a general conditional DAG for fallback-bearing plans |
 | Node handoff | short-lived `/api/blob/{token}` links on inputs; `/artifact` fetch-back of a node's result files into the run folder; non-fatal transfer reporting |
 | Registry / quotas | card submission, review and result cards write to the registry; runs/day + concurrent-job + project daily quota enforced |
 | Execution inputs | `card:` inputs to an operator are read through the card's node (or the local adapter) and handed over as artifacts; the request bbox is expressed in the card's CRS (WGS84→UTM) and the CRS is kept through SDK import |
@@ -64,8 +64,8 @@ storage and quota code is not yet covered by dedicated integration tests.
    fallbacks and honest gaps. Loop groups and failure-triggered fallbacks execute; node checks, automatic
    acceptance, async batch/sweep jobs, node job polling, runtime replanning and independent-root concurrency
    are implemented. The completed full `--run` is **29/29 execution and 29/29 acceptance**. Still open: the
-   TS model-first interpreter's follow-up/query/retrieval branches and a general DAG scheduler for every
-   ready step. Use `npm run dev:ts` where the general interpreter matters.
+   TS model-first interpreter's follow-up/query/retrieval branches and a general conditional DAG for
+   fallback-bearing plans. Use `npm run dev:ts` where the general interpreter matters.
 2. **The local adapter reads GeoJSON only** (and only WGS84); a raster upload or a
    result that is not GeoJSON is refused with a reason.
 3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
