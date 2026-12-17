@@ -146,6 +146,13 @@ fn node_url_for(card: &Value) -> String {
 /// `submitForReview`: replace an earlier submission of the same card, then submit
 /// this one as pending. Returns the node URL used (for diagnostics) on success.
 pub fn submit_for_review(card: &Value) -> Result<String, String> {
+    let card = card.clone();
+    std::thread::spawn(move || submit_for_review_inner(&card))
+        .join()
+        .map_err(|_| "registry submit thread panicked".to_string())?
+}
+
+fn submit_for_review_inner(card: &Value) -> Result<String, String> {
     let base = registry_url();
     let id = sdk_id(card.get("id").and_then(Value::as_str).unwrap_or(""));
     let node_url = node_url_for(card);
@@ -172,6 +179,16 @@ pub fn submit_for_review(card: &Value) -> Result<String, String> {
 /// `review`: send an approve/reject decision to the registry. The byline is
 /// folded into the note, as in the TypeScript adapter.
 pub fn review(card_id: &str, decision: &str, note: &str, by: &str) -> Result<(), String> {
+    let card_id = card_id.to_string();
+    let decision = decision.to_string();
+    let note = note.to_string();
+    let by = by.to_string();
+    std::thread::spawn(move || review_inner(&card_id, &decision, &note, &by))
+        .join()
+        .map_err(|_| "registry review thread panicked".to_string())?
+}
+
+fn review_inner(card_id: &str, decision: &str, note: &str, by: &str) -> Result<(), String> {
     let base = registry_url();
     let id = sdk_id(card_id);
     let body = json!({ "note": format!("{note} (by {by})") });

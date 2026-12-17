@@ -13,12 +13,16 @@ still open. Command-level evidence is in
 the systemd reference unit. The TypeScript server in `server/` remains the **reference implementation**:
 `npm run dev:ts` / `npm run start:ts` run it; it is the comparison target for parity.
 
-The switch was made on request. **Current assessment: the switch is complete at the configuration, default
-and documentation level, but the Rust baseline is not yet delivery-ready.** The 30-case benchmark discovery is
-15/30 against the TypeScript reference's 24/30, and a live execution spot check of a local single-indicator
-question failed in the node data handoff (§3, §5). The default is Rust so its remaining work is visible and
-testable; a pilot that needs today's understanding/execution quality should use `npm run dev:ts` (the
-TypeScript reference) until the planner and handoff gaps are closed.
+The switch was made on request. **Current assessment (after the 2026-12-17 follow-up): the switch is
+complete at the configuration, default and documentation level, but the Rust baseline is not yet
+delivery-ready.** Composite task *shapes* now parse (ratio/change/trend/multi-criteria) and the 30-case
+plan-only benchmark improved from 15/30 to **17/30 discovery** (TypeScript reference 24/30); composability is
+**23/30** (reference 24/30) because the simple template planner now produces invalid chains for some
+composite tasks. The node artifact handoff is fixed and verified with valid manual chains (including a remote
+GGPG raster; §7). The automatic `bench --run wuhan-followup` still fails, now because the template planner
+wires a raster into a vector step, not because of file transfer. Plan construction at TypeScript parity is
+the main open gap. The TypeScript reference (`npm run dev:ts`) remains the fallback for a pilot that needs
+today's quality.
 
 ## 2. What changed for the switch
 
@@ -84,13 +88,13 @@ on the post-fix spot-check).
 - Job/API flows (login with a TS-created account, projects, settings), peer catalogue import via cache and
   live nodes, node health, and the tests listed in §3 were exercised. Registry writes and quota 429 paths
   are implemented but still need dedicated integration tests (not covered by the current suite).
-- **Execution spot check failed:** `npm run bench -- --run wuhan-followup` on the Rust dev stack returned
-  discovery 1/1, composability 1/1, **execution 0/1, acceptance 0/1**. The error was
-  `[2003] Skill 'choropleth' failed: input worldpop-2020-….tif is not on this node and the caller sent no
-  URI`. The TypeScript reference had completed the same kind of local execution in its earlier spot check
-  (2/2). A plan-only suite cannot see this; it blocks calling the Rust baseline delivery-ready.
-- **No completion of the full plan+execute benchmark on Rust**; only the plan-only suite and this execution
-  spot check were run.
+- **Execution spot check (initial, now fixed):** it failed with `input worldpop-2020-….tif is not on this
+  node and the caller sent no URI`; §7 records the blob/artifact handoff fix and the successful manual
+  execution chains (including the remote GGPG transfer). The automatic `bench --run wuhan-followup` still
+  reports execution 0/1, but now with a valid-file error ("utf-8 codec can't decode …"), because the template
+  planner produced a chain that feeds a raster to choropleth. That is a plan-construction issue.
+- **No completion of the full plan+execute benchmark on Rust**; only the plan-only suite and execution spot
+  checks were run.
 
 ## 4. Reproduce
 
@@ -128,9 +132,9 @@ data, not committed); record them with the environment.
    (OGE execution needs an account).
 9. Registry write and quota paths need dedicated integration tests; the store migration covered users,
    projects, settings and sessions in one live store, not every historical state shape.
-10. **Node data handoff (execution)** — a live local case failed because a data file produced/handled on one
-    node was not transferred to the compute node with a URI/basis link; a plan-only suite does not catch
-    this. This must be fixed before calling the Rust baseline execution-complete. See §3.
+10. **Node data handoff — fixed in the follow-up.** Blob links, a `/api/blob/{token}` endpoint and
+    `/artifact` bring-back are now implemented and verified (§7); the remaining execution failure is plan
+    construction, covered by gap 1.
 
 ## 6. Acceptance checklist for a pilot
 
@@ -147,11 +151,47 @@ data, not committed); record them with the environment.
 - [ ] Backup of `data/` and secrets is taken; a restore has been tried once.
 - [ ] The deployment's GH_PEERS excludes peers it does not want; the TypeScript fallback is documented.
 
-## 7. Residual work before external production
+## 7. Follow-up (same day): composite task rules + node handoff
 
-1. Port the TypeScript model-first interpreter and rules composite derivation (rate, ratio, change, trend,
-   multi-criteria) to Rust and rerun the 30-case benchmark against the TS numbers; do not call Rust at
-   parity until discovery/composability match.
+**Node handoff (fixed, validated).** The executor now gives every file input a short-lived
+`http://…/api/blob/{token}` URL (`GH_PUBLIC_URL`, expiry `GH_BLOB_TTL_MIN`), serves the file without a
+session, pulls result files a remote node kept on its own host through `/artifact` into the run folder, and
+rewrites the output path before later steps use it. The blocking HTTP calls run on OS threads so they don't
+panic inside Tokio. Verification:
+
+- A manual five-step plan (worldpop read → districts → zonal-statistics → choropleth → uncertainty note)
+  succeeded; a second plan using the **remote GGPG 1 km WorldPop raster** succeeded and recorded a
+  `transfer` check (`worldpop-2020-….tif (0.10 MB) fetched from ggpg`). All five steps were `ok`.
+- `cg:skill/uncertainty-note` was restored by not importing the built-in GeoNodes' generic skill cards; the
+  catalogue now matches the TS server (828 vs 827 cards in this environment).
+
+**Composite rules (ported, task understanding only).** `parse_task_rules` now derives:
+- `composite.ratio` (e.g. "Hospitals per 100,000 people by district in Wuhan" → hospitals ÷ population,
+  scale 100000; `analysis.rate_per_population` output);
+- `composite.change` / `composite.trend` (e.g. "武汉各区2010至2020年人口变化" → population change 2010→2020;
+  "Population trend by province in Kenya, every 5 years" → trend from 2006 to latest, every 5 years);
+- `composite.score` for multi-criteria questions, including criteria with `change` (e.g. population growth
+  since 2010 + low transit coverage).
+
+The TypeScript model-first interpreter and the deterministic plan builder are **not** ported: Rust still
+plans composites with its simple chain planner (or the small LLM planner). That's why composability dropped
+while discovery rose.
+
+Plan-only benchmark (30 cases, no `--run`) after this change: **discovery 17/30, composability 23/30**;
+raw rows `docs/evidence/bench-rust-2026-12-17-after-composite-parse.json`, comparison in
+`docs/evidence/2026-12-17-round2.md`. The TypeScript reference: 24/30 and 24/30.
+`cargo test --workspace` is still **303 passing**.
+
+Next: port the deterministic planner (backward chaining over card contracts, composite chain assembly,
+groups/loops, fallbacks, honest gap refusals). Until then the automatic execution spot check fails on the
+plan, not on data transport.
+
+## 8. Residual work before external production
+
+1. Port the TypeScript deterministic planner (backward chaining, composite chain assembly, loops/trend
+   groups, fallbacks, honest gap refusals); the composite rules now parse but plans still don't match.
+   Rerun the 30-case benchmark after each increment; do not call Rust at parity until discovery/composability
+   match.
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance

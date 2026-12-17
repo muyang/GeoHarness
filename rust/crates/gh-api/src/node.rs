@@ -188,6 +188,50 @@ pub fn execute(node: &Node, params: Value) -> CallResult {
     }
 }
 
+/// Copy a result file a node kept on its own host (`GET /artifact`, with the
+/// node's key when it has one). Mirrors the TypeScript adapter's fetchArtifact.
+pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result<u64, String> {
+    // reqwest's blocking client owns a runtime; creating/dropping it on a Tokio
+    // worker panics ("Cannot drop a runtime in a context where blocking is not
+    // allowed"). The executor calls us from async handlers, so the whole fetch
+    // moves to a plain OS thread (the same is true for registry writes).
+    let url = node.url.clone();
+    let key = node.key.clone();
+    let path = path.to_string();
+    let dest = dest.to_path_buf();
+    std::thread::spawn(move || -> Result<u64, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut url = reqwest::Url::parse(&format!("{}/artifact", url.trim_end_matches('/')))
+            .map_err(|e| e.to_string())?;
+        url.query_pairs_mut().append_pair("path", &path);
+        let mut req = client.get(url.clone());
+        if let Some(key) = &key {
+            req = req.header("x-api-key", key);
+        }
+        let response = req.send().map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            let status = response.status();
+            return Err(format!(
+                "fetching {} from {} -> HTTP {status}: {}",
+                path.rsplit('/').next().unwrap_or(&path),
+                url,
+                response.text().unwrap_or_default().chars().take(160).collect::<String>()
+            ));
+        }
+        let bytes = response.bytes().map_err(|e| e.to_string())?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        Ok(bytes.len() as u64)
+    })
+    .join()
+    .map_err(|_| "artifact fetch thread panicked".to_string())?
+}
+
 /// `geo.capabilities`: what this node can do (skills, and the cards it publishes).
 pub fn capabilities(node: &Node) -> Result<Value, String> {
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(15));

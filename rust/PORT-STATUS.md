@@ -52,16 +52,19 @@ storage and quota code is not yet covered by dedicated integration tests.
 | Movement | policy per card, grants for "ask me" data, placement check (what would move) |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project |
 | Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key, provider and model win for its own requests (`llm::with_project`; parse and plan pass the request's project) |
+| Composite task rules | `composite.ratio` (per-population), `composite.change`, `composite.trend`, `composite.score` with criteria/change spans — task shapes only; the plan builder is not ported |
+| Node handoff | short-lived `/api/blob/{token}` links on inputs; `/artifact` fetch-back of a node's result files into the run folder; non-fatal transfer reporting |
+| Registry / quotas | card submission, review and result cards write to the registry; runs/day + concurrent-job + project daily quota enforced |
 | Execution inputs | `card:` inputs to an operator are read through the card's node (or the local adapter) and handed over as artifacts; the request bbox is expressed in the card's CRS (WGS84→UTM) and the CRS is kept through SDK import |
 
 ## Known gaps — stated, not hidden
 
-1. **Task interpretation / composite planning is not at parity (largest gap).** The rules parser lacks
-   TypeScript's rate/ratio/change/trend/multi-criteria derivation; the LLM path only refines a rules task
-   with a shorter prompt instead of running the TypeScript model-first interpreter. The 30-case benchmark
-   shows the gap (see `docs/DELIVERY.md`): e.g. "Hospitals per 100,000 people by district in Wuhan" is read
-   as `indicator.population` instead of `composite.ratio`, and "武汉各区2010至2020年人口变化" as population
-   instead of `composite.change`. Use `npm run dev:ts` until this is ported.
+1. **Plan construction is not at parity (largest gap).** Composite task rules now parse rate/ratio,
+   change/trend and multi-criteria questions (17/30 discovery vs the TS reference's 24/30), but Rust still
+   plans with a simple chain builder, not the TypeScript deterministic planner (backward chaining over card
+   contracts, composite chain assembly, loops/trend groups, fallbacks, honest gap refusals). Composability
+   dropped to 23/30 because composite plans are incomplete. The TypeScript model-first interpreter is also
+   not ported. Use `npm run dev:ts` until this is ported.
 2. **The local adapter reads GeoJSON only** (and only WGS84); a raster upload or a
    result that is not GeoJSON is refused with a reason.
 3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do

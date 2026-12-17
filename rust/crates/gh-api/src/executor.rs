@@ -148,6 +148,35 @@ fn registered_nodes(store: &Shared) -> Vec<String> {
     ids
 }
 
+/// What a node needs of an input; every file also gets a short-lived link, so
+/// a node that cannot read this host's path can fetch it (`blob::offer`).
+fn linked_value(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(linked_value).collect()),
+        Value::Object(_) => {
+            if value.get("local").is_some() || value.get("keptOn").is_some() {
+                return value.clone();
+            }
+            let Some(path) = value.get("path").and_then(Value::as_str) else {
+                return value.clone();
+            };
+            let mut out = value.clone();
+            if out.get("url").is_none() {
+                if let Some(url) = crate::blob::offer(path) {
+                    out["url"] = json!(url);
+                }
+            }
+            if out.get("etag").is_none() {
+                if let Some(etag) = crate::blob::etag(path) {
+                    out["etag"] = json!(etag);
+                }
+            }
+            out
+        }
+        _ => value.clone(),
+    }
+}
+
 fn card_by_id(store: &Shared, id: &str) -> Option<Value> {
     let state = store.lock();
     state
@@ -264,10 +293,75 @@ fn card_crs(card: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn runs_root() -> std::path::PathBuf {
+    std::env::var("GH_RUNS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::current_dir()
+                .unwrap_or_default()
+                .join("data")
+                .join("runs")
+        })
+}
+
+/// Pull result files a node kept on its own host into our run folder, and
+/// rewrite each output path to the local copy. A local node's paths are left
+/// alone; a remote node answers `/artifact`. This is the TypeScript
+/// executor's `bringBack`, and it is what lets the next step read the file.
+fn bring_back_value(
+    value: &mut Value,
+    node: &crate::node::Node,
+    dest_dir: &std::path::Path,
+    trailer: &mut Vec<Value>,
+) -> Result<(), String> {
+    let Some(obj) = value.as_object_mut() else { return Ok(()); };
+    let pull = |obj: &mut Map<String, Value>, key: &str, trailer: &mut Vec<Value>| -> Result<(), String> {
+        let Some(path) = obj.get(key).and_then(Value::as_str).map(str::to_string) else { return Ok(()); };
+        if std::path::Path::new(&path).is_file() {
+            return Ok(());
+        }
+        let name = path.rsplit('/').next().unwrap_or("artifact").to_string();
+        let dest = dest_dir.join(format!("{}-{name}", node.id));
+        // A node may not offer `/artifact` (a mock, or a node whose files are
+        // actually visible here): keep its path and report the transfer, rather
+        // than failing a step that may still run against the shared filesystem.
+        match crate::node::fetch_artifact(node, &path, &dest) {
+            Ok(bytes) => {
+                obj.insert(key.to_string(), json!(dest.display().to_string()));
+                trailer.push(json!({ "name": "transfer", "ok": true, "detail": format!("{name} ({:.2} MB) fetched from {}", bytes as f64 / 1e6, node.id) }));
+            }
+            Err(error) => {
+                trailer.push(json!({ "name": "transfer", "ok": false, "detail": format!("{name}: {error}") }));
+            }
+        }
+        Ok(())
+    };
+    pull(obj, "path", trailer)?;
+    if let Some(preview) = obj.get_mut("preview").and_then(Value::as_object_mut) {
+        if let Some(raster) = preview.get_mut("raster").and_then(Value::as_object_mut) {
+            pull(raster, "png", trailer)?;
+        }
+    }
+    Ok(())
+}
+
+fn bring_back_ports(
+    ports: &mut Map<String, Value>,
+    node: &crate::node::Node,
+    dest_dir: &std::path::Path,
+) -> Result<Vec<Value>, String> {
+    let mut trailer = Vec::new();
+    for value in ports.values_mut() {
+        bring_back_value(value, node, dest_dir, &mut trailer)?;
+    }
+    Ok(trailer)
+}
+
 fn read_data_card(
     card: &Value,
     task: &Value,
     checks: &mut Vec<Value>,
+    run_id: &str,
 ) -> Result<Value, String> {
     let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let node = node_of(card);
@@ -302,7 +396,10 @@ fn read_data_card(
     if !outcome.ok {
         return Err(outcome.error.unwrap_or_else(|| format!("the node {node} refused the read")));
     }
-    let ports = node_outputs(&outcome.result);
+    let mut ports = node_outputs(&outcome.result);
+    let dest = runs_root().join(run_id).join("read");
+    let trailer = bring_back_ports(&mut ports, &config, &dest)?;
+    checks.extend(trailer);
     let value = ports
         .values()
         .next()
@@ -400,7 +497,7 @@ fn run_step(
                         Some(referenced)
                             if referenced.get("type").and_then(Value::as_str) == Some("data") =>
                         {
-                            match read_data_card(&referenced, task, &mut checks) {
+                            match read_data_card(&referenced, task, &mut checks, run_id) {
                                 Ok(artifact) => {
                                     resolved.insert(name.clone(), artifact);
                                 }
@@ -585,7 +682,11 @@ fn run_step(
         // `params` object, so `inputs` and `out_dir` live inside it — the card's
         // own parameters travel alongside them.
         let mut skill_params = params_payload.clone();
-        skill_params.insert("inputs".into(), Value::Object(resolved.clone()));
+        let inputs = resolved
+            .iter()
+            .map(|(k, v)| (k.clone(), linked_value(v)))
+            .collect::<Map<String, Value>>();
+        skill_params.insert("inputs".into(), Value::Object(inputs));
         skill_params.insert("out_dir".into(), json!(out_dir));
         json!({
             "skill": skill,
@@ -610,7 +711,23 @@ fn run_step(
             ports: Map::new(),
         };
     }
-    let ports = node_outputs(&call.result);
+    let mut ports = node_outputs(&call.result);
+    let out_dest = runs_root().join(run_id).join(&step_id);
+    match bring_back_ports(&mut ports, &node_config, &out_dest) {
+        Ok(trailer) => checks.extend(trailer),
+        Err(error) => {
+            return StepOutcome {
+                evidence: json!({
+                    "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+                    "status": "failed", "startedAt": started, "finishedAt": now(),
+                    "checks": checks, "outputs": {},
+                    "error": format!("bringing the result back from {node} failed: {error}"),
+                }),
+                ok: false,
+                ports: Map::new(),
+            };
+        }
+    }
     let evidence_outputs = if ports.is_empty() {
         let mut raw = Map::new();
         raw.insert("result".to_string(), call.result.clone());

@@ -19,6 +19,7 @@ pub mod llm;
 pub mod knowledge;
 pub mod node;
 pub mod registry;
+pub mod blob;
 pub mod places;
 pub mod plan_llm;
 pub mod planner;
@@ -75,6 +76,7 @@ use crate::store::Shared;
 pub fn app(store: Shared) -> Router {
     Router::new()
         .route("/api/health", get(health))
+        .route("/api/blob/{token}", get(blob_download))
         .route("/api/auth/register", post(register))
         .route("/api/auth/login", post(login))
         .route("/api/auth/me", get(me))
@@ -202,6 +204,34 @@ pub fn app(store: Shared) -> Router {
         )
         .fallback(unported)
         .with_state(store)
+}
+
+/// `GET /api/blob/{token}`: a short-lived file link for a GeoNode. Public by
+/// design (like the TypeScript server): the token names one file the executor
+/// chose and expires.
+async fn blob_download(Path(token): Path<String>) -> axum::response::Response {
+    let Some(path) = blob::path_for(&token) else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            "link expired or unknown".to_string(),
+        )
+            .into_response();
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => (
+            axum::http::StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            axum::http::StatusCode::NOT_FOUND,
+            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            "file gone".to_string(),
+        )
+            .into_response(),
+    }
 }
 
 /// Health is deliberately cheap: it must answer before the store is usable.

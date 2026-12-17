@@ -232,6 +232,378 @@ fn match_goal(store: &Shared, utterance: &str) -> GoalMatch {
     }
 }
 
+
+#[derive(Clone)]
+struct Criterion {
+    id: String,
+    goal: GoalSpec,
+    direction: String,
+    explicit: bool,
+    change: Option<Value>,
+}
+
+struct CompositeSpec {
+    method: &'static str,
+    criteria: Vec<Criterion>,
+    scale: Option<u64>,
+    select: Option<(String, u64)>,
+    trend: bool,
+}
+
+impl GoalSpec {
+    fn first_semantic(&self) -> String {
+        self.outputs
+            .first()
+            .and_then(|o| o.get("semantic"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn has_group_by(&self) -> bool {
+        self.outputs
+            .first()
+            .and_then(|o| o.get("groupBy"))
+            .and_then(Value::as_str)
+            .map(|g| !g.is_empty())
+            .unwrap_or(false)
+    }
+}
+
+fn goal_by_id(store: &Shared, id: &str) -> Option<GoalSpec> {
+    if let Some(spec) = match_goal(store, id).spec() {
+        if spec.id == id {
+            return Some(spec);
+        }
+    }
+    for template in templates() {
+        if template.id == id {
+            return Some(GoalSpec {
+                id: template.id.clone(),
+                indicator: template.indicator,
+                time_blocking: template.time_blocking,
+                needs_period: template.needs_period,
+                country_level: template.country_level,
+                imagery: template.imagery,
+                outputs: template.outputs.clone(),
+                acceptance: template.acceptance.clone(),
+            });
+        }
+    }
+    let open = knowledge::open_goals(store)
+        .into_iter()
+        .find(|g| g.get("id").and_then(Value::as_str) == Some(id))?;
+    let shape = open.get("shape").and_then(Value::as_str).unwrap_or("zones");
+    Some(open_goal_spec(id, shape))
+}
+
+fn zone_goal(goal: &GoalSpec) -> bool {
+    !goal.id.starts_with("composite.")
+        && goal.id != "flood.exposure"
+        && goal.has_group_by()
+}
+
+fn zone_goal_match(store: &Shared, text: &str) -> Option<Criterion> {
+    let goal = match_goal(store, text).spec()?;
+    if !zone_goal(&goal) {
+        return None;
+    }
+    Some(Criterion {
+        id: goal.id.clone(),
+        goal,
+        direction: "high".into(),
+        explicit: false,
+        change: None,
+    })
+}
+
+fn rx(pattern: &str) -> Option<Regex> {
+    Regex::new(&format!("(?i){pattern}")).ok()
+}
+
+fn re_test(pattern: &str, text: &str) -> bool {
+    rx(pattern).map(|re| re.is_match(text).unwrap_or(false)).unwrap_or(false)
+}
+
+fn re_find<'a>(pattern: &str, text: &'a str) -> Option<String> {
+    rx(pattern)?.find(text).ok().flatten().map(|m| m.as_str().to_string())
+}
+
+fn per_scale(text: &str) -> u64 {
+    let t = text.to_lowercase();
+    if t.contains("1,000,000") || t.contains("million") || t.contains("百万") {
+        1_000_000
+    } else if t.contains("100,000") || t.contains("十万") {
+        100_000
+    } else if t.contains("10,000") || t.contains("万") {
+        10_000
+    } else if t.contains("1,000") || t.contains("thousand") || t.contains("千") {
+        1_000
+    } else {
+        1
+    }
+}
+
+const RE_PER: &str = r"\bper\s+(?:capita|person|head|inhabitant|resident|(?:1,?000|10,?000|100,?000|1,?000,?000|thousand|million)\s*(?:people|persons|inhabitants|residents|population)?)\b|每\s*(?:千|万|十万|百万)\s*人|人均";
+const RE_SELECT: &str = r"\b(?:where|which|find|identify|locate|rank|ranking|prioriti[sz]e|priority|suitab\w*|candidates?|best (?:places|areas|locations|sites)|score)\b|哪些|哪里|找出|识别|筛选|排名|排序|优先|适合|适宜|候选|综合|评分|选址";
+const RE_CLAUSE: &str = r"\s*(?:,|，|、|;|；|\band\b|\bwith\b|\bbut\b|\bwhile\b|\bwhere\b|\bwhose\b|\bthat\b|且|并且|而且|同时|但是?|而|和|与|以及)\s*";
+const RE_LOW: &str = r"\b(?:low|lower|lowest|least|less|few|fewer|fewest|lack\w*|insufficient\w*|inadequate|poor\w*|weak\w*|limited|scarce|shortage|under-?served|below|little|worst|slow\w*|declin\w*|cold\w*)\b|不足|缺乏|较少|偏少|少|低|差|欠缺|薄弱|短缺|落后|不够|慢|下降";
+const RE_HIGH: &str = r"\b(?:high|higher|highest|most|many|more|large|larger|great\w*|rapid\w*|fast\w*|quick\w*|grow\w*|strong\w*|dense|above|rich|plenty|abundant|good|best|top|hot\w*|warm\w*)\b|多|高|快|大|密集|丰富|强|充足|好|增长";
+const RE_CHANGE: &str = r"\b(?:grow|grew|grown|growth|growing|increase\w*|rise|risen|rising|rose|decline\w*|decrease\w*|fell|fall(?:en|ing)?|drop\w*|shr[iu]nk\w*|chang\w*|trend\w*)\b|变化|变动|增长|增加|增速|减少|下降|上升|萎缩|扩张";
+const RE_DECLINE: &str = r"\b(?:decline\w*|decrease\w*|fell|fall(?:en|ing)?|drop\w*|shr[iu]nk\w*|loss|lost)\b|减少|下降|萎缩|流失";
+const RE_ANNUAL: &str = r"\b(?:annual(?:ly|ised|ized)?|per year|a year|yearly|cagr)\b|每年|年均|年平均";
+const RE_ABSOLUTE: &str = r"\b(?:absolute|how many more|how many fewer|net (?:gain|loss))\b|绝对|增加了多少|减少了多少";
+const RE_TREND: &str = r"\b(?:trends?|time[- ]series|year[- ]by[- ]year|every year|each year|yearly (?:values|series|figures)|over time|trajector\w*)\b|趋势|逐年|历年|年度变化|时间序列|每年的?变化";
+const RE_SPAN: &str = r"(?:between|from)\s+(\d{4})\s+(?:and|to|until|till)\s+(\d{4})|(\d{4})\s*(?:-|–|—|~|to|至|到)\s*(\d{4})\s*年?";
+const RE_SINCE: &str = r"\bsince\s+(\d{4})|(?:自|从)\s*(\d{4})\s*年?(?:以来|起|开始)?|(\d{4})\s*年?\s*(?:以来|至今)";
+const RE_PAST: &str = r"\b(?:over |in )?the (?:past|last)\s+(\d{1,2}|ten|five|twenty)\s+years\b|(?:近|过去|最近)\s*(\d{1,2}|十|五|二十|两)\s*年";
+const RE_EVERY: &str = r"\bevery\s+(\d{1,2}|two|five|ten)\s+years\b|每\s*(\d{1,2}|两|五|十)\s*年";
+const RE_TOP: &str = r"\btop\s*(\d{1,3})\b|\b(\d{1,3})\s*(?:best|top|most|highest|priority)\b|前\s*(\d{1,3})\s*(?:个|名|位)?";
+
+#[derive(Clone)]
+struct Span {
+    from: String,
+    to: String,
+    text: Option<String>,
+}
+
+fn year_num(text: &str) -> Option<u32> {
+    let n: u32 = text.parse().ok()?;
+    (1900..=2100).contains(&n).then_some(n)
+}
+
+fn change_span(utterance: &str) -> Option<Span> {
+    if let Some(found) = re_find(RE_SPAN, utterance) {
+        if let Some(caps) = rx(RE_SPAN).and_then(|re| re.captures(utterance).ok().flatten()) {
+            let a = caps.get(1).or_else(|| caps.get(3)).and_then(|m| year_num(m.as_str()));
+            let b = caps.get(2).or_else(|| caps.get(4)).and_then(|m| year_num(m.as_str()));
+            if let (Some(a), Some(b)) = (a, b) {
+                if a < b {
+                    return Some(Span { from: a.to_string(), to: b.to_string(), text: Some(found) });
+                }
+            }
+        }
+    }
+    if let Some(caps) = rx(RE_SINCE).and_then(|re| re.captures(utterance).ok().flatten()) {
+        if let Some(y) = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3)).and_then(|m| year_num(m.as_str())) {
+            return Some(Span { from: y.to_string(), to: "latest".into(), text: caps.get(0).map(|m| m.as_str().to_string()) });
+        }
+    }
+    if let Some(caps) = rx(RE_PAST).and_then(|re| re.captures(utterance).ok().flatten()) {
+        let k = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
+        let years = match k {
+            "ten" | "十" => Some(10),
+            "five" | "五" => Some(5),
+            "twenty" | "二十" => Some(20),
+            "two" | "两" => Some(2),
+            other => other.parse::<u32>().ok(),
+        };
+        if let Some(years) = years {
+            let now = chrono::Utc::now().year();
+            return Some(Span { from: (now - years as i32).to_string(), to: "latest".into(), text: caps.get(0).map(|m| m.as_str().to_string()) });
+        }
+    }
+    None
+}
+
+use chrono::Datelike;
+
+fn clauses(text: &str) -> Vec<String> {
+    let Some(re) = rx(RE_CLAUSE) else { return vec![text.to_string()] };
+    let mut out = Vec::new();
+    for part in re.split(text) {
+        if let Ok(part) = part {
+            let part = part.trim();
+            if part.chars().count() >= 2 {
+                out.push(part.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn has_change_word(goal: &GoalSpec) -> bool {
+    let semantic = goal.first_semantic().to_lowercase();
+    semantic.contains("growth") || semantic.contains("change") || semantic.contains("loss") || semantic.contains("trend") || semantic.ends_with("_rate")
+}
+
+fn top_select(utterance: &str) -> Option<(String, u64)> {
+    let caps = rx(RE_TOP)?.captures(utterance).ok().flatten()?;
+    let n = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3))?.as_str().parse::<u64>().ok()?;
+    Some(("top_n".into(), n))
+}
+
+/// `compositeTask()` in the TypeScript rules: rate/ratio, change/trend and
+/// multi-criteria tasks, with the criteria derived from the same goal matcher
+/// the rest of the parser uses.
+fn composite_spec(store: &Shared, utterance: &str) -> Option<CompositeSpec> {
+    // A per-population rate. "GDP per capita" is an indicator's own name, not a ratio.
+    if let Some(per_text) = re_find(RE_PER, utterance) {
+        let full = match_goal(store, utterance).spec();
+        let name_itself = full
+            .as_ref()
+            .map(|g| {
+                let s = g.first_semantic();
+                s.contains("per_capita") || s.contains("density") || s.contains("share") || s.contains("rate")
+            })
+            .unwrap_or(false);
+        if !name_itself {
+            let stripped = rx(RE_PER).map(|re| re.replace_all(utterance, " ").into_owned()).unwrap_or_else(|| utterance.to_string());
+            if let Some(num) = zone_goal_match(store, &stripped) {
+                let semantic = num.goal.first_semantic();
+                if !semantic.starts_with("population.") {
+                    let denom_id = if num.goal.country_level { "kg:population.total" } else { "indicator.population" };
+                    if let Some(pop) = goal_by_id(store, denom_id) {
+                        if zone_goal(&pop) {
+                            let scale = per_scale(&per_text);
+                            let mut a = num.clone();
+                            a.explicit = true;
+                            let mut b = Criterion { id: pop.id.clone(), goal: pop, direction: "high".into(), explicit: true, change: None };
+                            b.id = "indicator.population".into();
+                            return Some(CompositeSpec {
+                                method: "ratio",
+                                criteria: vec![a, b],
+                                scale: (scale > 1).then_some(scale),
+                                select: top_select(utterance),
+                                trend: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let span = change_span(utterance);
+    let rest = span
+        .as_ref()
+        .and_then(|s| s.text.as_ref())
+        .map(|text| utterance.replace(text.as_str(), " "))
+        .unwrap_or_else(|| utterance.to_string());
+    let trend = re_test(RE_TREND, utterance);
+    let mut crits: Vec<Criterion> = Vec::new();
+    for clause in clauses(&rest) {
+        let Some(mut crit) = zone_goal_match(store, &clause) else { continue };
+        if crits.iter().any(|c| c.goal.first_semantic() == crit.goal.first_semantic()) {
+            continue;
+        }
+        let changing = (re_test(RE_CHANGE, &clause) || re_test(RE_TREND, &clause)) && !has_change_word(&crit.goal);
+        let low = if changing { re_test(RE_DECLINE, &clause) } else { re_test(RE_LOW, &clause) };
+        let high = re_test(RE_HIGH, &clause);
+        crit.direction = if low { "low" } else { "high" }.into();
+        crit.explicit = low || high || changing;
+        if changing {
+            let mode = if trend { "trend" } else if re_test(RE_ANNUAL, &clause) { "annual_percent" } else if re_test(RE_ABSOLUTE, &clause) { "absolute" } else { "percent" };
+            let now = chrono::Utc::now().year();
+            let from = span.as_ref().map(|s| s.from.clone()).unwrap_or_else(|| (now - if trend { 20 } else { 10 }).to_string());
+            let to = span.as_ref().map(|s| s.to.clone()).unwrap_or_else(|| "latest".into());
+            let mut change = json!({ "from": from, "to": to, "mode": mode });
+            if trend {
+                if let Some(caps) = rx(RE_EVERY).and_then(|re| re.captures(utterance).ok().flatten()) {
+                    let key = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
+                    let every = match key { "two" | "两" => Some(2), "five" | "五" => Some(5), "ten" | "十" => Some(10), n => n.parse::<u64>().ok() };
+                    if let Some(every) = every {
+                        change["every"] = json!(every);
+                    }
+                }
+            }
+            crit.change = Some(change);
+        }
+        crits.push(crit);
+    }
+
+    if crits.len() == 1 && crits[0].change.is_some() && (span.is_some() || !re_test(RE_SELECT, utterance)) {
+        let trend_task = trend;
+        return Some(CompositeSpec { method: "change", criteria: crits, scale: None, select: top_select(utterance), trend: trend_task });
+    }
+    if crits.len() >= 2 && re_test(RE_SELECT, utterance) {
+        let trend_task = crits.first().and_then(|c| c.change.as_ref()).and_then(|ch| ch.get("mode")).and_then(Value::as_str) == Some("trend");
+        return Some(CompositeSpec { method: "weighted_sum", criteria: crits, scale: None, select: top_select(utterance), trend: trend_task });
+    }
+    None
+}
+
+fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
+    let method = spec.method;
+    let trend_task = method == "change" && spec.criteria.first().and_then(|c| c.change.as_ref()).and_then(|ch| ch.get("mode")).and_then(Value::as_str) == Some("trend");
+    let goal = match method {
+        "ratio" => "composite.ratio",
+        "change" if trend_task => "composite.trend",
+        "change" => "composite.change",
+        _ => "composite.score",
+    };
+    let out_semantic = match method {
+        "ratio" => "analysis.rate_per_population",
+        "change" if trend_task => "analysis.trend",
+        "change" => "analysis.change",
+        _ => "analysis.composite_index",
+    };
+    let group_by = task
+        .pointer("/outputs/value/0/groupBy")
+        .and_then(Value::as_str)
+        .unwrap_or("admin.boundary")
+        .to_string();
+    let criteria: Vec<Value> = spec.criteria.iter().enumerate().map(|(i, c)| {
+        let semantic = c.goal.first_semantic();
+        let mut out = json!({
+            "id": format!("c{}", i + 1),
+            "semantic": semantic,
+            "goal": c.id,
+            "direction": c.direction,
+            "weight": 1,
+            "label": { "en": semantic, "zh-CN": semantic },
+            "status": if c.explicit { "explicit" } else { "assumption" },
+        });
+        if let Some(change) = &c.change {
+            out["change"] = change.clone();
+        }
+        out
+    }).collect();
+    let mut composite = json!({
+        "method": method,
+        "criteria": criteria,
+        "normalize": "minmax",
+    });
+    if let Some((rule, n)) = &spec.select {
+        composite["select"] = json!({ "rule": rule, "value": n });
+    }
+    if let Some(scale) = spec.scale {
+        composite["scale"] = json!(scale);
+    }
+    let status = if spec.criteria.iter().all(|c| c.explicit) { "explicit" } else { "assumption" };
+    task["goal"] = json!({
+        "value": goal,
+        "status": "explicit",
+        "source": "user",
+        "blocking": false,
+        "note": { "en": "Composite task read from the question.", "zh-CN": "由问题读出的复合任务。" },
+    });
+    task["outputs"]["value"] = json!([
+        { "semantic": out_semantic, "form": "table", "groupBy": group_by },
+        { "semantic": "cartography.map", "form": "map" },
+        { "semantic": "report.uncertainty", "form": "report" },
+    ]);
+    task["composite"] = json!({
+        "value": composite,
+        "status": status,
+        "source": "user",
+        "blocking": false,
+        "note": { "en": "Composite method read from the question.", "zh-CN": "由问题读出的复合方法。" },
+    });
+    // Time for the other criteria: the later period of the change, as in the TS builder.
+    if let Some(change) = spec.criteria.iter().find_map(|c| c.change.as_ref()) {
+        if let Some(to) = change.get("to").and_then(Value::as_str) {
+            if let Some(y) = year_num(to) {
+                task["time"] = json!({
+                    "value": { "start": format!("{y}-01-01"), "end": format!("{y}-12-31") },
+                    "status": "explicit", "source": "user", "blocking": false,
+                });
+            }
+        }
+    }
+    let _ = utterance;
+}
+
 /// `MapContext` from the request body: a drawn box beats anything read from text.
 #[derive(Default)]
 pub struct MapContext {
@@ -406,8 +778,25 @@ fn today() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
-/// `parseTaskRules()`: the rules-only reading of a question.
+/// `parseTaskRules()`: the rules-only reading of a question. Composite
+/// questions are shaped first (ratio, change, trend, multi-criteria); the
+/// ordinary task is still built underneath for area, time and the zone level.
 pub fn parse_task_rules(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang_hint: Option<&str>,
+) -> Value {
+    let composite = composite_spec(store, utterance);
+    let mut task = parse_task_rules_base(store, utterance, map, lang_hint);
+    if let Some(spec) = composite {
+        apply_composite(&mut task, &spec, utterance);
+    }
+    task
+}
+
+/// The rules-only body, without composite shaping.
+fn parse_task_rules_base(
     store: &Shared,
     utterance: &str,
     map: &MapContext,
