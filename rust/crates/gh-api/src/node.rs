@@ -144,6 +144,11 @@ pub fn key_for(id: &str) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
+/// `geo.execute` with the historical short wait used by non-run callers.
+pub fn execute(node: &Node, params: Value) -> CallResult {
+    execute_with_timeout(node, params, 60)
+}
+
 pub fn find(node_id: &str) -> Option<Node> {
     configured().into_iter().find(|n| n.id == node_id)
 }
@@ -155,14 +160,13 @@ pub struct CallResult {
     pub error: Option<String>,
 }
 
-/// `geo.execute` on one node, with the parameters the skill expects.
+/// `geo.execute` on one node, with a caller-chosen wait limit.
 ///
-/// A data read carries `geocards` and `spatial` at the top level (that is what
-/// the node's framework turns into `context.geocards` and `params.layer`); an
-/// operator takes `inputs`. Blocking: the SDK transport is synchronous, so the
-/// caller runs this on a blocking thread rather than stalling the runtime.
-pub fn execute(node: &Node, params: Value) -> CallResult {
-    let transport = StdHttpTransport::with_timeout(Duration::from_secs(60));
+/// The TypeScript client waits up to card.timeoutS or 600 s for a call; a 60 s
+/// limit cut off legitimate zonal operations. Retries are handled by the
+/// executor, which knows the card's retry policy.
+pub fn execute_with_timeout(node: &Node, params: Value, timeout_s: u64) -> CallResult {
+    let transport = StdHttpTransport::with_timeout(Duration::from_secs(timeout_s.max(1)));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
         None => GeoMcpClient::new(&node.url, &transport),

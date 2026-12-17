@@ -13,7 +13,7 @@ compatibility wrapper for `dev.mjs`. On this machine the linker is broken
 (`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
 `scripts/dev.mjs` adds when it finds the wrapper.
 
-Tests: **307 passing** — 60 `gh-core`, 111 `gh-api` lib + 123 `gh-api` HTTP +
+Tests: **310 passing** — 60 `gh-core`, 114 `gh-api` lib + 123 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-17). The
 storage and quota code is not yet covered by dedicated integration tests.
 

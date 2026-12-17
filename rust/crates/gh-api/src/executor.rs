@@ -657,7 +657,7 @@ fn read_data_card(
         params.insert("period".into(), period);
     }
     call.insert("params".into(), Value::Object(params));
-    let outcome = crate::node::execute(&config, Value::Object(call));
+    let outcome = node_call_with_retry(&config, Value::Object(call), Some(card), checks);
     checks.push(json!({
         "name": format!("read:{card_id}"),
         "ok": outcome.ok,
@@ -991,7 +991,7 @@ fn run_step(
             "params": Value::Object(skill_params),
         })
     };
-    let call = crate::node::execute(&node_config, payload);
+    let call = node_call_with_retry(&node_config, payload, Some(&card), &mut checks);
     checks.push(json!({
         "name": "execute",
         "ok": call.ok,
@@ -1453,6 +1453,67 @@ fn input_plausibility_checks(card: &Value, artifact: &Value) -> Vec<Value> {
     plausibility_checks(card, &map)
 }
 
+/// Transient GeoMCP/transport failures worth another request (the TypeScript
+/// retry policy's intent: not the request itself, only "not now").
+fn retryable_node_error(error: &str) -> bool {
+    let e = error.to_lowercase();
+    [
+        "timeout", "timed out", "etimedout", "econnreset", "econnrefused", "epipe", "eai_again",
+        "socket hang up", "fetch failed", "network", "temporarily", "unavailable", "overloaded",
+        "too many requests", "rate limit", "gateway", "try again", "server disconnected",
+        "resource temporarily unavailable", "http 429", "http 500", "http 502", "http 503", "http 504",
+    ]
+    .iter()
+    .any(|needle| e.contains(needle))
+}
+
+/// Run one node call with the card's wait limit and retry policy. Retry attempts
+/// are recorded as evidence checks, as `nodeCall` does in the TypeScript executor.
+fn node_call_with_retry(
+    node: &crate::node::Node,
+    params: Value,
+    card: Option<&Value>,
+    checks: &mut Vec<Value>,
+) -> crate::node::CallResult {
+    let policy = card.and_then(|c| c.get("invocable"));
+    let retries = policy
+        .and_then(|p| p.get("retries"))
+        .and_then(Value::as_u64)
+        .unwrap_or(2)
+        .min(5);
+    let timeout = policy
+        .and_then(|p| p.get("timeoutS"))
+        .and_then(Value::as_u64)
+        .unwrap_or(600)
+        .max(1);
+    let base: u64 = std::env::var("GH_RETRY_BASE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
+    let mut attempt = 1u64;
+    loop {
+        let result = crate::node::execute_with_timeout(node, params.clone(), timeout);
+        if result.ok || attempt > retries {
+            return result;
+        }
+        let error = result.error.unwrap_or_default();
+        if !retryable_node_error(&error) {
+            return crate::node::CallResult { error: Some(error), ..result };
+        }
+        let wait = base.saturating_mul(1u64 << (attempt - 1).min(4));
+        checks.push(json!({
+            "name": "retry",
+            "ok": true,
+            "detail": format!(
+                "{}: attempt {} failed ({}); retried after {:.1} s",
+                card.and_then(|c| c.get("id")).and_then(Value::as_str).unwrap_or(""),
+                attempt,
+                error.chars().take(200).collect::<String>(),
+                wait as f64 / 1000.0
+            ),
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        attempt += 1;
+    }
+}
+
 fn step_deps(step: &Value) -> Vec<String> {
     step.get("inputs")
         .and_then(Value::as_object)
@@ -1749,6 +1810,10 @@ pub fn execute_plan(
 mod tests {
     use super::*;
 
+    fn outcomes_preview() -> Value {
+        json!({ "preview": { "geojson": { "features": [{ "type": "Feature" }] } } })
+    }
+
     fn step(id: &str, inputs: Value) -> Value {
         json!({ "id": id, "cardId": "gc:operator/x", "inputs": inputs, "params": {} })
     }
@@ -1796,6 +1861,62 @@ mod tests {
         assert!(standby.contains("s3"));
         assert!(!standby.contains("s1"));
         assert!(!standby.contains("s2"));
+    }
+
+    #[test]
+    fn transport_noise_is_retryable_and_request_errors_are_not() {
+        assert!(retryable_node_error("timed out reading from node"));
+        assert!(retryable_node_error("Resource temporarily unavailable (os error 35)"));
+        assert!(retryable_node_error("HTTP 429: too many requests"));
+        assert!(!retryable_node_error("Contract unmet: bbox outside coverage"));
+        assert!(!retryable_node_error("input values is not a raster"));
+    }
+
+    #[test]
+    fn only_coverage_failures_turn_into_a_partial_coverage_warning() {
+        let mut ports = Map::new();
+        ports.insert("table".into(), json!({ "preview": { "geojson": { "features": [{ "type": "Feature" }] } } }));
+        let mut outcome = StepOutcome {
+            evidence: json!({
+                "stepId": "s1", "status": "failed", "error": "coverage.complete: no valid cells in A",
+                "checks": [{ "name": "coverage.complete", "ok": false, "detail": "no valid cells in A" }],
+                "outputs": { "table": outcomes_preview() }
+            }),
+            ok: false,
+            ports,
+        };
+        assert!(rescue_partial(&mut outcome));
+        assert!(outcome.ok);
+        assert_eq!(outcome.evidence["status"], "ok");
+        assert_eq!(outcome.evidence["checks"][0]["name"], "warning:coverage.empty");
+        assert_eq!(outcome.evidence["checks"][0]["ok"], true);
+
+        let mut hard = StepOutcome {
+            evidence: json!({
+                "stepId": "s1", "status": "failed",
+                "checks": [{ "name": "range.plausible", "ok": false }], "outputs": {}
+            }),
+            ok: false,
+            ports: Map::new(),
+        };
+        assert!(!rescue_partial(&mut hard));
+        assert!(!hard.ok);
+    }
+
+    #[test]
+    fn a_fallback_can_trigger_on_a_named_failed_check() {
+        let fallback = json!({ "step": "s1", "use": "s4", "when": ["check:points.assigned"] });
+        let outcome = StepOutcome {
+            evidence: json!({
+                "stepId": "s1", "status": "ok",
+                "checks": [{ "name": "points.assigned", "ok": false, "detail": "93%" }], "outputs": {}
+            }),
+            ok: true,
+            ports: Map::new(),
+        };
+        assert!(fallback_is_due(&fallback, &outcome));
+        let failed = json!({ "step": "s1", "use": "s4", "when": ["failed"] });
+        assert!(!fallback_is_due(&failed, &outcome));
     }
 
     #[test]
