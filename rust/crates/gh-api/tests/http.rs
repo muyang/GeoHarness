@@ -3832,6 +3832,60 @@ async fn autogis_status_says_when_there_is_no_bridge_and_only_admins_set_the_tok
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+/// A node where the primary card fails its read and the alternative card
+/// returns data. Used to exercise run-time replanning end to end.
+async fn mock_failover_node() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| async move {
+            let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+            let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+            let cards: Vec<String> = body
+                .pointer("/params/geocards")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            let inputs = body.pointer("/params/params/inputs").cloned().unwrap_or(serde_json::json!({}));
+            if skill == "layer.get" {
+                if cards.iter().any(|c| c == "gh.data.mock-primary") {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": { "code": 2003, "message": "primary layer failed" }
+                    }));
+                }
+                if cards.iter().any(|c| c == "gh.data.mock-alt") {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "features": { "path": "/tmp/mock-alt.geojson", "kind": "vector", "crs": "EPSG:4326", "summary": "alternative layer", "count": 2 }
+                        } } }
+                    }));
+                }
+            }
+            if skill == "compose" && inputs.pointer("/features/path").is_some() {
+                return Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": { "status": "ok", "outputs": { "outputs": {
+                        "composite": { "path": "/tmp/mock-composite.geojson", "kind": "vector", "summary": "mock composite" }
+                    } } }
+                }));
+            }
+            Json(serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": { "code": 2003, "message": "compose needs inputs.features.path" }
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
 /// A node that serves one data card and one operator which insists on receiving
 /// a file path: what a composite step wired by `card:` needs.
 async fn mock_reader_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
@@ -3882,6 +3936,58 @@ async fn mock_reader_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serd
 // The run handler executes a node call synchronously, so the mock node needs
 // another worker thread to answer on — the default single-thread test runtime
 // would hold it until the 60 s read timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_data_read_is_replanned_with_an_alternative_source() {
+    let _guard = lock_secrets();
+    let url = mock_failover_node().await;
+    let _peers = set_peers(format!("mock={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let make_data = |id: &str| serde_json::json!({
+        "id": id, "version": "1.0.0", "type": "data", "source": "local",
+        "discoverable": { "name": { "en": "Mock layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+        "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector", "semantic": "mock.semantic" }] }
+    });
+    for id in ["gc:data/mock-primary", "gc:data/mock-alt"] {
+        let (status, _, made) = send(&f.app, with_cookie("POST", "/api/cards", &cookie, Some(make_data(id)))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+    }
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/compose", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/compose" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "composite", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let task = serde_json::json!({
+        "id": "t_replan", "utterance": "compose",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_replan", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/compose", "inputs": { "features": "card:gc:data/mock-primary" }, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let evidence = run["evidence"].as_array().unwrap();
+    let primary = evidence.iter().find(|e| e["stepId"] == "s1").expect("primary evidence");
+    assert!(primary["replacedBy"].as_str().unwrap_or("").starts_with("s1r"), "{primary}");
+    let replanned = evidence.iter().find(|e| e["stepId"].as_str().unwrap_or("").starts_with("s1r")).expect("replanned evidence");
+    assert_eq!(replanned["status"], "ok", "{replanned}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_reference_is_read_through_its_node_before_the_operator_gets_it() {
     let _guard = lock_secrets();

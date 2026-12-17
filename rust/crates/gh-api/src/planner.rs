@@ -1868,6 +1868,108 @@ fn alternative_card<'a>(
     best.map(|(card, _)| card)
 }
 
+/// A public data card that can replace `primary` at run time. Unlike the
+/// plan-time fallback helper this may sit on the same node (but another node is
+/// preferred), because a failed source is not necessarily a failed node.
+fn alternative_card_any<'a>(
+    cards: &'a [Value],
+    primary_semantic: &str,
+    primary: &Value,
+    area: Option<[f64; 4]>,
+    avoid: &[String],
+) -> Option<&'a Value> {
+    let primary_id = primary.get("id").and_then(Value::as_str)?;
+    let node = card_node(primary);
+    let out = card_first_output(primary)?;
+    let kind = out.get("kind").and_then(Value::as_str).unwrap_or("");
+    let geometry = out.get("geometry").and_then(Value::as_str).unwrap_or("");
+    let value_kind = out.get("valueKind").and_then(Value::as_str).unwrap_or("");
+    let mut best: Option<(&Value, i32)> = None;
+    for card in cards {
+        let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+        if id == primary_id || avoid.iter().any(|a| a == id) || card.get("type").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        let status = card.get("status").and_then(Value::as_str).unwrap_or("");
+        let source = card.get("source").and_then(Value::as_str).unwrap_or("");
+        if status != "public" && source != "local" {
+            continue;
+        }
+        if card.pointer("/invocable/auth").and_then(Value::as_str) != Some("public") {
+            continue;
+        }
+        let alt_node = card_node(card);
+        if alt_node.is_empty() {
+            continue;
+        }
+        let Some(co) = card_first_output(card) else { continue };
+        if co.get("semantic").and_then(Value::as_str) != Some(primary_semantic)
+            || co.get("kind").and_then(Value::as_str).unwrap_or("") != kind
+            || co.get("geometry").and_then(Value::as_str).unwrap_or("") != geometry
+            || co.get("valueKind").and_then(Value::as_str).unwrap_or("") != value_kind
+        {
+            continue;
+        }
+        let mut score = 0i32;
+        // A different node is the strongest sign that a node-local failure can
+        // be worked around; same-node alternatives may still be worth trying.
+        if alt_node != node {
+            score += 20;
+        }
+        if source == "local" {
+            score += 1;
+        }
+        if let Some(bbox) = card_bbox(card) {
+            if let Some(area) = area {
+                if !overlaps(bbox, area) {
+                    continue;
+                }
+                score += if contains(bbox, area) { 5 } else { 2 };
+            }
+        }
+        if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+            best = Some((card, score));
+        }
+    }
+    best.map(|(card, _)| card)
+}
+
+/// Build a runtime copy of `step` that reads another public source for its
+/// non-period data-card inputs. Mirrors the TypeScript `alternativeStep()`:
+/// a failed step (with no planned fallback, outside a loop) may be retried with
+/// the closest compatible open source. Returns the cloned step with its
+/// `runtimeReplan` metadata; the executor assigns a new id and checks it.
+pub fn runtime_alternative_step(store: &Shared, step: &Value, task: &Value, avoid: &[String]) -> Option<Value> {
+    let cards = cards_of(store);
+    let area = task_bbox(task);
+    let inputs = step.get("inputs")?.as_object()?;
+    let mut swapped = inputs.clone();
+    let mut swaps: Vec<Value> = Vec::new();
+    for (port, reference) in inputs {
+        let Some(raw) = reference.as_str() else { continue };
+        let Some(rest) = raw.strip_prefix("card:") else { continue };
+        if rest.contains('@') {
+            continue;
+        }
+        let primary = cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(rest))?;
+        let semantic = card_first_output(primary).and_then(|o| o.get("semantic")).and_then(Value::as_str)?;
+        if semantic.starts_with("admin.boundary") {
+            continue;
+        }
+        let Some(alt) = alternative_card_any(&cards, semantic, primary, area, avoid) else { continue };
+        let Some(alt_id) = alt.get("id").and_then(Value::as_str) else { continue };
+        swapped.insert(port.clone(), json!(format!("card:{alt_id}")));
+        swaps.push(json!({ "port": port, "from": rest, "to": alt_id, "semantic": semantic }));
+    }
+    if swaps.is_empty() {
+        return None;
+    }
+    let mut copy = step.clone();
+    copy["inputs"] = Value::Object(swapped);
+    copy["runtimeReplan"] = json!({ "swaps": swaps });
+    Some(copy)
+}
+
 /// Keep an alternative step ready for the first few operator steps whose data
 /// card has another open source on a different node (the TypeScript planner's
 /// fallbacks). Pinned/loop inputs are left alone.
@@ -2218,6 +2320,31 @@ mod tests {
             outputs: vec![json!({ "semantic": id, "form": "table", "groupBy": "admin.boundary.l0" })],
             acceptance: checks,
         }
+    }
+
+    fn data_card_for_replan(id: &str, node: &str, bbox: [f64; 4]) -> Value {
+        json!({
+            "id": id, "type": "data", "source": "third_party", "status": "public",
+            "invocable": {
+                "auth": "public",
+                "binding": { "protocol": "geomcp", "uri": format!("geomcp://{node}/layer.get") },
+                "outputs": [{ "name": "features", "semantic": "x.semantic", "kind": "vector", "geometry": "polygon" }],
+            },
+            "discoverable": { "coverage": { "bbox": bbox } },
+        })
+    }
+
+    #[test]
+    fn runtime_replanning_prefers_another_node_but_accepts_one_node() {
+        let primary = data_card_for_replan("gc:data/p", "a", [0.0, 0.0, 10.0, 10.0]);
+        let same_node = data_card_for_replan("gc:data/same", "a", [0.0, 0.0, 10.0, 10.0]);
+        let other_node = data_card_for_replan("gc:data/other", "b", [0.0, 0.0, 10.0, 10.0]);
+        let cards = vec![primary.clone(), same_node.clone(), other_node.clone()];
+        let chosen = alternative_card_any(&cards, "x.semantic", &primary, None, &[]).unwrap();
+        assert_eq!(chosen["id"], "gc:data/other");
+        let chosen_same = alternative_card_any(&cards[..2], "x.semantic", &primary, None, &[]).unwrap();
+        assert_eq!(chosen_same["id"], "gc:data/same");
+        assert!(alternative_card_any(&cards[..2], "x.semantic", &primary, None, &["gc:data/same".to_string()]).is_none());
     }
 
     #[test]

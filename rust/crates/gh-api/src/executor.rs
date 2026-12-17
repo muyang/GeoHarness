@@ -1638,8 +1638,26 @@ pub fn execute_plan(
         })
         .unwrap_or_default();
     let standby = standby_steps(&ordered, &deps, &fallbacks);
-    let rank: std::collections::HashMap<String, usize> =
-        ordered.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+    let fallback_uses: std::collections::HashSet<String> = fallbacks
+        .values()
+        .filter_map(|f| f.get("use").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let loop_prefixes: Vec<String> = plan
+        .get("groups")
+        .and_then(Value::as_array)
+        .map(|groups| {
+            groups
+                .iter()
+                .filter_map(|g| g.get("steps").and_then(Value::as_array))
+                .flat_map(|steps| steps.iter())
+                .filter_map(Value::as_str)
+                .map(|s| format!("{s}-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_loop = |id: &str| loop_prefixes.iter().any(|prefix| id.starts_with(prefix));
+    let mut rank: std::collections::HashMap<String, f64> =
+        ordered.iter().enumerate().map(|(i, id)| (id.clone(), i as f64)).collect();
 
     let mut produced: std::collections::HashMap<String, Map<String, Value>> =
         std::collections::HashMap::new();
@@ -1716,6 +1734,44 @@ pub fn execute_plan(
                 }
             }
         }
+        // No planned fallback: try another open source of the same data at run
+        // time (Typescript alternativeStep). Loop steps and fallback steps are
+        // left alone; a series must not mix sources, and a fallback is already
+        // handled above.
+        if replaced_by.is_none() && !outcome.ok && !fallbacks.contains_key(id) && !fallback_uses.contains(id) && !in_loop(id) {
+            let mut avoid: Vec<String> = Vec::new();
+            if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
+                for reference in inputs.values().filter_map(Value::as_str) {
+                    if let Some(rest) = reference.strip_prefix("card:") {
+                        if !rest.contains('@') {
+                            avoid.push(rest.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(alt_base) = crate::planner::runtime_alternative_step(store, step, task, &avoid) {
+                let mut k = 1u64;
+                let mut alt_id = format!("{id}r{k}");
+                while by_id.contains_key(&alt_id) || evidence.iter().any(|e| e.get("stepId").and_then(Value::as_str) == Some(alt_id.as_str())) {
+                    k += 1;
+                    alt_id = format!("{id}r{k}");
+                }
+                let mut alt_step = alt_base;
+                alt_step["id"] = json!(alt_id);
+                let alt_outcome = run_step(store, &alt_step, task, &run_id, &nodes, &produced);
+                rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
+                if alt_outcome.ok {
+                    produced.insert(alt_id.clone(), alt_outcome.ports.clone());
+                    produced.insert(id.clone(), alt_outcome.ports.clone());
+                    outcome.evidence["replacedBy"] = json!(alt_id);
+                    replaced_by = Some(alt_id.clone());
+                } else if let Some(error) = alt_outcome.evidence.get("error").and_then(Value::as_str) {
+                    let previous = outcome.evidence.get("error").and_then(Value::as_str).unwrap_or("");
+                    outcome.evidence["error"] = json!(format!("{previous}; runtime replan {alt_id} failed: {error}"));
+                }
+                evidence.push(alt_outcome.evidence);
+            }
+        }
         // A step that failed only on zones without data keeps its output; the
         // empty zones are named in the evidence instead of failing the run.
         if replaced_by.is_none() {
@@ -1758,11 +1814,18 @@ pub fn execute_plan(
             }
         }
     }
-    evidence.sort_by_key(|e| {
-        e.get("stepId")
+    evidence.sort_by(|a, b| {
+        let ra = a
+            .get("stepId")
             .and_then(Value::as_str)
             .and_then(|id| rank.get(id).copied())
-            .unwrap_or(usize::MAX)
+            .unwrap_or(f64::MAX);
+        let rb = b
+            .get("stepId")
+            .and_then(Value::as_str)
+            .and_then(|id| rank.get(id).copied())
+            .unwrap_or(f64::MAX);
+        ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
     });
 
     let wall_ms = began.elapsed().as_millis() as u64;
