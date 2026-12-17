@@ -21,11 +21,14 @@ ratio/change/score/trend chains, period groups, fallbacks and honest gap refusal
 is fixed; automatic execution spot checks pass on several plans, and `cargo test --workspace` is 312 passing
 (§7). The
 executor now expands plan loop groups, selects planned fallbacks when their primary step fails, applies node
-checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the HTTP handler. A full
-30-case `--run` was started but stopped before completion in this network window (large GGPG transfers and
-local-node resource errors made the suite take minutes per case); no whole-suite execution/acceptance rate is
-claimed. The TypeScript model-first interpreter, runtime replanning and parallel independent-step execution
-are not ported. The other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the
+checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the HTTP handler. The
+full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution 19/29, acceptance
+18/29** (the expected-gap case is excluded from the execution denominator; §7). Most failures are external
+data-service/node-quality failures (WorldPop, World Bank, Overpass, cop-dem transfer, `points.assigned`,
+`mass.conserved`). `world-default-zh` executed but its task acceptance still carries `checks:ratio.bounded`
+from the landcover template, so its composite acceptance is false; that task-construction mismatch is open.
+The TypeScript model-first interpreter, runtime replanning and parallel independent-step execution are not
+ported. The other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the
 fallback while those are closed.
 
 ## 2. What changed for the switch
@@ -126,7 +129,9 @@ data, not committed); record them with the environment.
    reference (30/30 vs 24/30), and the executor now expands loop groups and selects planned fallbacks on
    failure. Remaining: the TypeScript model-first interpreter and runtime replanning are not ported; the
    executor still runs independent steps sequentially (so multi-period remote reads are slow); and the chain
-   planner is specialised to the covered shapes. A clean full 30-case `--run` has not completed.
+   planner is specialised to the covered shapes. A completed 30-case `--run` is now recorded at 19/29
+   execution and 18/29 acceptance; one composite task's acceptance criteria are still built from the wrong
+   template (`world-default-zh`).
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -152,11 +157,11 @@ data, not committed); record them with the environment.
 - [x] Natural-language questions produce a plan and an executing run; automatic execution spot checks pass on
       `wuhan-followup`, `gdp-sea`, `mcda-africa-health` and `fallback-wuhan`, plus the runtime loop/fallback
       checks in `docs/evidence/runtime-feature-checks.json`. The report and manifest open.
-- [ ] A clean full 30-case `--run` execution/acceptance run completes. The first attempted suite after runtime
-      loop/fallback support stopped early because remote transfers and local-node resource errors made cases
-      take minutes; record the complete rates before signing that line off. `yunnan-elev` failed a remote
-      raster transfer and `rate-hospitals-wuhan` failed the node's `points.assigned` check in the targeted
-      run (`docs/evidence/bench-rust-2026-12-17-targeted-execution.json`).
+- [x] A full 30-case `--run` completed and was recorded: discovery 30/30, composability 30/30, execution
+      19/29, acceptance 18/29. Failures are mostly external data-service or node-quality checks; one
+      acceptance false (`world-default-zh`) is a task-acceptance construction defect. Rows:
+      `docs/evidence/bench-rust-2026-12-18-run.json`; see §7 for the classification. A future run should
+      recheck after fixing that acceptance construction and when the data services are stable.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -249,20 +254,24 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   transient transport failures twice with backoff (`GH_RETRY_BASE_MS`, default 2 s). This addresses the
   local `Resource temporarily unavailable` failures observed in the first full run.
 
-Observed limits in this run: a yunnan elevation run failed after ~677 s because a GGPG raster transfer did
-not complete and then the zone/card input was missing; a Kenya compound and a Japan quakes run hit local
-`gh-compute-01` transport `Resource temporarily unavailable`; the `rate-hospitals-wuhan` node check
-`points.assigned` reported 216/232 points (93%) inside zones and correctly failed the step under the
-TypeScript check semantics. A full 30-case `--run` was attempted but stopped after the first five cases for
-this reason; its completion remains for the next round. The synthetic fallback/loop checks and the unit tests
-are the evidence for the new runtime paths, not a substitute for that full run.
+Final full run (`--run`, 2026-12-18): **discovery 30/30, composability 30/30, execution 19/29,
+acceptance 18/29**. Rows: `docs/evidence/bench-rust-2026-12-18-run.json`. The expected-gap case is deliberately
+not executed and is excluded from the execution denominator. The 10 runnable execution failures are:
+`yunnan-elev` (cop-dem transfer), `japan-quakes`/`vietnam-plants`/`rate-hospitals-wuhan` (node
+`points.assigned`), `sa-logistics`/`change-africa-forest` (World Bank API 502), `tiled-kenya-hospitals`
+(Overpass mirrors), `change-kenya-pop`/`trend-kenya-pop`/`trend-zh-kenya` (WorldPop downloads, some also
+transient transport errors). `world-default-zh` executed successfully but acceptance is false because its
+task acceptance still inherited `checks:ratio.bounded` from the landcover template instead of the composite
+checks; that is a planner task-construction mismatch, not an executor failure. The earlier partial runs are
+kept as historical evidence in the round-4 report. The synthetic fallback/loop checks and the unit tests are
+additional evidence for the new runtime paths.
 
 ## 8. Residual work before external production
 
 1. Close the remaining planner/runtime gaps above (model-first interpreter, runtime replanning, parallel
-   independent-step execution). Keep the 30-case plan-only benchmark at parity while generalising; do not call
-   the whole pipeline at parity on that basis alone. Complete a clean full 30-case `--run` after those
-   performance/network issues are separated from code defects.
+   independent-step execution, and composite acceptance-criterion construction). Keep the 30-case plan-only
+   benchmark at parity while generalising; do not call the whole pipeline at parity on that basis alone.
+   The completed full `--run` is recorded; rerun it after the acceptance fix and in a stable network window.
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance

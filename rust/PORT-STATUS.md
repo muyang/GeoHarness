@@ -1,6 +1,6 @@
 # GeoHarness Rust port — status
 
-> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The model-first interpreter, runtime replanning, parallel independent-step execution and a clean full 30-case `--run` remain open, so do not claim whole-pipeline parity yet.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The full 30-case `--run` is recorded at **19/29 execution and 18/29 acceptance** (discovery/composability 30/30; expected-gap case excluded from execution). The model-first interpreter, runtime replanning, parallel independent-step execution and a composite acceptance-criterion construction mismatch remain open, so do not claim whole-pipeline parity yet.
 
 Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
@@ -64,8 +64,10 @@ storage and quota code is not yet covered by dedicated integration tests.
    fallbacks and honest gaps. Loop groups and failure-triggered fallbacks now execute, node checks and
    automatic acceptance are applied, and batch/sweep jobs are asynchronous. Still open: the TypeScript
    model-first interpreter and runtime replanning are not ported; independent steps run sequentially; the
-   planner is specialised to the covered shapes; and no clean complete 30-case `--run` has been recorded.
-   Use `npm run dev:ts` where the general interpreter or full execution matters.
+   planner is specialised to the covered shapes. The completed full `--run` is 19/29 execution and 18/29
+   acceptance; failures are mostly external data-service/node-quality checks, and `world-default-zh` has a
+   task-acceptance criterion inherited from the wrong template. Use `npm run dev:ts` where the general
+   interpreter or full execution matters.
 2. **The local adapter reads GeoJSON only** (and only WGS84); a raster upload or a
    result that is not GeoJSON is refused with a reason.
 3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
