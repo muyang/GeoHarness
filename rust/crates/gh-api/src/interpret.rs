@@ -401,7 +401,10 @@ Fields:
   "criteria"    array of {{"goal": goal id, "direction": "high"|"low"}} for combined indicators;
                 otherwise empty
   "area"        {{"kind": "place"|"region"|"group"|"countries"|"none", "name": string,
-                 "countries": [ISO3 codes]}}; kind "none" when no area is named
+                 "countries": [ISO3 codes]}}; kind "none" when no area is named.
+                 For a named place, province, city or district give "name" (and leave
+                 countries empty); use countries only for an explicit list or for a
+                 country group the gazetteer does not know
   "level"       "auto"|"country"|"province"|"district": the zones the result is given for
   "field"       one id from the expert list below, or "none"
   "select"      {{"rule": "none"|"top_n"|"bottom_n"|"top_share", "value": number}}
@@ -511,30 +514,10 @@ fn model_area(store: &Shared, utterance: &str, map: &MapContext, reply: &Value, 
             }
         }
     }
-    if !codes.is_empty() {
-        let key = format!("iso:{}", codes.join(","));
-        if let Ok(Some(place)) = places::get(store, &key) {
-            let mut value = json!({
-                "name": if name.is_empty() { key.clone() } else { name.to_string() },
-                "place": key,
-                "countries": codes,
-            });
-            if let Some(bbox) = place.get("bbox") {
-                value["bbox"] = bbox.clone();
-            }
-            return Some(json!({
-                "value": value,
-                "status": "assumption",
-                "source": "llm",
-                "blocking": false,
-                "note": {
-                    "en": "Area read by the model from the request; the country members come from the gazetteer, or from the model when the list is not known to it.",
-                    "zh-CN": "模型从请求中读出的范围；国家成员来自地名库，若地名库不认识该列表则来自模型。",
-                },
-            }));
+    let by_name = || -> Option<Value> {
+        if name.is_empty() {
+            return None;
         }
-    }
-    if !name.is_empty() {
         let mut probe = json!({
             "area": { "value": null, "status": "missing", "blocking": true },
             "outputs": { "value": [] }
@@ -561,6 +544,43 @@ fn model_area(store: &Shared, utterance: &str, map: &MapContext, reply: &Value, 
                     "note": { "en": "Area read by the model from the request.", "zh-CN": "模型从请求中读出的范围。" },
                 }));
             }
+        }
+        None
+    };
+    // A place name is the precise thing (Selangor is a state, Wuhan a city);
+    // country codes are the fallback, not an override. Only an explicit country
+    // list or an unnamed list resolves by its codes first.
+    if kind != "countries" && !name.is_empty() {
+        if let Some(area) = by_name() {
+            return Some(area);
+        }
+    }
+    if !codes.is_empty() {
+        let key = format!("iso:{}", codes.join(","));
+        if let Ok(Some(place)) = places::get(store, &key) {
+            let mut value = json!({
+                "name": if name.is_empty() { key.clone() } else { name.to_string() },
+                "place": key,
+                "countries": codes,
+            });
+            if let Some(bbox) = place.get("bbox") {
+                value["bbox"] = bbox.clone();
+            }
+            return Some(json!({
+                "value": value,
+                "status": "assumption",
+                "source": "llm",
+                "blocking": false,
+                "note": {
+                    "en": "Area read by the model from the request; the country members come from the gazetteer, or from the model when the list is not known to it.",
+                    "zh-CN": "模型从请求中读出的范围；国家成员来自地名库，若地名库不认识该列表则来自模型。",
+                },
+            }));
+        }
+    }
+    if !name.is_empty() {
+        if let Some(area) = by_name() {
+            return Some(area);
         }
     }
     let _ = utterance;
