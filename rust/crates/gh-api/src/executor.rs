@@ -627,6 +627,27 @@ fn bring_back_ports(
     Ok(trailer)
 }
 
+/// Serialise reads of the same card/period so two concurrent steps cannot make
+/// the node (or the local run folder) produce the same artifact file at once.
+/// Reads of different cards, or of the same card for different periods, still run
+/// in parallel.
+fn card_read_lock(card_id: &str, task: &Value, pinned: Option<&str>) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    let bbox = task.pointer("/area/value/bbox").cloned().unwrap_or(Value::Null);
+    let time = task.pointer("/time/value").cloned().unwrap_or(Value::Null);
+    let place = task.pointer("/area/value/place").cloned().unwrap_or(Value::Null);
+    let key = format!("{card_id}|{}|{bbox}|{time}|{place}", pinned.unwrap_or(""));
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
 fn read_data_card(
     card: &Value,
     task: &Value,
@@ -635,6 +656,10 @@ fn read_data_card(
     pinned: Option<&str>,
 ) -> Result<Value, String> {
     let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    // Hold this guard through the node call and artifact fetch: a second step
+    // needing the same data waits here and then reuses the complete file.
+    let read_lock = card_read_lock(&card_id, task, pinned);
+    let _read_guard = read_lock.lock().unwrap_or_else(|e| e.into_inner());
     let node = node_of(card);
     let Some(config) = crate::node::find(&node) else {
         checks.push(json!({

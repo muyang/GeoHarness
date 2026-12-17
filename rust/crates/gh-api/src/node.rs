@@ -398,7 +398,21 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        // Two steps may race to bring the same artifact back. Write a private
+        // temp file first and rename it into place, so no reader can observe a
+        // partially written file.
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp = dest.with_file_name(format!(
+            ".{}.{}.{}.tmp",
+            dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
+        if let Err(error) = std::fs::rename(&temp, &dest) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.to_string());
+        }
         Ok(bytes.len() as u64)
     })
     .join()
