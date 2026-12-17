@@ -535,6 +535,66 @@ fn composite_spec(store: &Shared, utterance: &str) -> Option<CompositeSpec> {
     None
 }
 
+/// The acceptance list `buildComposite()` creates: method checks, per-criterion
+/// checks (minus map/note/range), then the method's own range/map/note checks.
+fn composite_acceptance(spec: &CompositeSpec, out_semantic: &str) -> Vec<Value> {
+    let mut acceptance: Vec<Value> = Vec::new();
+    let mut push = |id: &str, text: Value, check: &str| {
+        acceptance.push(json!({ "id": id, "text": text, "check": check }));
+    };
+    if spec.method == "ratio" {
+        push("join", t("Numerator and denominator cover the same zones", "分子与分母覆盖同一组分区"), "checks:join.complete");
+        push("den", t("Every zone has a positive population", "每个分区人口为正"), "checks:denominator.positive");
+    } else if spec.trend {
+        push("join", t("At least 80% of zones have every period (none imputed)", "至少 80% 的分区具备每一期数据（不做插补）"), "checks:join.complete");
+        push("count", t("At least three periods", "至少三个时期"), "checks:periods.count");
+    } else if spec.method == "change" {
+        push("join", t("At least 80% of zones have both periods (none imputed)", "至少 80% 的分区具备两期数据（不做插补）"), "checks:join.complete");
+    } else {
+        push("join", t("At least 80% of zones have every criterion (none imputed)", "至少 80% 的分区具备全部准则（不做插补）"), "checks:join.complete");
+        push("score", t("Scores within [0, 1]", "得分位于 [0, 1]"), "checks:score.bounded");
+    }
+    if spec.criteria.iter().any(|c| c.change.is_some()) {
+        push(
+            "periods",
+            t(
+                if spec.trend { "The periods really differ" } else { "The two periods really differ" },
+                if spec.trend { "各期确实不同" } else { "两期确实不同" },
+            ),
+            "checks:periods.distinct",
+        );
+    }
+    for (i, criterion) in spec.criteria.iter().enumerate() {
+        for a in &criterion.goal.acceptance {
+            let Some(id) = a.get("id").and_then(Value::as_str) else { continue };
+            if ["map", "note", "range"].contains(&id) {
+                continue;
+            }
+            let mut item = a.clone();
+            item["id"] = json!(format!("c{}.{}", i + 1, id));
+            if let Some(text) = item.get_mut("text").and_then(Value::as_object_mut) {
+                for (lang, value) in text.iter_mut() {
+                    if let Some(s) = value.as_str() {
+                        let prefix = if lang.starts_with("zh") { format!("准则 {}：", i + 1) } else { format!("Criterion {}: ", i + 1) };
+                        *value = json!(format!("{prefix}{s}"));
+                    }
+                }
+            }
+            acceptance.push(item);
+        }
+    }
+    if out_semantic == "analysis.composite_index" || out_semantic == "analysis.rate_per_population" {
+        acceptance.push(json!({
+            "id": "range",
+            "text": t("Every value physically plausible (a bounded analysis result)", "所有数值在合理物理范围内（有界的分析结果）"),
+            "check": "checks:range.plausible",
+        }));
+    }
+    acceptance.push(json!({ "id": "map", "text": t("Map of the result by unit", "按单元的结果地图"), "check": "output:cartography.map" }));
+    acceptance.push(json!({ "id": "note", "text": t("Criteria, weights and data limits stated", "说明准则、权重与数据局限"), "check": "output:report.uncertainty" }));
+    acceptance
+}
+
 fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
     let method = spec.method;
     let trend_task = method == "change" && spec.criteria.first().and_then(|c| c.change.as_ref()).and_then(|ch| ch.get("mode")).and_then(Value::as_str) == Some("trend");
@@ -621,6 +681,7 @@ fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
         "blocking": false,
         "note": { "en": "Composite method read from the question.", "zh-CN": "由问题读出的复合方法。" },
     });
+    task["acceptance"] = json!(composite_acceptance(spec, out_semantic));
     // Time for the other criteria: the later period of the change, as in the TS builder.
     if let Some(change) = spec.criteria.iter().find_map(|c| c.change.as_ref()) {
         if let Some(to) = change.get("to").and_then(Value::as_str) {
@@ -2145,6 +2206,60 @@ mod tests {
             gh_store::State::fresh(),
             std::path::PathBuf::from("/tmp/nonexistent-test-store.json"),
         ))
+    }
+
+    fn goal_with_acceptance(id: &str, checks: Vec<Value>) -> GoalSpec {
+        GoalSpec {
+            id: id.to_string(),
+            indicator: true,
+            time_blocking: false,
+            needs_period: false,
+            country_level: true,
+            imagery: false,
+            outputs: vec![json!({ "semantic": id, "form": "table", "groupBy": "admin.boundary.l0" })],
+            acceptance: checks,
+        }
+    }
+
+    #[test]
+    fn composite_acceptance_comes_from_the_method_and_criteria() {
+        let criterion = |id: &str| Criterion {
+            id: id.to_string(),
+            goal: goal_with_acceptance(
+                id,
+                vec![
+                    json!({ "id": "source", "text": { "en": "Official statistics", "zh-CN": "官方统计" }, "check": "read:data" }),
+                    json!({ "id": "range", "text": { "en": "Range", "zh-CN": "范围" }, "check": "checks:range.plausible" }),
+                    json!({ "id": "map", "text": { "en": "Map", "zh-CN": "地图" }, "check": "output:cartography.map" }),
+                    json!({ "id": "note", "text": { "en": "Note", "zh-CN": "说明" }, "check": "output:report.uncertainty" }),
+                ],
+            ),
+            direction: "high".into(),
+            explicit: false,
+            change: None,
+        };
+        let spec = CompositeSpec {
+            method: "weighted_sum",
+            criteria: vec![criterion("indicator.forest"), criterion("indicator.co2")],
+            scale: None,
+            select: None,
+            trend: false,
+        };
+        let checks: Vec<String> = composite_acceptance(&spec, "analysis.composite_index")
+            .iter()
+            .filter_map(|a| a.get("check").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert!(checks.contains(&"checks:join.complete".to_string()));
+        assert!(checks.contains(&"checks:score.bounded".to_string()));
+        assert!(checks.contains(&"read:data".to_string()));
+        assert!(checks.contains(&"checks:range.plausible".to_string()));
+        assert!(!checks.contains(&"checks:ratio.bounded".to_string()));
+        let ids: Vec<String> = composite_acceptance(&spec, "analysis.composite_index")
+            .iter()
+            .filter_map(|a| a.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert!(ids.contains(&"c1.source".to_string()) && ids.contains(&"c2.source".to_string()));
+        assert!(!ids.contains(&"c1.map".to_string()) && !ids.contains(&"c1.range".to_string()));
     }
 
     #[test]
