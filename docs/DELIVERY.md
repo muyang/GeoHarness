@@ -25,8 +25,8 @@ step fails, applies node checks/partial coverage, computes automatic acceptance,
 the HTTP handler. The full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution
 29/29, acceptance 29/29** (the expected-gap case is excluded from the execution denominator; §7). The
 remaining planner/runtime gaps are the follow-up/query/retrieval branches of the TypeScript model-first
-interpreter, a general DAG scheduler for fallback-bearing plans and the local raster adapter. The other delivery
-gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
+interpreter. Plans with workspace-private cards or cyclic fallback graphs use the guarded sequential path;
+triggered fallback chains run step-by-step. The local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
 closed.
 
 ## 2. What changed for the switch
@@ -130,9 +130,9 @@ data, not committed); record them with the environment.
    roots in fallback plans. The 30-case `--run` completes at
    **29/29 execution and 29/29 acceptance** (expected-gap case excluded). Remaining: the
    follow-up/query/retrieval branches of the TypeScript model-first interpreter are not ported (new-task
-   model-first reading is); fallback-free plans execute every ready level concurrently, but fallback-bearing
-   plans still prefetch independent roots and then handle the rest sequentially (no general conditional DAG);
-   and the chain planner is specialised to the covered shapes.
+   model-first reading is); plans with workspace-private cards or cyclic fallback dependency graphs still use
+   the guarded sequential path, and triggered fallback chains themselves run step-by-step; and the chain
+   planner is specialised to the covered shapes.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -271,8 +271,8 @@ is `docs/evidence/bench-rust-2026-12-18-run-phase2.json`; it exposed a model-fir
 
 ## 8. Residual work before external production
 
-1. Close the remaining planner/runtime gaps above: the TypeScript model-first follow-up/query/retrieval
-   branches and a general DAG scheduler for fallback-bearing plans. Keep the 30-case plan-only benchmark and the
+1. Close the remaining planner/runtime gap above: the TypeScript model-first follow-up/query/retrieval
+   branches. Keep the 30-case plan-only benchmark and the
    final 29/29 `--run` green while generalising; do not call the whole pipeline at parity on that basis
    alone. The completed full `--run` is recorded (29/29 execution and acceptance).
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
