@@ -1,6 +1,6 @@
 # GeoHarness Rust port — status
 
-> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop/fallback support and the model-first interpreter remain open, so do not claim whole-pipeline parity yet.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance and async batch/sweep jobs are implemented. The model-first interpreter, runtime replanning, parallel independent-step execution and a clean full 30-case `--run` remain open, so do not claim whole-pipeline parity yet.
 
 Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
@@ -13,7 +13,7 @@ compatibility wrapper for `dev.mjs`. On this machine the linker is broken
 (`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
 `scripts/dev.mjs` adds when it finds the wrapper.
 
-Tests: **303 passing** — 60 `gh-core`, 107 `gh-api` lib + 123 `gh-api` HTTP +
+Tests: **307 passing** — 60 `gh-core`, 111 `gh-api` lib + 123 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-17). The
 storage and quota code is not yet covered by dedicated integration tests.
 
@@ -52,7 +52,7 @@ storage and quota code is not yet covered by dedicated integration tests.
 | Movement | policy per card, grants for "ask me" data, placement check (what would move) |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project |
 | Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key, provider and model win for its own requests (`llm::with_project`; parse and plan pass the request's project) |
-| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Runtime loop expansion and failure-triggered fallback selection, and the TS model-first interpreter, are not ported |
+| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Executor expands loops/gathers, selects planned fallbacks on failure, applies node checks/partial coverage and automatic acceptance, and runs batch/sweep jobs off the request thread. Model-first interpreter, runtime replanning and parallel independent-step execution remain open |
 | Node handoff | short-lived `/api/blob/{token}` links on inputs; `/artifact` fetch-back of a node's result files into the run folder; non-fatal transfer reporting |
 | Registry / quotas | card submission, review and result cards write to the registry; runs/day + concurrent-job + project daily quota enforced |
 | Execution inputs | `card:` inputs to an operator are read through the card's node (or the local adapter) and handed over as artifacts; the request bbox is expressed in the card's CRS (WGS84→UTM) and the CRS is kept through SDK import |
@@ -61,10 +61,11 @@ storage and quota code is not yet covered by dedicated integration tests.
 
 1. **Planner/runtime parity beyond plan-only cases.** The plan-only benchmark is now at/above the TS
    reference (30/30 vs 24/30 each), and the chain planner covers ratio/change/trend/score chains, loops,
-   fallbacks and honest gaps. Still open: the TypeScript model-first interpreter is not ported; the executor
-   does not expand loop groups; fallback steps are not selected on primary failure (they run as ordinary
-   steps); and the planner is specialised to the covered shapes. The full 30-case `--run` suite has not
-   been run. Use `npm run dev:ts` where the general interpreter or full execution matters.
+   fallbacks and honest gaps. Loop groups and failure-triggered fallbacks now execute, node checks and
+   automatic acceptance are applied, and batch/sweep jobs are asynchronous. Still open: the TypeScript
+   model-first interpreter and runtime replanning are not ported; independent steps run sequentially; the
+   planner is specialised to the covered shapes; and no clean complete 30-case `--run` has been recorded.
+   Use `npm run dev:ts` where the general interpreter or full execution matters.
 2. **The local adapter reads GeoJSON only** (and only WGS84); a raster upload or a
    result that is not GeoJSON is refused with a reason.
 3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do

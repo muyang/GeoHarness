@@ -3323,35 +3323,64 @@ async fn batch_runs(
     }
     check_quota(&store, &user, &project, items.len())?;
     let job_id = gh_core::new_id("job");
-    let mut ran: Vec<Value> = Vec::new();
-    for item in &items {
-        let label = item.get("label").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
-        let plan = item.get("plan").cloned().unwrap_or(Value::Null);
-        let task = item.get("task").cloned().unwrap_or(Value::Null);
-        match executor::execute_plan(&store, &plan, &task, &user, &project, None) {
-            Ok(run) => ran.push(json!({ "label": label, "runId": run.get("id"), "status": run.get("status") })),
-            Err(code) => ran.push(json!({ "label": label, "runId": Value::Null, "status": "failed", "error": code })),
-        }
-    }
-    let job = json!({
+    let created_at = gh_core::now_iso();
+    // The work runs on an OS thread, not in the HTTP handler: a compound job can
+    // take minutes (series reads), and a long response would be cut off by the
+    // client's fetch timeout. The client polls `/api/jobs/:id` either way.
+    let running = json!({
         "id": job_id,
         "kind": "compound",
-        "status": "done",
+        "status": "running",
         "userId": user.id,
         "projectId": project.id,
-        "createdAt": gh_core::now_iso(),
-        "finishedAt": gh_core::now_iso(),
-        "items": ran,
+        "createdAt": created_at,
+        "items": [],
     });
     {
         let mut state = store.lock();
         let jobs = jobs_list(&mut state);
-        jobs.push(job.clone());
+        jobs.push(running.clone());
         let excess = jobs.len().saturating_sub(500);
         if excess > 0 { jobs.drain(0..excess); }
         store.save(&state)?;
     }
-    Ok(Json(json!({ "job": job })))
+    let store_job = store.clone();
+    let job_id_done = job_id.clone();
+    let user_job = user.clone();
+    let project_job = project.clone();
+    let items_job = items.clone();
+    let started = created_at.clone();
+    std::thread::spawn(move || {
+        let mut ran: Vec<Value> = Vec::new();
+        for item in &items_job {
+            let label = item.get("label").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
+            let plan = item.get("plan").cloned().unwrap_or(Value::Null);
+            let task = item.get("task").cloned().unwrap_or(Value::Null);
+            match executor::execute_plan(&store_job, &plan, &task, &user_job, &project_job, None) {
+                Ok(run) => ran.push(json!({ "label": label, "runId": run.get("id"), "status": run.get("status") })),
+                Err(code) => ran.push(json!({ "label": label, "runId": Value::Null, "status": "failed", "error": code })),
+            }
+        }
+        let finished = json!({
+            "id": job_id_done,
+            "kind": "compound",
+            "status": "done",
+            "userId": user_job.id,
+            "projectId": project_job.id,
+            "createdAt": started,
+            "finishedAt": gh_core::now_iso(),
+            "items": ran,
+        });
+        let mut state = store_job.lock();
+        if let Some(slot) = jobs_list(&mut state)
+            .iter_mut()
+            .find(|j| j.get("id").and_then(Value::as_str) == Some(job_id_done.as_str()))
+        {
+            *slot = finished;
+        }
+        let _ = store_job.save(&state);
+    });
+    Ok(Json(json!({ "job": running })))
 }
 
 /// `POST /api/runs/{id}/publish-result`: the run's map result becomes a data card.
@@ -5122,40 +5151,74 @@ async fn run_sweep(
 
     check_quota(&store, &user, &project, items.len())?;
     let job_id = gh_core::new_id("job");
-    let mut ran: Vec<Value> = Vec::new();
-    for item in &items {
-        let run = executor::execute_plan(&store, &item.plan, &item.task, &user, &project, None)
-            .map_err(|code| ApiError::bad_request(format!("{}: plan cannot run: {code}", item.label)))?;
-        ran.push(json!({
-            "label": item.label,
-            "runId": run.get("id"),
-            "status": run.get("status"),
-        }));
-    }
-
-    let job = json!({
+    let created_at = gh_core::now_iso();
+    let running = json!({
         "id": job_id,
         "kind": "sweep",
-        "status": "done",
+        "status": "running",
         "userId": user.id,
         "projectId": project.id,
-        "createdAt": gh_core::now_iso(),
-        "finishedAt": gh_core::now_iso(),
+        "createdAt": created_at,
         "vary": vary,
-        "items": ran,
+        "items": [],
     });
     // Stored where `GET /api/jobs/{id}` looks: the same array the run path uses.
     {
         let mut state = store.lock();
         let jobs = jobs_list(&mut state);
-        jobs.push(job.clone());
+        jobs.push(running.clone());
         let excess = jobs.len().saturating_sub(500);
         if excess > 0 {
             jobs.drain(0..excess);
         }
         store.save(&state)?;
     }
-    Ok(Json(json!({ "job": job })))
+    // Long sweeps run off the HTTP handler; the client polls the job.
+    let store_job = store.clone();
+    let job_id_done = job_id.clone();
+    let user_job = user.clone();
+    let project_job = project.clone();
+    let items_job = items.clone();
+    let vary_job = vary.clone();
+    let started = created_at.clone();
+    std::thread::spawn(move || {
+        let mut ran: Vec<Value> = Vec::new();
+        for item in &items_job {
+            match executor::execute_plan(&store_job, &item.plan, &item.task, &user_job, &project_job, None) {
+                Ok(run) => ran.push(json!({
+                    "label": item.label,
+                    "runId": run.get("id"),
+                    "status": run.get("status"),
+                })),
+                Err(code) => ran.push(json!({
+                    "label": item.label,
+                    "runId": Value::Null,
+                    "status": "failed",
+                    "error": code,
+                })),
+            }
+        }
+        let finished = json!({
+            "id": job_id_done,
+            "kind": "sweep",
+            "status": "done",
+            "userId": user_job.id,
+            "projectId": project_job.id,
+            "createdAt": started,
+            "finishedAt": gh_core::now_iso(),
+            "vary": vary_job,
+            "items": ran,
+        });
+        let mut state = store_job.lock();
+        if let Some(slot) = jobs_list(&mut state)
+            .iter_mut()
+            .find(|j| j.get("id").and_then(Value::as_str) == Some(job_id_done.as_str()))
+        {
+            *slot = finished;
+        }
+        let _ = store_job.save(&state);
+    });
+    Ok(Json(json!({ "job": running })))
 }
 
 /// `POST /api/board/{id}/split`: cut a task into parts.

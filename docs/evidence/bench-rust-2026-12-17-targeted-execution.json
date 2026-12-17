@@ -1,0 +1,65 @@
+{
+  "summary": {
+    "at": "2026-12-17T11:41:28.027Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "3/3",
+    "composability": "3/3",
+    "execution": "1/3",
+    "acceptance": "1/3"
+  },
+  "rows": [
+    {
+      "id": "yunnan-elev",
+      "discovery": true,
+      "composability": true,
+      "ms": 676027,
+      "note": "[2003] Skill 'zonal-mean' failed: input dem-de4b44432bc79e54.tif is not on this node and the caller sent no URL for it",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": false,
+      "acceptance": false
+    },
+    {
+      "id": "mcda-africa-health",
+      "discovery": true,
+      "composability": true,
+      "ms": 93801,
+      "note": "",
+      "plans": [
+        [
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 30797,
+      "note": "points.assigned: 216/232 points fall inside a zone (93%)",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-ratio",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ],
+      "execution": false,
+      "acceptance": false
+    }
+  ]
+}

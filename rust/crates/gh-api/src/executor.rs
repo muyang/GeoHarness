@@ -111,6 +111,247 @@ pub fn order(steps: &[Value]) -> Result<Vec<String>, String> {
     Ok(ordered)
 }
 
+
+// ── loop expansion ──────────────────────────────────────────────────────────
+//
+// `server/plan/expand.ts`, loop part: a group of steps runs once per value.
+// Inside the body `card:<id>@each` reads the iteration's period; a reference to
+// a sibling step stays in that iteration. Outside, `step:<id>.<port>[]` gathers
+// every iteration as `<input>#0 …`, and a bare reference to a loop step is an
+// error because it does not say which iteration it means.
+
+#[derive(Clone, Debug, PartialEq)]
+enum StepRefShape {
+    Plain { step: String, port: String },
+    Gather { step: String, port: String },
+    Index { step: String, port: String, index: i64 },
+}
+
+fn step_ref_shape(reference: &str) -> Option<StepRefShape> {
+    let rest = reference.strip_prefix("step:")?;
+    let (step, port_part) = rest.split_once('.')?;
+    let (port, shape) = if let Some(inner) = port_part.strip_suffix(']') {
+        if let Some((port, index)) = inner.rsplit_once('[') {
+            let shape = if index.is_empty() {
+                StepRefShape::Gather { step: step.to_string(), port: port.to_string() }
+            } else {
+                let index = index.parse::<i64>().ok()?;
+                StepRefShape::Index { step: step.to_string(), port: port.to_string(), index }
+            };
+            (port, Some(shape))
+        } else {
+            (port_part, None)
+        }
+    } else {
+        (port_part, None)
+    };
+    Some(shape.unwrap_or_else(|| StepRefShape::Plain { step: step.to_string(), port: port.to_string() }))
+}
+
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `2015-03-01/2015-05-31` → `2015-03-01_2015-05-31`, as in the TypeScript expansion.
+fn iter_label(value: &Value) -> String {
+    let text = value_text(value);
+    let mut label = String::new();
+    let mut bad = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            label.push(c);
+            bad = false;
+        } else if !bad {
+            label.push('_');
+            bad = true;
+        }
+    }
+    let short: String = label.chars().take(40).collect();
+    if short.is_empty() { "v".to_string() } else { short }
+}
+
+/// Expand loop groups into flat steps. Workflow cards are not expanded by this
+/// port; the forms the chain planner emits (card groups + gathers) are.
+pub fn expand_plan(plan: &Value) -> Result<Vec<Value>, String> {
+    let steps = plan
+        .get("steps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let groups = plan
+        .get("groups")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let fallbacks = plan
+        .get("fallbacks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut group_of: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut values_of: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
+    let mut over_of: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for group in &groups {
+        let gid = group.get("id").and_then(Value::as_str).ok_or("a loop has no id")?.to_string();
+        let values = group
+            .get("values")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let over = group.get("over").and_then(Value::as_str).unwrap_or("period").to_string();
+        let mut labels = std::collections::HashSet::new();
+        for v in &values {
+            let label = iter_label(v);
+            if !labels.insert(label.clone()) {
+                return Err(format!("Loop {gid} repeats a value."));
+            }
+        }
+        for id in group.get("steps").and_then(Value::as_array).cloned().unwrap_or_default() {
+            let Some(id) = id.as_str() else { continue };
+            if !steps.iter().any(|s| s.get("id").and_then(Value::as_str) == Some(id)) {
+                return Err(format!("Loop {gid} lists step {id}, which the plan does not have."));
+            }
+            if group_of.insert(id.to_string(), gid.clone()).is_some() {
+                return Err(format!("Step {id} is in two loops; loops cannot share or nest steps."));
+            }
+        }
+        values_of.insert(gid.clone(), values);
+        over_of.insert(gid, over);
+    }
+    for f in &fallbacks {
+        for key in ["step", "use"] {
+            if let Some(id) = f.get(key).and_then(Value::as_str) {
+                if let Some(gid) = group_of.get(id) {
+                    return Err(format!("Step {id} is inside loop {gid}; fallbacks are not allowed in a loop."));
+                }
+            }
+        }
+    }
+
+    let mut expanded: Vec<Value> = Vec::new();
+    for step in &steps {
+        let sid = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(gid) = group_of.get(&sid) {
+            let values = values_of.get(gid).cloned().unwrap_or_default();
+            let gids = gid.clone();
+            for (index, value) in values.iter().enumerate() {
+                let label = iter_label(value);
+                let mut copy = step.clone();
+                copy["id"] = json!(format!("{sid}-{label}"));
+                if let Some(title) = step.get("title").and_then(Value::as_str) {
+                    copy["title"] = json!(format!("{title} · {}", value_text(value)));
+                }
+                if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
+                    let mut map = Map::new();
+                    for (k, reference) in inputs {
+                        let r = reference.as_str().unwrap_or("");
+                        let nr = if let Some(prefix) = r.strip_suffix("@each") {
+                            format!("{prefix}@{}", value_text(value))
+                        } else if let Some(parts) = step_ref_shape(r) {
+                            match &parts {
+                                StepRefShape::Plain { step: from, port } if group_of.get(from) == Some(&gids) => {
+                                    if from == &sid {
+                                        return Err(format!("Step {sid} reads itself ({r}); steps must form a DAG."));
+                                    }
+                                    format!("step:{from}-{label}.{port}")
+                                }
+                                StepRefShape::Gather { step: from, .. } if group_of.get(from) == Some(&gids) => {
+                                    return Err(format!("Step {sid} gathers from its own loop ({r}); gather from a step outside the loop."));
+                                }
+                                StepRefShape::Index { step: from, .. } if from == &sid => {
+                                    return Err(format!("Step {sid} indexes itself ({r})."));
+                                }
+                                _ => r.to_string(),
+                            }
+                        } else {
+                            if r.ends_with("@each") {
+                                return Err(format!("Step {sid} reads {r}, but \"@each\" only means something inside a loop."));
+                            }
+                            r.to_string()
+                        };
+                        map.insert(k.clone(), json!(nr));
+                    }
+                    copy["inputs"] = Value::Object(map);
+                }
+                if let Some(params) = step.get("params").and_then(Value::as_object) {
+                    let mut map = Map::new();
+                    for (k, p) in params {
+                        let np = if p.as_str() == Some("$each") {
+                            if over_of.get(gid) == Some(&"param".to_string()) && value.is_number() {
+                                value.clone()
+                            } else {
+                                json!(value_text(value))
+                            }
+                        } else {
+                            p.clone()
+                        };
+                        map.insert(k.clone(), np);
+                    }
+                    copy["params"] = Value::Object(map);
+                }
+                copy["_origin"] = json!({"group": gid, "value": value_text(value), "index": index});
+                expanded.push(copy);
+            }
+        } else {
+            let mut copy = step.clone();
+            if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
+                let mut map = Map::new();
+                for (k, reference) in inputs {
+                    let r = reference.as_str().unwrap_or("");
+                    if r.ends_with("@each") {
+                        return Err(format!("Step {sid} reads {r}, but \"@each\" only means something inside a loop."));
+                    }
+                    match step_ref_shape(r) {
+                        Some(StepRefShape::Gather { step: from, port }) => {
+                            let Some(vals) = values_of.get(&group_of.get(&from).cloned().unwrap_or_default()) else {
+                                return Err(format!("Step {sid} gathers {r}, but step {from} is not in a loop."));
+                            };
+                            for (i, v) in vals.iter().enumerate() {
+                                let label = iter_label(v);
+                                map.insert(format!("{k}#{i}"), json!(format!("step:{from}-{label}.{port}")));
+                            }
+                        }
+                        Some(StepRefShape::Index { step: from, port, index }) => {
+                            let Some(vals) = values_of.get(&group_of.get(&from).cloned().unwrap_or_default()) else {
+                                return Err(format!("Step {sid} indexes {r}, but step {from} is not in a loop."));
+                            };
+                            let n = if index < 0 { vals.len() as i64 + index } else { index };
+                            if n < 0 || n as usize >= vals.len() {
+                                return Err(format!("Step {sid} reads iteration {index} of loop {from}, which has {} values.", vals.len()));
+                            }
+                            let label = iter_label(&vals[n as usize]);
+                            map.insert(k.clone(), json!(format!("step:{from}-{label}.{port}")));
+                        }
+                        Some(StepRefShape::Plain { step: from, .. }) => {
+                            if group_of.contains_key(&from) {
+                                return Err(format!("Step {sid} reads {r} from loop {} without saying which iterations: use \"[]\" for all, or \"[0]\", \"[-1]\" for one.", group_of[&from]));
+                            }
+                            map.insert(k.clone(), json!(r));
+                        }
+                        None => {
+                            map.insert(k.clone(), json!(r));
+                        }
+                    }
+                }
+                copy["inputs"] = Value::Object(map);
+            }
+            if let Some(params) = step.get("params").and_then(Value::as_object) {
+                if params.values().any(|p| p.as_str() == Some("$each")) {
+                    return Err(format!("Step {sid} sets a parameter to \"$each\" outside a loop."));
+                }
+            }
+            expanded.push(copy);
+        }
+    }
+    Ok(expanded)
+}
+
 fn now() -> String {
     gh_core::now_iso()
 }
@@ -505,12 +746,14 @@ fn run_step(
                             ) {
                                 Ok((ports, check)) => {
                                     checks.push(check);
-                                    let artifact = ports
+                                    let mut artifact = ports
                                         .as_object()
                                         .and_then(|m| m.values().next().cloned())
                                         .unwrap_or_else(|| {
                                             json!({ "uri": format!("card://{id}"), "summary": id })
                                         });
+                                    annotate_card_value(&referenced, &mut artifact);
+                                    checks.extend(input_plausibility_checks(&referenced, &artifact));
                                     resolved.insert(name.clone(), artifact);
                                 }
                                 Err(error) => {
@@ -528,7 +771,9 @@ fn run_step(
                             if referenced.get("type").and_then(Value::as_str) == Some("data") =>
                         {
                             match read_data_card(&referenced, task, &mut checks, run_id, pinned.as_deref()) {
-                                Ok(artifact) => {
+                                Ok(mut artifact) => {
+                                    annotate_card_value(&referenced, &mut artifact);
+                                    checks.extend(input_plausibility_checks(&referenced, &artifact));
                                     resolved.insert(name.clone(), artifact);
                                 }
                                 Err(_) => missing.push(name.clone()),
@@ -565,6 +810,27 @@ fn run_step(
         };
     }
 
+    // A gathered loop arrives as "<port>#0", "<port>#1", …: the node gets one
+    // list, in iteration order, under the base port.
+    {
+        let mut plain = Map::new();
+        let mut lists: std::collections::BTreeMap<String, Vec<(usize, Value)>> = std::collections::BTreeMap::new();
+        for (k, v) in resolved.into_iter() {
+            if let Some((base, idx)) = k.rsplit_once('#').and_then(|(base, idx)| {
+                idx.parse::<usize>().ok().map(|n| (base.to_string(), n))
+            }) {
+                lists.entry(base).or_default().push((idx, v));
+            } else {
+                plain.insert(k, v);
+            }
+        }
+        for (base, mut items) in lists {
+            items.sort_by_key(|(i, _)| *i);
+            plain.insert(base, Value::Array(items.into_iter().map(|(_, v)| v).collect()));
+        }
+        resolved = plain;
+    }
+
     // Uploads and published results are held by GeoHarness itself: read here,
     // clipped to the request area, written under the run — no node involved.
     if crate::local_adapter::is_local(&card) {
@@ -572,16 +838,18 @@ fn run_step(
         return match crate::local_adapter::read(store, &card, bbox.as_deref(), run_id) {
             Ok((ports, check)) => {
                 checks.push(check);
-                let map: Map<String, Value> = ports
+                let mut map: Map<String, Value> = ports
                     .as_object()
                     .cloned()
                     .unwrap_or_default();
+                annotate_outputs(&card, &mut map, &Map::new());
+                checks.extend(plausibility_checks(&card, &map));
                 StepOutcome {
                     evidence: json!({
                         "stepId": step_id, "cardId": card_id, "version": version,
                         "nodeId": "local", "status": "ok",
                         "startedAt": started, "finishedAt": now(),
-                        "checks": checks, "outputs": Value::Object(map.clone()),
+                        "checks": checks, "outputs": strip_internal(&Value::Object(map.clone())),
                     }),
                     ok: true,
                     ports: map,
@@ -714,7 +982,7 @@ fn run_step(
         let mut skill_params = params_payload.clone();
         let inputs = resolved
             .iter()
-            .map(|(k, v)| (k.clone(), linked_value(v)))
+            .map(|(k, v)| (k.clone(), linked_value(&strip_internal(v))))
             .collect::<Map<String, Value>>();
         skill_params.insert("inputs".into(), Value::Object(inputs));
         skill_params.insert("out_dir".into(), json!(out_dir));
@@ -758,22 +1026,493 @@ fn run_step(
             };
         }
     }
+    annotate_outputs(&card, &mut ports, &resolved);
+    let node_checks = node_result_checks(&call.result);
+    let failed_checks: Vec<&Value> = node_checks
+        .iter()
+        .filter(|c| c.get("ok").and_then(Value::as_bool) == Some(false))
+        .collect();
+    checks.extend(node_checks.clone());
+    checks.extend(plausibility_checks(&card, &ports));
     let evidence_outputs = if ports.is_empty() {
         let mut raw = Map::new();
         raw.insert("result".to_string(), call.result.clone());
         raw
     } else {
-        ports.clone()
+        strip_internal(&Value::Object(ports.clone()))
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
     };
-    StepOutcome {
-        evidence: json!({
-            "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
-            "status": "ok", "startedAt": started, "finishedAt": now(),
-            "checks": checks, "outputs": evidence_outputs,
-        }),
-        ok: true,
-        ports,
+    let ok = failed_checks.is_empty();
+    let mut evidence = json!({
+        "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+        "status": if ok { "ok" } else { "failed" }, "startedAt": started, "finishedAt": now(),
+        "checks": checks, "outputs": evidence_outputs,
+    });
+    if !ok {
+        evidence["error"] = json!(failed_checks
+            .iter()
+            .map(|c| {
+                let name = c.get("name").and_then(Value::as_str).unwrap_or("check");
+                let detail = c.get("detail").and_then(Value::as_str).unwrap_or("failed");
+                format!("{name}: {detail}")
+            })
+            .collect::<Vec<_>>()
+            .join("; "));
     }
+    StepOutcome { evidence, ok, ports }
+}
+
+/// Checks the node returned alongside its outputs. The GeoMCP envelope puts them
+/// under `result.outputs.checks`; older shapes put them at the result root.
+fn node_result_checks(result: &Value) -> Vec<Value> {
+    for candidate in [
+        result.get("outputs").and_then(|o| o.get("checks")),
+        result.get("checks"),
+        result.pointer("/outputs/outputs/checks"),
+    ] {
+        if let Some(list) = candidate.and_then(Value::as_array) {
+            return list.clone();
+        }
+    }
+    Vec::new()
+}
+
+fn output_feature_count(value: &Value) -> usize {
+    value
+        .get("preview")
+        .and_then(|p| p.get("geojson"))
+        .and_then(|g| g.get("features"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .or_else(|| {
+            value
+                .get("geojson")
+                .and_then(|g| g.get("features"))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(0)
+}
+
+/// Zones without data do not fail a step when they are the only failed check:
+/// coverage.complete turns into a warning, provided something was produced.
+fn rescue_partial(outcome: &mut StepOutcome) -> bool {
+    let failed: Vec<String> = outcome
+        .evidence
+        .get("checks")
+        .and_then(Value::as_array)
+        .map(|checks| {
+            checks
+                .iter()
+                .filter(|c| c.get("ok").and_then(Value::as_bool) == Some(false))
+                .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if failed.is_empty() || !failed.iter().all(|n| n == "coverage.complete") {
+        return false;
+    }
+    if !outcome.ports.values().any(|v| output_feature_count(v) > 0) {
+        return false;
+    }
+    if let Some(checks) = outcome.evidence.get_mut("checks").and_then(Value::as_array_mut) {
+        for check in checks {
+            if check.get("ok").and_then(Value::as_bool) == Some(false)
+                && check.get("name").and_then(Value::as_str) == Some("coverage.complete")
+            {
+                check["name"] = json!("warning:coverage.empty");
+                check["ok"] = json!(true);
+                if let Some(detail) = check.get("detail").and_then(Value::as_str) {
+                    check["detail"] = json!(format!("zones without data were left out: {detail}"));
+                }
+            }
+        }
+    }
+    outcome.evidence["status"] = json!("ok");
+    if let Some(obj) = outcome.evidence.as_object_mut() {
+        obj.remove("error");
+    }
+    outcome.ok = true;
+    true
+}
+
+fn fallback_is_due(fallback: &Value, outcome: &StepOutcome) -> bool {
+    let when = fallback.get("when").and_then(Value::as_array).cloned().unwrap_or_default();
+    let failed = !outcome.ok;
+    let checks = outcome.evidence.get("checks").and_then(Value::as_array).cloned().unwrap_or_default();
+    when.iter().any(|w| {
+        let Some(w) = w.as_str() else { return false };
+        if w == "failed" {
+            return failed;
+        }
+        if let Some(name) = w.strip_prefix("check:") {
+            return checks.iter().any(|c| {
+                c.get("ok").and_then(Value::as_bool) == Some(false)
+                    && c.get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| n == name || n.starts_with(&format!("{name}:")))
+                        .unwrap_or(false)
+            });
+        }
+        false
+    })
+}
+
+/// `autoAcceptance()` from the TypeScript executor: evaluate the task's declared
+/// checks against the run evidence. Unknown check kinds are false, not skipped.
+fn run_auto_acceptance(store: &Shared, task: &Value, evidence: &[Value]) -> Value {
+    let criteria = task.get("acceptance").and_then(Value::as_array).cloned().unwrap_or_default();
+    let produced: Vec<String> = evidence
+        .iter()
+        .flat_map(|e| {
+            let card = e.get("cardId").and_then(Value::as_str).unwrap_or("");
+            e.get("outputs")
+                .and_then(Value::as_object)
+                .map(|outputs| outputs.keys().map(|p| format!("{card}.{p}")).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .collect();
+    let checks: Vec<Value> = evidence
+        .iter()
+        .flat_map(|e| e.get("checks").and_then(Value::as_array).cloned().unwrap_or_default())
+        .collect();
+    let check_named_ok = |name: &str| checks.iter().any(|c| c.get("name").and_then(Value::as_str) == Some(name) && c.get("ok").and_then(Value::as_bool) == Some(true));
+    let all_named_ok = |name: &str| checks.iter().filter(|c| c.get("name").and_then(Value::as_str) == Some(name)).all(|c| c.get("ok").and_then(Value::as_bool) == Some(true));
+    let card_semantic = |id: &str| -> Option<String> {
+        let state = store.lock();
+        state.cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id)).and_then(|c| {
+            c.pointer("/composable/outputSemantics").and_then(Value::as_str).map(str::to_string)
+        })
+    };
+    let mut result = Map::new();
+    for criterion in criteria {
+        let id = criterion.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let check = criterion.get("check").and_then(Value::as_str).unwrap_or("");
+        let (kind, arg) = check.split_once(':').unwrap_or((check, ""));
+        let value = match kind {
+            "output" => produced.iter().any(|p| match arg {
+                "cartography.map" => p.contains("choropleth"),
+                "cartography.image" => p.contains("raster-map"),
+                "cartography.features" => p.contains("feature-map"),
+                "report.uncertainty" => p.contains("uncertainty"),
+                _ => false,
+            }),
+            "semantic" => evidence.iter().any(|e| {
+                e.get("cardId").and_then(Value::as_str).and_then(card_semantic).as_deref() == Some(arg)
+            }),
+            "ratio.bounded" => check_named_ok("ratio.bounded") && all_named_ok("ratio.bounded"),
+            "valueKind" => check_named_ok("mass.conserved"),
+            "read" => {
+                let reads: Vec<&Value> = checks.iter().filter(|c| c.get("name").and_then(Value::as_str).map(|n| n.starts_with("read:")).unwrap_or(false)).collect();
+                !reads.is_empty() && reads.iter().all(|c| c.get("ok").and_then(Value::as_bool) == Some(true))
+            }
+            "checks" => check_named_ok(arg) && all_named_ok(arg),
+            "temporal.overlap" => !checks.iter().any(|c| {
+                c.get("name").and_then(Value::as_str) == Some("warning:TEMPORAL_MISMATCH")
+                    && c.get("detail").and_then(Value::as_str).map(|d| d.contains("flood")).unwrap_or(false)
+            }),
+            _ => false,
+        };
+        result.insert(id, json!(value));
+    }
+    Value::Object(result)
+}
+
+// ── semantics and plausibility ─────────────────────────────────────────────
+
+fn card_outputs(card: &Value) -> Vec<Value> {
+    card.get("invocable")
+        .and_then(|i| i.get("outputs"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn card_output_def<'a>(card: &'a Value, port: &str) -> Option<&'a Value> {
+    card.get("invocable")
+        .and_then(|i| i.get("outputs"))
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(port)))
+}
+
+fn annotate(value: &mut Value, semantic: Option<&str>, unit: Option<&str>) {
+    let Some(obj) = value.as_object_mut() else { return };
+    if let Some(semantic) = semantic {
+        obj.insert("__semantic".to_string(), json!(semantic));
+    }
+    if let Some(unit) = unit {
+        obj.insert("__unit".to_string(), json!(unit));
+    }
+}
+
+fn card_value_semantic(value: &Value) -> Option<String> {
+    match value {
+        Value::Array(items) => items.first().and_then(card_value_semantic),
+        _ => value.get("__semantic").and_then(Value::as_str).map(str::to_string),
+    }
+}
+
+fn card_value_unit(value: &Value) -> Option<String> {
+    match value {
+        Value::Array(items) => items.first().and_then(card_value_unit),
+        _ => value.get("__unit").and_then(Value::as_str).map(str::to_string),
+    }
+}
+
+fn annotate_card_value(card: &Value, value: &mut Value) {
+    if let Some(out) = card_outputs(card).first() {
+        let semantic = out.get("semantic").and_then(Value::as_str);
+        let unit = out.get("unit").and_then(Value::as_str);
+        annotate(value, semantic, unit);
+    }
+}
+
+/// Effective output semantics/unit: explicit, else inherited from an input port.
+fn annotate_outputs(card: &Value, ports: &mut Map<String, Value>, inputs: &Map<String, Value>) {
+    for (port, value) in ports.iter_mut() {
+        let Some(def) = card_output_def(card, port) else { continue };
+        let mut semantic = def.get("semantic").and_then(Value::as_str).map(str::to_string);
+        let mut unit = def.get("unit").and_then(Value::as_str).map(str::to_string);
+        if semantic.is_none() {
+            if let Some(inherited) = def.pointer("/inherit/semantic").and_then(Value::as_str) {
+                semantic = inputs.get(inherited).and_then(card_value_semantic);
+                if unit.is_none() {
+                    unit = inputs.get(inherited).and_then(card_value_unit);
+                }
+            }
+        }
+        if unit.is_none() {
+            unit = value.get("unit").and_then(Value::as_str).map(str::to_string);
+        }
+        annotate(value, semantic.as_deref(), unit.as_deref());
+    }
+}
+
+fn strip_internal(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                if k.starts_with("__") {
+                    continue;
+                }
+                out.insert(k.clone(), strip_internal(v));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(strip_internal).collect()),
+        other => other.clone(),
+    }
+}
+
+fn implausible_range(semantic: &str, unit: Option<&str>) -> Option<(Option<f64>, Option<f64>, String)> {
+    let s = semantic.to_lowercase();
+    let u = unit.unwrap_or("").to_lowercase();
+    let percent = u.starts_with('%');
+    if s == "analysis.composite_index" {
+        return Some((Some(0.0), Some(1.0), "a 0–1 score".into()));
+    }
+    if s == "analysis.trend" {
+        return percent.then(|| (Some(-100.0), None, "a decline cannot exceed 100 % of the mean per year".into()));
+    }
+    if s == "analysis.change" {
+        return percent.then(|| (Some(-100.0), None, "a decrease cannot exceed 100 %".into()));
+    }
+    if s == "analysis.rate_per_population" {
+        return Some((Some(0.0), None, "a rate per population is never negative".into()));
+    }
+    if s.contains("temperature") || s.ends_with(".sst") || s.contains("sea_surface") {
+        let kelvin = u.contains("kelvin") || u.split_whitespace().any(|w| w == "k");
+        return if kelvin {
+            Some((Some(180.0), Some(340.0), "near-surface temperature in K".into()))
+        } else {
+            Some((Some(-95.0), Some(65.0), "near-surface temperature in °C".into()))
+        };
+    }
+    if s.contains("elevation") || s.ends_with(".dem") || s.contains("terrain.height") {
+        return Some((Some(-11000.0), Some(9000.0), "Earth surface elevation in m".into()));
+    }
+    if s.contains("precipitation") || s.contains("rainfall") {
+        return Some((Some(0.0), Some(30000.0), "precipitation is never negative".into()));
+    }
+    if s.contains("life_expectancy") {
+        return Some((Some(15.0), Some(100.0), "life expectancy in years".into()));
+    }
+    if s.contains("gdp_growth") || s.contains("growth_rate") {
+        return Some((Some(-100.0), Some(300.0), "an annual growth rate in %".into()));
+    }
+    if s.contains("gini") {
+        return Some((Some(0.0), Some(100.0), "the Gini index is 0–100".into()));
+    }
+    if ["_share", "_rate", "literacy", "internet_use", "basic_water", "electricity_access", "coverage"]
+        .iter()
+        .any(|suffix| s.ends_with(suffix))
+    {
+        return if u == "%" {
+            Some((Some(0.0), Some(100.0), "a percentage".into()))
+        } else if u.contains("ratio") || u.contains("fraction") || u.contains("0.1") || u.contains("0–1") || u.contains("0-1") {
+            Some((Some(0.0), Some(1.0), "a fraction".into()))
+        } else {
+            Some((Some(0.0), None, "a share is never negative".into()))
+        };
+    }
+    if s.contains("density")
+        || s.ends_with(".count")
+        || s.ends_with(".total")
+        || s.starts_with("population.")
+        || s.starts_with("facility.")
+        || s.contains("per_capita")
+        || ["physicians", "hospital_beds", "mortality", "expenditure", "energy.use", "co2", "pm25", "emissions"]
+            .iter()
+            .any(|k| s.contains(k))
+    {
+        return Some((Some(0.0), None, "never negative".into()));
+    }
+    None
+}
+
+fn numeric_output_values(value: &Value) -> Vec<f64> {
+    let mut features: Option<Vec<Value>> = None;
+    for candidate in [
+        value.pointer("/preview/geojson/features"),
+        value.pointer("/geojson/features"),
+    ] {
+        if let Some(list) = candidate.and_then(Value::as_array) {
+            features = Some(list.clone());
+            break;
+        }
+    }
+    if features.is_none() {
+        if let Some(path) = value.get("path").and_then(Value::as_str) {
+            if (path.ends_with(".geojson") || path.ends_with(".json"))
+                && std::fs::metadata(path).map(|m| m.len() < 40_000_000).unwrap_or(false)
+            {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                        features = parsed.get("features").and_then(Value::as_array).cloned();
+                    }
+                }
+            }
+        }
+    }
+    features
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| f.pointer("/properties/value").and_then(Value::as_f64))
+        .collect()
+}
+
+fn plausibility_checks(card: &Value, ports: &Map<String, Value>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (port, value) in ports {
+        let Some(def) = card_output_def(card, port) else { continue };
+        if def.get("kind").and_then(Value::as_str) != Some("vector") {
+            continue;
+        }
+        let semantic = card_value_semantic(value);
+        let unit = card_value_unit(value);
+        let Some((min, max, why)) = semantic.as_deref().and_then(|s| implausible_range(s, unit.as_deref())) else { continue };
+        let vals = numeric_output_values(value);
+        if vals.is_empty() {
+            continue;
+        }
+        let span = format!("{} … {}", min.map(|m| m.to_string()).unwrap_or_else(|| "−∞".into()), max.map(|m| m.to_string()).unwrap_or_else(|| "∞".into()));
+        let bad: Vec<f64> = vals
+            .iter()
+            .copied()
+            .filter(|v| min.map(|m| *v < m).unwrap_or(false) || max.map(|m| *v > m).unwrap_or(false))
+            .collect();
+        let ok = bad.is_empty();
+        out.push(json!({
+            "name": "range.plausible",
+            "ok": ok,
+            "detail": if ok {
+                format!("{}: {} values within {} ({})", port, vals.len(), span, why)
+            } else {
+                format!(
+                    "{}: {} of {} values outside {} ({}), e.g. {}: likely a unit, no-data or join error",
+                    port, bad.len(), vals.len(), span, why,
+                    bad.iter().take(3).map(|v| v.to_string()).collect::<Vec<_>>().join(", ")
+                )
+            },
+        }));
+    }
+    out
+}
+
+/// A data card read as an operator input is also a value the task accepts on;
+/// check its vector values against the same physical bounds as a data step's.
+fn input_plausibility_checks(card: &Value, artifact: &Value) -> Vec<Value> {
+    let outputs = card_outputs(card);
+    let Some(out) = outputs.first() else { return Vec::new() };
+    let Some(port) = out.get("name").and_then(Value::as_str) else { return Vec::new() };
+    let mut map = Map::new();
+    map.insert(port.to_string(), artifact.clone());
+    plausibility_checks(card, &map)
+}
+
+fn step_deps(step: &Value) -> Vec<String> {
+    step.get("inputs")
+        .and_then(Value::as_object)
+        .map(|inputs| {
+            inputs
+                .values()
+                .filter_map(Value::as_str)
+                .filter_map(|r| match parse_ref(r) {
+                    Some(InputRef::Step { step, .. }) => Some(step),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn dependency_closure(
+    seeds: &[String],
+    deps: &std::collections::HashMap<String, Vec<String>>,
+) -> std::collections::HashSet<String> {
+    let mut acc = std::collections::HashSet::new();
+    let mut stack: Vec<String> = seeds.to_vec();
+    while let Some(id) = stack.pop() {
+        if !acc.insert(id.clone()) {
+            continue;
+        }
+        for dep in deps.get(&id).into_iter().flatten() {
+            if !acc.contains(dep) {
+                stack.push(dep.clone());
+            }
+        }
+    }
+    acc
+}
+
+/// Fallback steps are standby until the step they back up fails. The standby set
+/// is everything not needed to produce a terminal output: fallback steps and
+/// steps only they depend on. Mirrors the TypeScript executor's needed/standby
+/// split.
+fn standby_steps(
+    ordered: &[String],
+    deps: &std::collections::HashMap<String, Vec<String>>,
+    fallbacks: &std::collections::HashMap<String, Value>,
+) -> std::collections::HashSet<String> {
+    let uses: std::collections::HashSet<String> = fallbacks
+        .values()
+        .filter_map(|f| f.get("use").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let consumed: std::collections::HashSet<String> = deps.values().flatten().cloned().collect();
+    let terminals: Vec<String> = ordered
+        .iter()
+        .filter(|id| !consumed.contains(*id) && !uses.contains(*id))
+        .cloned()
+        .collect();
+    let needed = dependency_closure(&terminals, deps);
+    ordered
+        .iter()
+        .filter(|id| !needed.contains(*id))
+        .cloned()
+        .collect()
 }
 
 /// `executePlan()`: run every step, then record the run.
@@ -785,29 +1524,50 @@ pub fn execute_plan(
     project: &gh_core::Project,
     session: Option<&str>,
 ) -> Result<Value, String> {
-    let steps = plan
-        .get("steps")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    // Loops run expanded: the flat steps are what the executor walks.
+    let steps = expand_plan(plan)?;
     let ordered = order(&steps)?;
     let run_id = gh_core::new_id("run");
     let nodes = registered_nodes(store);
     let started = now();
     let began = std::time::Instant::now();
 
+    let by_id: std::collections::HashMap<String, Value> = steps
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str).map(|id| (id.to_string(), s.clone())))
+        .collect();
+    let deps: std::collections::HashMap<String, Vec<String>> = ordered
+        .iter()
+        .filter_map(|id| by_id.get(id).map(|s| (id.clone(), step_deps(s))))
+        .collect();
+    let fallbacks: std::collections::HashMap<String, Value> = plan
+        .get("fallbacks")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|f| {
+                    f.get("step")
+                        .and_then(Value::as_str)
+                        .map(|id| (id.to_string(), f.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let standby = standby_steps(&ordered, &deps, &fallbacks);
+    let rank: std::collections::HashMap<String, usize> =
+        ordered.iter().enumerate().map(|(i, id)| (id.clone(), i)).collect();
+
     let mut produced: std::collections::HashMap<String, Map<String, Value>> =
         std::collections::HashMap::new();
     let mut evidence: Vec<Value> = Vec::new();
+    let mut executed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut failed = false;
 
-    for id in &ordered {
-        let Some(step) = steps
-            .iter()
-            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        else {
+    for id in ordered.iter().filter(|id| !standby.contains(*id)) {
+        if executed.contains(id) {
             continue;
-        };
+        }
+        let Some(step) = by_id.get(id) else { continue };
         // A file on someone's computer runs there — so running it is a question of
         // whether that computer was lent to this person, not of whether the plan
         // says the card is available.
@@ -824,6 +1584,7 @@ pub fn execute_plan(
             {
                 if !crate::workspaces::may_use(store, workspace_id, user) {
                     failed = true;
+                    executed.insert(id.clone());
                     evidence.push(json!({
                         "stepId": id,
                         "cardId": step.get("cardId"),
@@ -841,26 +1602,94 @@ pub fn execute_plan(
                 }
             }
         }
-        let outcome = run_step(store, step, task, &run_id, &nodes, &produced);
-        if outcome.ok {
-            // What the node returned becomes the step's ports, so the next step
-            // receives the artifact itself (a path, a style, a table) rather than
-            // a name it cannot open.
+        let mut outcome = run_step(store, step, task, &run_id, &nodes, &produced);
+        let mut replaced_by: Option<String> = None;
+        if let Some(f) = fallbacks.get(id) {
+            if fallback_is_due(f, &outcome) {
+                if let Some(use_id) = f.get("use").and_then(Value::as_str).map(str::to_string) {
+                    // Run the fallback and whatever standby steps it needs. Steps of
+                    // the main plan it also needs are normally already produced.
+                    let need = dependency_closure(&[use_id.clone()], &deps);
+                    for sid in &ordered {
+                        if !need.contains(sid) || executed.contains(sid) || produced.contains_key(sid) {
+                            continue;
+                        }
+                        if sid == id {
+                            // The primary failed and cannot serve as its own fallback input.
+                            continue;
+                        }
+                        let Some(fstep) = by_id.get(sid) else { continue };
+                        let sub = run_step(store, fstep, task, &run_id, &nodes, &produced);
+                        if sub.ok {
+                            produced.insert(sid.clone(), sub.ports.clone());
+                        }
+                        executed.insert(sid.clone());
+                        evidence.push(sub.evidence);
+                    }
+                    if produced.contains_key(&use_id) {
+                        replaced_by = Some(use_id.clone());
+                    }
+                }
+            }
+        }
+        // A step that failed only on zones without data keeps its output; the
+        // empty zones are named in the evidence instead of failing the run.
+        if replaced_by.is_none() {
+            rescue_partial(&mut outcome);
+        }
+        if let Some(use_id) = &replaced_by {
+            // Consumers read the fallback's outputs under the primary step's id.
+            if let Some(ports) = produced.get(use_id).cloned() {
+                produced.insert(id.clone(), ports);
+            }
+            outcome.evidence["replacedBy"] = json!(use_id);
+            evidence.push(outcome.evidence);
+        } else if outcome.ok {
             produced.insert(id.clone(), outcome.ports.clone());
+            evidence.push(outcome.evidence);
         } else {
             failed = true;
+            evidence.push(outcome.evidence);
         }
-        evidence.push(outcome.evidence);
+        executed.insert(id.clone());
     }
 
+    // A fallback that was not needed is recorded as ready, not run (and not a failure).
+    for id in &ordered {
+        if standby.contains(id) && !executed.contains(id) {
+            if let Some(step) = by_id.get(id) {
+                evidence.push(json!({
+                    "stepId": id,
+                    "cardId": step.get("cardId"),
+                    "version": "",
+                    "nodeId": "—",
+                    "status": "skipped",
+                    "standby": true,
+                    "startedAt": now(),
+                    "finishedAt": now(),
+                    "checks": [],
+                    "outputs": {},
+                    "error": "fallback not needed",
+                }));
+            }
+        }
+    }
+    evidence.sort_by_key(|e| {
+        e.get("stepId")
+            .and_then(Value::as_str)
+            .and_then(|id| rank.get(id).copied())
+            .unwrap_or(usize::MAX)
+    });
+
     let wall_ms = began.elapsed().as_millis() as u64;
+    let acceptance = if failed { json!({}) } else { run_auto_acceptance(store, task, &evidence) };
     let run = json!({
         "id": run_id,
         "taskId": task.get("id"),
         "planId": plan.get("id"),
         "status": if failed { "failed" } else { "succeeded" },
         "evidence": evidence,
-        "acceptance": {},
+        "acceptance": acceptance,
         "failure": if failed { json!("execution_failed") } else { Value::Null },
         "timing": { "wallMs": wall_ms, "workMs": wall_ms, "criticalPath": ordered, "criticalMs": wall_ms, "parallel": 1 },
         "userId": user.id,
@@ -922,6 +1751,80 @@ mod tests {
 
     fn step(id: &str, inputs: Value) -> Value {
         json!({ "id": id, "cardId": "gc:operator/x", "inputs": inputs, "params": {} })
+    }
+
+    #[test]
+    fn loops_expand_into_flat_steps_with_period_reads_and_gathers() {
+        let plan = json!({
+            "steps": [
+                { "id": "s1", "cardId": "gc:operator/zonal-stats",
+                  "inputs": { "values": "card:gc:data/x@each", "zones": "card:gc:data/z" }, "params": {} },
+                { "id": "s2", "cardId": "gc:operator/zone-trend",
+                  "inputs": { "series": "step:s1.table[]" }, "params": { "labels": "2000,2005" } }
+            ],
+            "groups": [{ "id": "g1", "steps": ["s1"], "over": "period", "values": [2000, 2005] }]
+        });
+        let flat = expand_plan(&plan).unwrap();
+        let ids: Vec<&str> = flat.iter().filter_map(|s| s["id"].as_str()).collect();
+        assert_eq!(ids, vec!["s1-2000", "s1-2005", "s2"]);
+        assert_eq!(flat[0]["inputs"]["values"], "card:gc:data/x@2000");
+        assert_eq!(flat[1]["inputs"]["values"], "card:gc:data/x@2005");
+        assert_eq!(flat[2]["inputs"]["series#0"], "step:s1-2000.table");
+        assert_eq!(flat[2]["inputs"]["series#1"], "step:s1-2005.table");
+        assert_eq!(order(&flat).unwrap(), vec!["s1-2000", "s1-2005", "s2"]);
+    }
+
+    #[test]
+    fn each_outside_a_loop_is_refused() {
+        let plan = json!({
+            "steps": [{ "id": "s1", "cardId": "gc:operator/zonal-stats",
+                        "inputs": { "values": "card:gc:data/x@each" }, "params": {} }]
+        });
+        assert!(expand_plan(&plan).unwrap_err().contains("@each"));
+    }
+
+    #[test]
+    fn fallback_steps_and_their_exclusive_inputs_stay_on_standby() {
+        let mut deps: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        deps.insert("s1".into(), vec![]);
+        deps.insert("s2".into(), vec!["s1".into()]);
+        deps.insert("s3".into(), vec![]);
+        let mut fallbacks: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        fallbacks.insert("s1".into(), json!({ "step": "s1", "use": "s3", "when": ["failed"] }));
+        let ordered: Vec<String> = vec!["s1".into(), "s2".into(), "s3".into()];
+        let standby = standby_steps(&ordered, &deps, &fallbacks);
+        assert!(standby.contains("s3"));
+        assert!(!standby.contains("s1"));
+        assert!(!standby.contains("s2"));
+    }
+
+    #[test]
+    fn acceptance_reads_outputs_and_checks_from_the_evidence() {
+        let store = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-acceptance-store.json"),
+        ));
+        let task = json!({
+            "acceptance": [
+                { "id": "map", "check": "output:cartography.map" },
+                { "id": "source", "check": "read:data" },
+                { "id": "range", "check": "checks:range.plausible" },
+                { "id": "unknown", "check": "not.a.kind" }
+            ]
+        });
+        let evidence = vec![json!({
+            "cardId": "gc:operator/choropleth",
+            "outputs": { "map": { "kind": "document" } },
+            "checks": [
+                { "name": "read:gc:data/x", "ok": true },
+                { "name": "range.plausible", "ok": true }
+            ]
+        })];
+        let got = run_auto_acceptance(&store, &task, &evidence);
+        assert_eq!(got["map"], true);
+        assert_eq!(got["source"], true);
+        assert_eq!(got["range"], true);
+        assert_eq!(got["unknown"], false);
     }
 
     #[test]

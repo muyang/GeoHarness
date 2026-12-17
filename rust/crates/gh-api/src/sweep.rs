@@ -17,6 +17,7 @@
 use serde_json::{json, Value};
 
 /// One run of the sweep: the label the board shows, and its own task and plan.
+#[derive(Clone)]
 pub struct Item {
     pub label: String,
     pub task: Value,

@@ -456,6 +456,26 @@ async fn sign_in(app: &axum::Router, name: &str) -> String {
     cookie_of(&headers).expect("session cookie")
 }
 
+/// Batch and sweep jobs run off the HTTP handler; wait for the job to finish
+/// rather than reading items from the immediately-returned running job.
+async fn wait_job(app: &axum::Router, cookie: &str, id: &str) -> Value {
+    for _ in 0..2000 {
+        let (status, _, body) = send(
+            app,
+            with_cookie("GET", &format!("/api/jobs/{id}"), cookie, None),
+        )
+        .await;
+        if status == StatusCode::OK {
+            let state = body["job"]["status"].as_str().unwrap_or("");
+            if state != "running" && state != "queued" {
+                return body["job"].clone();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("job {id} did not finish");
+}
+
 fn with_cookie(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Request<Body> {
     let builder = Request::builder()
         .method(method)
@@ -1867,7 +1887,8 @@ async fn a_sweep_runs_one_variant_per_value() {
     // The nodes are not reachable in a test, so the run itself fails — but the
     // sweep must still produce one item per value, with its own id.
     if status == StatusCode::OK {
-        let items = body["job"]["items"].as_array().unwrap();
+        let job = wait_job(&f.app, &cookie, body["job"]["id"].as_str().unwrap()).await;
+        let items = job["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["label"], "year=2020");
         assert_ne!(items[0]["runId"], items[1]["runId"]);
@@ -3207,7 +3228,8 @@ async fn a_run_can_be_rerun_and_a_batch_of_plans_runs_in_one_job() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["job"]["kind"], "compound");
-    assert_eq!(body["job"]["items"].as_array().unwrap().len(), 2);
+    let job = wait_job(&f.app, &cookie, body["job"]["id"].as_str().unwrap()).await;
+    assert_eq!(job["items"].as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -3340,7 +3362,8 @@ async fn a_job_can_be_resumed_and_a_finished_one_cannot_be_cancelled() {
     )
     .await;
     let job_id = batch["job"]["id"].as_str().unwrap().to_string();
-    assert_eq!(batch["job"]["items"][0]["status"], "failed", "{batch}");
+    let done = wait_job(&f.app, &cookie, &job_id).await;
+    assert_eq!(done["items"][0]["status"], "failed", "{done}");
 
     // The job knows who made it and where, and says it is resumable.
     let (_, _, got) = send(&f.app, with_cookie("GET", &format!("/api/jobs/{job_id}"), &cookie, None)).await;

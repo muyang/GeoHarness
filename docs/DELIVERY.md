@@ -18,11 +18,15 @@ complete at the configuration, default and documentation level. The plan-only pa
 30/30 discovery and 30/30 composability against the TypeScript reference's 24/30 each — but the Rust baseline
 is not yet delivery-ready.** The deterministic chain planner now covers indicator plans, composite
 ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
-is fixed; automatic execution spot checks pass, and `cargo test --workspace` is 303 passing (§7). The full
-30-case `--run` execution/acceptance suite has not been run, the TypeScript model-first interpreter is not
-ported, and the executor does not yet expand plan loops or select fallback steps on failure. The other
-delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the fallback while those are
-closed.
+is fixed; automatic execution spot checks pass on several plans, and `cargo test --workspace` is 307 passing
+(§7). The
+executor now expands plan loop groups, selects planned fallbacks when their primary step fails, applies node
+checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the HTTP handler. A full
+30-case `--run` was started but stopped before completion in this network window (large GGPG transfers and
+local-node resource errors made the suite take minutes per case); no whole-suite execution/acceptance rate is
+claimed. The TypeScript model-first interpreter, runtime replanning and parallel independent-step execution
+are not ported. The other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the
+fallback while those are closed.
 
 ## 2. What changed for the switch
 
@@ -44,7 +48,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **303 passing** (60 gh-core, 107 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **307 passing** (60 gh-core, 111 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -119,10 +123,10 @@ data, not committed); record them with the environment.
 ## 5. Open parity gaps
 
 1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
-   reference (30/30 vs 24/30). Remaining: the TypeScript model-first interpreter is not ported; plan loops
-   (groups) are emitted but the executor does not expand them; fallback steps are planned and run as
-   ordinary steps rather than selected on failure; and the chain planner is specialised to the covered
-   shapes. The full 30-case `--run` suite has not been run.
+   reference (30/30 vs 24/30), and the executor now expands loop groups and selects planned fallbacks on
+   failure. Remaining: the TypeScript model-first interpreter and runtime replanning are not ported; the
+   executor still runs independent steps sequentially (so multi-period remote reads are slow); and the chain
+   planner is specialised to the covered shapes. A clean full 30-case `--run` has not completed.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -145,9 +149,14 @@ data, not committed); record them with the environment.
       with nodes and the catalogue imports complete (check `/api/health` and `/api/nodes`).
 - [ ] The pilot owner accepts §5, especially the composite-question gap; if not, run with `npm run dev:ts`
       for the pilot or schedule the planner port.
-- [x] Natural-language questions produce a plan and an executing run; automatic execution spot checks pass
-      (single indicator, remote GGPG composite, rate/ratio and fallback; §7). The report and manifest open.
-      Full 30-case execution/acceptance remains open for the pilot checklist's audit trail.
+- [x] Natural-language questions produce a plan and an executing run; automatic execution spot checks pass on
+      `wuhan-followup`, `gdp-sea`, `mcda-africa-health` and `fallback-wuhan`, plus the runtime loop/fallback
+      checks in `docs/evidence/runtime-feature-checks.json`. The report and manifest open.
+- [ ] A clean full 30-case `--run` execution/acceptance run completes. The first attempted suite after runtime
+      loop/fallback support stopped early because remote transfers and local-node resource errors made cases
+      take minutes; record the complete rates before signing that line off. `yunnan-elev` failed a remote
+      raster transfer and `rate-hospitals-wuhan` failed the node's `points.assigned` check in the targeted
+      run (`docs/evidence/bench-rust-2026-12-17-targeted-execution.json`).
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -183,7 +192,7 @@ composability dropped while discovery rose. The final planner round below supers
 Intermediate plan-only benchmark (30 cases, no `--run`, superseded): **discovery 17/30, composability
 23/30**; raw rows `docs/evidence/bench-rust-2026-12-17-after-composite-parse.json`, comparison in
 `docs/evidence/2026-12-17-round2.md`. The TypeScript reference: 24/30 and 24/30.
-`cargo test --workspace` is still **303 passing**.
+`cargo test --workspace` is **307 passing**.
 
 ### Final planner round (same day)
 
@@ -201,7 +210,7 @@ The deterministic chain planner was implemented in `rust/crates/gh-api/src/plann
   model paper over with a different quantity.
 
 It also pins period references (`card:<id>@2010`, `@2020`; request time on the node read) and the importer
-keeps the seed semantics for built-in node cards. Tests: `cargo test --workspace` **303 passing**.
+keeps the seed semantics for built-in node cards. At that point: `cargo test --workspace` **303 passing**.
 
 Plan-only benchmark after the port: **discovery 30/30, composability 30/30** (TypeScript reference 24/30
 each), evidence `docs/evidence/bench-rust-2026-12-17-final.json`, raw rows and commands in
@@ -210,19 +219,42 @@ each), evidence `docs/evidence/bench-rust-2026-12-17-final.json`, raw rows and c
 Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yunnan-elev`,
 `mcda-africa-health`, `rate-hospitals-wuhan` and `fallback-wuhan` all succeeded (5/5). A sixth check,
 `change-kenya-pop`, failed on the 2010 WorldPop download (`data.worldpop.org` disconnected) and a transient
-`gh-compute` resource error, not on planning or handoff; the 2020 read, zones read and period pinning landed
-correctly. The full 30-case `--run` suite has not been run.
+### Round 4: loop groups and fallbacks at runtime (same day)
 
-Remaining in the planner/runtime: the TypeScript model-first interpreter is not ported; the executor does not
-yet expand loop groups or choose a fallback step when its primary fails (the fallback steps currently execute
-as ordinary planned steps); the chain planner covers the benchmark's shapes rather than the full TypeScript
-search.
+- `executor.rs` now expands `plan.groups` exactly once per value, rewrites `@each` card reads to the
+  iteration's period, keeps sibling refs inside their iteration, and collapses `step:<id>.<port>[]` gathers
+  into one list input (`series#0 …`). Verified with a manual three-period loop over the local bus-stop layer:
+  `s1-2020`, `s1-2021`, `s1-2022` and the gathered `zone-trend` all ran; evidence
+  `docs/evidence/runtime-feature-checks.json`.
+- Planned fallback steps and their exclusive inputs are standby. When the primary step fails (or a named
+  check fails), the fallback chain runs, its ports stand in under the primary's id, and the primary evidence
+  records `replacedBy`. A manual fallback run with a missing primary source is evidence:
+  `s1 failed`, `replacedBy: s4`, and the run succeeded.
+- The executor reads node-returned checks, marks a step failed when they include a failed check, and keeps
+  only-`coverage.complete` failures as a partial-coverage warning when there are output features. It adds
+  the TypeScript plausibility checks (semantic/unit ranges) to evidence, evaluates `task.acceptance` the way
+  `autoAcceptance()` does, and now handles data-read range checks. `wuhan-followup`, `gdp-sea`,
+  `mcda-africa-health`, `fallback-wuhan` and targeted feature runs pass acceptance.
+- Batch and sweep jobs now run on an OS thread and return a `running` job; clients poll `/api/jobs/{id}` as
+  the TypeScript server expects. Sync batch execution caused the benchmark's HTTP client to time out after
+  five minutes.
+- `cargo test --workspace`: **307 passing** (60 + 111 + 123 + 4 + 7 + 2). Tests cover loop expansion,
+  `@each` refusal outside loops, standby selection, acceptance and the async job shapes.
+
+Observed limits in this run: a yunnan elevation run failed after ~677 s because a GGPG raster transfer did
+not complete and then the zone/card input was missing; a Kenya compound and a Japan quakes run hit local
+`gh-compute-01` transport `Resource temporarily unavailable`; the `rate-hospitals-wuhan` node check
+`points.assigned` reported 216/232 points (93%) inside zones and correctly failed the step under the
+TypeScript check semantics. A full 30-case `--run` was attempted but stopped after the first five cases for
+this reason; its completion remains for the next round. The synthetic fallback/loop checks and the unit tests
+are the evidence for the new runtime paths, not a substitute for that full run.
 
 ## 8. Residual work before external production
 
-1. Close the remaining planner/runtime gaps above (model-first interpreter, loop expansion, fallback
-   selection). Keep the 30-case plan-only benchmark at parity while generalising; do not call the whole
-   pipeline at parity on that basis alone.
+1. Close the remaining planner/runtime gaps above (model-first interpreter, runtime replanning, parallel
+   independent-step execution). Keep the 30-case plan-only benchmark at parity while generalising; do not call
+   the whole pipeline at parity on that basis alone. Complete a clean full 30-case `--run` after those
+   performance/network issues are separated from code defects.
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance
