@@ -809,6 +809,85 @@ fn today() -> String {
     chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
+/// Which administrative level the answer groups by, following the TypeScript
+/// `zoneLevel`: the words in the question, then the place's own level, with
+/// counties first-level in the countries where they are (Kenya's 47 counties …).
+fn zone_level_for(
+    utterance: &str,
+    iso3: Option<&str>,
+    admin_level: Option<i64>,
+    kind: Option<&str>,
+) -> String {
+    let has = |pattern: &str| {
+        fancy_regex::Regex::new(&format!("(?i){pattern}"))
+            .ok()
+            .and_then(|re| re.is_match(utterance).ok())
+            .unwrap_or(false)
+    };
+    let level = if has(r"by country|per country|each country|countries|各国|每个国家|分国家|哪些国家|这些国家|各个国家") {
+        "admin.boundary.l0".to_string()
+    } else if has(r"canton") {
+        "admin.boundary.l1".to_string()
+    } else if has(r"\bcount(?:y|ies)\b")
+        && !has(r"sub-?count")
+        && matches!(iso3, Some("KEN" | "LBR" | "NOR" | "HUN" | "ROU" | "HRV" | "SWE" | "EST" | "LTU" | "TWN"))
+    {
+        "admin.boundary.l1".to_string()
+    } else if has(r"\bvillages?\b|\bhamlets?\b|各村|村级|行政村") {
+        "admin.boundary.l5".to_string()
+    } else if has(r"\bwards?\b|\bcommunes?\b|sub-?locations?|parish(?:es)?|各乡镇|乡镇|街道") {
+        "admin.boundary.l4".to_string()
+    } else if has(r"district|county|counties|各区|分区|区县|各县|县区|每个区|每个县") {
+        if iso3 == Some("CHN") { "admin.boundary.l3".to_string() } else { "admin.boundary.l2".to_string() }
+    } else if has(r"prefecture") && iso3.is_some() && iso3 != Some("CHN") {
+        "admin.boundary.l1".to_string()
+    } else if has(r"prefecture|by city|per city|each city|cities|各市|地级市|每个市|分市|州市|各地州") {
+        "admin.boundary.l2".to_string()
+    } else if has(r"各州|每个州") {
+        if iso3 == Some("CHN") { "admin.boundary.l2".to_string() } else { "admin.boundary.l1".to_string() }
+    } else if has(r"province|by state|per state|each state|states|region|各省|分省|省份|每个省") {
+        "admin.boundary.l1".to_string()
+    } else if kind == Some("group") {
+        "admin.boundary.l0".to_string()
+    } else {
+        let own = admin_level.unwrap_or(1);
+        let finer = if kind == Some("district") { (own + 1).min(5) } else if own == 0 { 1 } else if iso3 == Some("CHN") { 3 } else { 2 };
+        format!("admin.boundary.l{finer}")
+    };
+    // Open prefecture boundaries for China are not on the network.
+    if level == "admin.boundary.l2" && iso3 == Some("CHN") {
+        "admin.boundary.l3".to_string()
+    } else {
+        level
+    }
+}
+
+/// Replace the task's zone level after the gazetteer resolved its place. A
+/// country-level answer (all outputs already at l0) is left alone; the TS
+/// `indicatorTask` chooses l0 for country-level goals regardless of the words.
+pub fn apply_place_zone_level(task: &mut Value, utterance: &str, place: &Value) {
+    let current = task
+        .pointer("/outputs/value/0/groupBy")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if current.is_empty() || current == "admin.boundary.l0" {
+        return;
+    }
+    let iso3 = place.get("iso3").and_then(Value::as_str);
+    let admin_level = place.get("admin_level").and_then(Value::as_i64);
+    let kind = place.get("kind").and_then(Value::as_str);
+    let level = zone_level_for(utterance, iso3, admin_level, kind);
+    if let Some(outputs) = task.pointer_mut("/outputs/value").and_then(Value::as_array_mut) {
+        for output in outputs {
+            if let Some(object) = output.as_object_mut() {
+                if object.contains_key("groupBy") {
+                    object.insert("groupBy".to_string(), json!(level));
+                }
+            }
+        }
+    }
+}
+
 /// `parseTaskRules()`: the rules-only reading of a question. Composite
 /// questions are shaped first (ratio, change, trend, multi-criteria); the
 /// ordinary task is still built underneath for area, time and the zone level.
@@ -1309,11 +1388,22 @@ fn zone_card_id(cards: &[Value], task: &Value) -> Option<String> {
         .and_then(|last| last.strip_prefix('l'))
         .and_then(|n| n.parse::<u32>().ok())
         .unwrap_or(2);
-    for id in [
-        format!("gc:data/ggpg.gb-adm{level}"),
-        format!("gc:data/ggpg.cod-adm{level}"),
-        "gc:data/admin-districts".to_string(),
-    ] {
+    // Level 1 has no gb-adm1 in the catalogue: provinces/states come from the
+    // Natural Earth admin1 layer. The OCHA COD layers are DRC-specific; they
+    // are only a fallback after the global layer for the level.
+    let candidates: Vec<String> = match level {
+        0 => vec!["gc:data/ggpg.gb-adm0".into(), "gc:data/ggpg.ne-countries".into()],
+        1 => vec!["gc:data/ggpg.ne-admin1".into(), "gc:data/ggpg.cod-adm1".into()],
+        2 => vec!["gc:data/ggpg.gb-adm2".into(), "gc:data/ggpg.cod-adm2".into()],
+        3 => vec![
+            "gc:data/ggpg.gb-adm3".into(),
+            "gc:data/ggpg.cod-adm3".into(),
+            "gc:data/admin-districts".into(),
+        ],
+        4 => vec!["gc:data/ggpg.gb-adm4".into(), "gc:data/ggpg.cod-adm4".into()],
+        _ => vec![format!("gc:data/ggpg.gb-adm{level}")],
+    };
+    for id in candidates {
         if cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str())) {
             return Some(id);
         }
@@ -2055,6 +2145,39 @@ mod tests {
             gh_store::State::fresh(),
             std::path::PathBuf::from("/tmp/nonexistent-test-store.json"),
         ))
+    }
+
+    #[test]
+    fn zone_level_words_follow_the_country() {
+        let kenya = |q: &str| zone_level_for(q, Some("KEN"), Some(0), Some("country"));
+        assert_eq!(kenya("population by county"), "admin.boundary.l1");
+        assert_eq!(kenya("population by sub-county"), "admin.boundary.l2");
+        assert_eq!(kenya("population by province"), "admin.boundary.l1");
+        assert_eq!(zone_level_for("district", Some("CHN"), Some(2), Some("city")), "admin.boundary.l3");
+        assert_eq!(zone_level_for("district", Some("KEN"), Some(2), Some("city")), "admin.boundary.l2");
+        assert_eq!(zone_level_for("by prefecture", Some("JPN"), Some(0), Some("country")), "admin.boundary.l1");
+        assert_eq!(zone_level_for("各州", Some("CHN"), Some(1), Some("province")), "admin.boundary.l3");
+        assert_eq!(zone_level_for("by country", Some("BRA"), Some(0), Some("country")), "admin.boundary.l0");
+    }
+
+    #[test]
+    fn a_resolved_place_moves_the_outputs_to_its_level() {
+        let mut task = json!({
+            "outputs": { "value": [
+                { "semantic": "population.count", "form": "table", "groupBy": "admin.boundary.l3" },
+                { "semantic": "cartography.map", "form": "map" }
+            ] }
+        });
+        let place = json!({ "iso3": "KEN", "admin_level": 0, "kind": "country" });
+        apply_place_zone_level(&mut task, "population by county", &place);
+        assert_eq!(task["outputs"]["value"][0]["groupBy"], "admin.boundary.l1");
+        assert_eq!(task["outputs"]["value"][1].get("groupBy"), None);
+
+        let mut national = json!({
+            "outputs": { "value": [{ "semantic": "x", "form": "table", "groupBy": "admin.boundary.l0" }] }
+        });
+        apply_place_zone_level(&mut national, "population by county", &place);
+        assert_eq!(national["outputs"]["value"][0]["groupBy"], "admin.boundary.l0");
     }
 
     #[test]

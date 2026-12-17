@@ -216,12 +216,16 @@ pub fn fill_area(store: &Shared, task: &mut Value, utterance: &str, lang: &str) 
     let place = places.iter().find(|p| bbox(p).is_some())?;
     let bbox = bbox(place)?;
     let name = name_of(place, lang);
+    let mut value = json!({
+        "name": name,
+        "place": place.get("key").cloned().unwrap_or(Value::Null),
+        "bbox": bbox,
+    });
+    if let Some(iso3) = place.get("iso3").and_then(Value::as_str) {
+        value["iso3"] = json!(iso3);
+    }
     task["area"] = json!({
-        "value": {
-            "name": name,
-            "place": place.get("key").cloned().unwrap_or(Value::Null),
-            "bbox": bbox,
-        },
+        "value": value,
         "status": "assumption",
         "source": "gazetteer",
         "blocking": false,
@@ -230,6 +234,10 @@ pub fn fill_area(store: &Shared, task: &mut Value, utterance: &str, lang: &str) 
             "zh-CN": "根据请求中的地名解析，请核对范围。",
         },
     });
+    // The rules guessed a default zone level before the place was known; the
+    // gazetteer provides the country and admin level, so "county in Kenya" is
+    // first-level and "province" is first-level, as in the TypeScript parser.
+    crate::planner::apply_place_zone_level(task, utterance, place);
     Some(place.clone())
 }
 

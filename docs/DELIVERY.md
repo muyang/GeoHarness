@@ -18,7 +18,7 @@ complete at the configuration, default and documentation level. The plan-only pa
 30/30 discovery and 30/30 composability against the TypeScript reference's 24/30 each — but the Rust baseline
 is not yet delivery-ready.** The deterministic chain planner now covers indicator plans, composite
 ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
-is fixed; automatic execution spot checks pass on several plans, and `cargo test --workspace` is 310 passing
+is fixed; automatic execution spot checks pass on several plans, and `cargo test --workspace` is 312 passing
 (§7). The
 executor now expands plan loop groups, selects planned fallbacks when their primary step fails, applies node
 checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the HTTP handler. A full
@@ -48,7 +48,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **310 passing** (60 gh-core, 114 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **312 passing** (60 gh-core, 116 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -238,9 +238,13 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
 - Batch and sweep jobs now run on an OS thread and return a `running` job; clients poll `/api/jobs/{id}` as
   the TypeScript server expects. Sync batch execution caused the benchmark's HTTP client to time out after
   five minutes.
-- `cargo test --workspace`: **310 passing** (60 + 114 + 123 + 4 + 7 + 2). Tests cover loop expansion,
-  `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage and
-  the async job shapes.
+- Indicator zone levels now follow the country-aware rules from `zoneLevel()`: Kenya's counties are ADM1,
+  other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
+  ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
+  ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
+- `cargo test --workspace`: **312 passing** (60 + 116 + 123 + 4 + 7 + 2). Tests cover loop expansion,
+  `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
+  zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
   transient transport failures twice with backoff (`GH_RETRY_BASE_MS`, default 2 s). This addresses the
   local `Resource temporarily unavailable` failures observed in the first full run.

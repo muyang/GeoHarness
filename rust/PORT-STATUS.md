@@ -1,6 +1,6 @@
 # GeoHarness Rust port — status
 
-> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance and async batch/sweep jobs are implemented. The model-first interpreter, runtime replanning, parallel independent-step execution and a clean full 30-case `--run` remain open, so do not claim whole-pipeline parity yet.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The model-first interpreter, runtime replanning, parallel independent-step execution and a clean full 30-case `--run` remain open, so do not claim whole-pipeline parity yet.
 
 Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
@@ -13,7 +13,7 @@ compatibility wrapper for `dev.mjs`. On this machine the linker is broken
 (`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
 `scripts/dev.mjs` adds when it finds the wrapper.
 
-Tests: **310 passing** — 60 `gh-core`, 114 `gh-api` lib + 123 `gh-api` HTTP +
+Tests: **312 passing** — 60 `gh-core`, 116 `gh-api` lib + 123 `gh-api` HTTP +
 4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-17). The
 storage and quota code is not yet covered by dedicated integration tests.
 
