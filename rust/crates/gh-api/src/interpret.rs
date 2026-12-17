@@ -20,6 +20,8 @@
 use serde_json::{json, Value};
 
 use crate::llm;
+use crate::places;
+use crate::planner::{self, MapContext};
 use crate::store::Shared;
 
 /// The goals a task could be about, as short lines the model can choose from.
@@ -373,6 +375,349 @@ pub fn merge(task: &mut Value, answer: &Value, goals: &[String], experts: &[Stri
     applied
 }
 
+fn model_first_system_prompt(goals: &[(String, String)], experts: &[(String, String)]) -> String {
+    let goal_lines = goals
+        .iter()
+        .filter(|(id, _)| !id.starts_with("composite."))
+        .map(|(id, label)| format!("- {id}: {label}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expert_lines = experts
+        .iter()
+        .map(|(id, label)| format!("- {id}: {label}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"You are the task interpreter of GeoHarness, a geospatial analysis agent used by GIS analysts.
+Read the user's request and answer with one JSON object, nothing else.
+
+Fields:
+  "kind"        "new" for a computation on data; "other" for a definition, a question answerable
+                without computing, a request to list data, or anything that is not a new computation task
+  "canonical"   the request restated as one complete standalone question in English, keeping every
+                explicit constraint (area, zone level, period, top-N, result form, indicator direction)
+  "goal"        one goal id from the list below, or "unknown"; use "criteria" when several indicators
+                are combined to rank or select zones
+  "criteria"    array of {{"goal": goal id, "direction": "high"|"low"}} for combined indicators;
+                otherwise empty
+  "area"        {{"kind": "place"|"region"|"group"|"countries"|"none", "name": string,
+                 "countries": [ISO3 codes]}}; kind "none" when no area is named
+  "level"       "auto"|"country"|"province"|"district": the zones the result is given for
+  "field"       one id from the expert list below, or "none"
+  "select"      {{"rule": "none"|"top_n"|"bottom_n"|"top_share", "value": number}}
+  "assumptions" array of short sentences explaining assumptions you had to make
+
+Rules:
+- Read meaning, not keywords. Choose what the user actually asks for; use the reference reading only
+  when the request is clear and the reference agrees.
+- Use goal ids from the list only. A ratio of two indicators ("hospitals per 100,000 people"), a change
+  between periods, a trend or a multi-criteria ranking has no single goal: name the combined goal's
+  indicators in "criteria" and leave "goal" as "unknown".
+- Never invent a place the user did not name or that the reference did not resolve.
+- A study area of China includes mainland China, Hong Kong, Macao and Taiwan: use the gazetteer group
+  iso:CHN,TWN,HKG,MAC and never omit the four parts from ADM or boundary data.
+- Keep explicit constraints exactly: a year, a top-N, a zone level, an output form, a low/high direction.
+- A change or trend of one indicator is still one goal; put the indicator in "goal".
+- Answer "kind": "other" for questions that do not ask for a data computation.
+
+Goals (ids for this platform):
+{goal_lines}
+
+Expert fields:
+{expert_lines}"#
+    )
+}
+
+fn model_first_user_prompt(utterance: &str, rules: &Value) -> String {
+    let goal = rules.get("goal").and_then(|g| g.get("value")).cloned().unwrap_or(Value::Null);
+    let criteria: Vec<Value> = rules
+        .get("composite")
+        .and_then(|c| c.get("value"))
+        .and_then(|c| c.get("criteria"))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|c| {
+                    Some(json!({
+                        "goal": c.get("goal").cloned()?,
+                        "direction": c.get("direction").cloned()?,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let area = rules.get("area").and_then(|a| a.get("value")).cloned().unwrap_or(Value::Null);
+    let time = rules.get("time").and_then(|t| t.get("value")).cloned().unwrap_or(Value::Null);
+    let reference = json!({ "goal": goal, "criteria": criteria, "area": area, "time": time });
+    format!(
+        "## Latest message\n{utterance}\n\n## Reference reading by keyword rules (may be wrong; use when the request is clear)\n{reference}\n\nAnswer with the JSON object."
+    )
+}
+
+fn model_first_goal_ids(store: &Shared) -> (Vec<(String, String)>, Vec<String>) {
+    let goals: Vec<(String, String)> = candidate_goals(store, 400)
+        .into_iter()
+        .filter(|(id, _)| !id.starts_with("composite."))
+        .collect();
+    let ids: Vec<String> = goals.iter().map(|(id, _)| id.clone()).collect();
+    (goals, ids)
+}
+
+fn model_criteria(reply: &Value, goal_ids: &[String]) -> Vec<(String, String)> {
+    reply
+        .get("criteria")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| {
+                    let goal = entry.get("goal").and_then(Value::as_str)?;
+                    let direction = entry.get("direction").and_then(Value::as_str)?;
+                    if !goal_ids.iter().any(|id| id == goal) || !matches!(direction, "high" | "low") {
+                        return None;
+                    }
+                    Some((goal.to_string(), direction.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn model_area(store: &Shared, utterance: &str, map: &MapContext, reply: &Value, lang: &str) -> Option<Value> {
+    // A drawn box stands unless the user named another place in the message.
+    if map.bbox.is_some() {
+        return None;
+    }
+    let area = reply.get("area")?;
+    let kind = area.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind == "none" || kind.is_empty() {
+        return None;
+    }
+    let name = area.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    let mut codes: Vec<String> = area
+        .get("countries")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(|c| c.trim().to_uppercase())
+                .filter(|c| c.len() == 3 && c.chars().all(|x| x.is_ascii_uppercase()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if codes.iter().any(|c| c == "CHN") {
+        for extra in ["HKG", "MAC", "TWN"] {
+            if !codes.iter().any(|c| c == extra) {
+                codes.push(extra.to_string());
+            }
+        }
+    }
+    if !codes.is_empty() {
+        let key = format!("iso:{}", codes.join(","));
+        if let Ok(Some(place)) = places::get(store, &key) {
+            let mut value = json!({
+                "name": if name.is_empty() { key.clone() } else { name.to_string() },
+                "place": key,
+                "countries": codes,
+            });
+            if let Some(bbox) = place.get("bbox") {
+                value["bbox"] = bbox.clone();
+            }
+            return Some(json!({
+                "value": value,
+                "status": "assumption",
+                "source": "llm",
+                "blocking": false,
+                "note": {
+                    "en": "Area read by the model from the request; the country members come from the gazetteer, or from the model when the list is not known to it.",
+                    "zh-CN": "模型从请求中读出的范围；国家成员来自地名库，若地名库不认识该列表则来自模型。",
+                },
+            }));
+        }
+    }
+    if !name.is_empty() {
+        let mut probe = json!({
+            "area": { "value": null, "status": "missing", "blocking": true },
+            "outputs": { "value": [] }
+        });
+        if places::fill_area(store, &mut probe, name, lang).is_some() {
+            return probe.get("area").cloned();
+        }
+        // A group of countries the gazetteer knows only by name.
+        if let Ok(found) = places::find(store, name) {
+            if let Some(place) = found.into_iter().find(|p| p.get("bbox").is_some()) {
+                let mut area_value = json!({
+                    "name": name,
+                    "place": place.get("key").cloned().unwrap_or(Value::Null),
+                    "bbox": place.get("bbox").cloned().unwrap_or(Value::Null),
+                });
+                if let Some(iso3) = place.get("iso3") {
+                    area_value["iso3"] = iso3.clone();
+                }
+                return Some(json!({
+                    "value": area_value,
+                    "status": "assumption",
+                    "source": "llm",
+                    "blocking": false,
+                    "note": { "en": "Area read by the model from the request.", "zh-CN": "模型从请求中读出的范围。" },
+                }));
+            }
+        }
+    }
+    let _ = utterance;
+    None
+}
+
+/// Build a task from a model-first reply. Pure (no network) so it can be tested
+/// with a fixed reply. Returns None when the reply is not a new computation or
+/// cannot be checked against the catalogue, so the caller keeps the rules task.
+pub fn build_model_first(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    rules: &Value,
+    reply: &Value,
+) -> Option<Value> {
+    let kind = reply.get("kind").and_then(Value::as_str).unwrap_or("new");
+    if !matches!(kind, "new" | "") {
+        return None;
+    }
+    let (_, goal_ids) = model_first_goal_ids(store);
+    let canonical = reply
+        .get("canonical")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(utterance)
+        .to_string();
+    let criteria = model_criteria(reply, &goal_ids);
+    let goal = reply
+        .get("goal")
+        .and_then(Value::as_str)
+        .filter(|g| goal_ids.iter().any(|id| id == g))
+        .map(str::to_string);
+    let rules_goal = rules
+        .get("goal")
+        .and_then(|g| g.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // A ratio/change/trend recognized by the rules is not something the model's
+    // single goal should drop (the TypeScript interpreter has the same guard).
+    let rules_change = rules
+        .pointer("/composite/value/criteria")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().any(|criterion| criterion.get("change").is_some()))
+        .unwrap_or(false);
+    if rules_goal.starts_with("composite.") && (rules_goal != "composite.score" || rules_change) {
+        let mut kept = rules.clone();
+        if let Some(interpretation) = kept.get_mut("interpretation") {
+            interpretation["applied"] = json!(["model-first:rules-guard"]);
+        }
+        return Some(kept);
+    }
+    let mut task = if criteria.len() >= 2 {
+        let mut task = planner::composite_from_criteria(store, &canonical, map, Some(lang), &criteria)?;
+        if let Some((rule, n)) = planner::top_n_select(utterance) {
+            if let Some(composite) = task.get_mut("composite").and_then(|c| c.get_mut("value")) {
+                if composite.get("select").is_none() {
+                    composite["select"] = json!({ "rule": rule, "value": n });
+                }
+            }
+        }
+        task
+    } else if let Some(goal) = goal.as_deref() {
+        planner::parse_task_rules_goal(store, &canonical, map, Some(lang), goal)
+    } else {
+        return None;
+    };
+    if task
+        .pointer("/goal/value")
+        .map(Value::is_null)
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    let _ = places::fill_area(store, &mut task, &canonical, lang);
+    let mut applied: Vec<Value> = vec![json!("canonical")];
+    if criteria.len() >= 2 {
+        applied.push(json!("criteria"));
+    } else if goal.is_some() {
+        applied.push(json!("goal"));
+    }
+    if let Some(area) = model_area(store, utterance, map, reply, lang) {
+        task["area"] = area;
+        applied.push(json!("area"));
+    }
+    if let Some(level) = reply.get("level").and_then(Value::as_str) {
+        let group_by = match level {
+            "country" => Some("admin.boundary.l0"),
+            "province" => Some("admin.boundary.l1"),
+            _ => None,
+        };
+        if let Some(group_by) = group_by {
+            if let Some(outputs) = task.pointer_mut("/outputs/value").and_then(Value::as_array_mut) {
+                for output in outputs {
+                    if output.get("groupBy").is_some() {
+                        output["groupBy"] = json!(group_by);
+                    }
+                }
+            }
+            applied.push(json!("level"));
+        }
+    }
+    if let Some(field) = reply.get("field").and_then(Value::as_str) {
+        let experts = candidate_experts(store);
+        if experts.iter().any(|(id, _)| id == field) {
+            task["expertise"] = json!([field]);
+            applied.push(json!("field"));
+        }
+    }
+    task["utterance"] = json!(utterance);
+    let assumptions: Vec<Value> = reply
+        .get("assumptions")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).take(8).map(|s| json!(s)).collect())
+        .unwrap_or_default();
+    task["interpretation"] = json!({
+        "by": "llm",
+        "canonical": canonical,
+        "assumptions": assumptions,
+        "checks": ["model-first", "goal:catalogue", "area:gazetteer"],
+        "applied": applied,
+    });
+    Some(task)
+}
+
+/// Ask the configured model to read the request first, then build the task from
+/// its restatement and checked fields. Returns None when the model does not
+/// identify a new computation (or cannot be checked), so the caller may keep the
+/// keyword reading.
+pub fn model_first(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    rules: &Value,
+) -> Result<Option<Value>, String> {
+    if !llm::enabled(store) {
+        return Err("the model is switched off in settings".into());
+    }
+    let provider_id = llm::active_provider_id(store).unwrap_or_else(|| "anthropic".into());
+    let provider = llm::provider(&provider_id).ok_or_else(|| format!("unknown provider {provider_id}"))?;
+    let model = llm::model_of(store, provider);
+    let (goals, _) = model_first_goal_ids(store);
+    let experts = candidate_experts(store);
+    let reply = llm::chat(
+        store,
+        provider_id.as_str(),
+        &model,
+        &model_first_system_prompt(&goals, &experts),
+        &model_first_user_prompt(utterance, rules),
+    )?;
+    let answer = parse_reply(&reply).ok_or_else(|| "the model did not answer with a JSON object".to_string())?;
+    Ok(build_model_first(store, utterance, map, lang, rules, &answer))
+}
+
 /// Refine a rules task with the configured model.
 ///
 /// Returns the applied field names; the task is edited in place. An error means
@@ -413,6 +758,60 @@ mod tests {
             "outputs": { "value": [], "status": "missing", "blocking": false },
             "interpretation": { "by": "rules", "assumptions": [], "checks": [] },
         })
+    }
+
+    #[test]
+    fn a_rules_composite_is_kept_over_model_criteria() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-composite-test.json"),
+        ));
+        let map = MapContext::default();
+        let rules = json!({
+            "id": "t_ratio", "goal": { "value": "composite.ratio" },
+            "interpretation": { "by": "rules" }
+        });
+        let reply = json!({
+            "kind": "new", "canonical": "hospitals per person",
+            "goal": "unknown",
+            "criteria": [
+                { "goal": "indicator.hospitals", "direction": "high" },
+                { "goal": "indicator.population", "direction": "high" }
+            ]
+        });
+        let task = build_model_first(&store, "hospitals per 100000 people", &map, "en", &rules, &reply).expect("the rules composite");
+        assert_eq!(task["goal"]["value"], "composite.ratio");
+        assert_eq!(task["interpretation"]["by"], "rules");
+        assert_eq!(task["interpretation"]["applied"][0], "model-first:rules-guard");
+    }
+
+    #[test]
+    fn a_model_first_reply_builds_the_task_from_its_restatement() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-test.json"),
+        ));
+        let map = MapContext {
+            bbox: Some([36.0, -2.0, 38.0, 0.0]),
+            selection: Some("drawn".into()),
+            iso3: Some("KEN".into()),
+        };
+        let rules = planner::parse_task_rules(&store, "elevation by province", &map, Some("en"));
+        let reply = json!({
+            "kind": "new",
+            "canonical": "population by province",
+            "goal": "indicator.population",
+            "criteria": [],
+            "area": { "kind": "place", "name": "Kenya", "countries": [] },
+            "level": "province",
+            "assumptions": ["The reference reading was replaced by the restatement."],
+        });
+        let task = build_model_first(&store, "population by province", &map, "en", &rules, &reply).expect("a task");
+        assert_eq!(task["goal"]["value"], "indicator.population");
+        assert_eq!(task["outputs"]["value"][0]["groupBy"], "admin.boundary.l1");
+        assert_eq!(task["area"]["status"], "explicit");
+        assert_eq!(task["interpretation"]["by"], "llm");
+        assert_eq!(task["interpretation"]["canonical"], "population by province");
     }
 
     #[test]

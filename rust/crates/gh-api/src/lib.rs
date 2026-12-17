@@ -1086,26 +1086,45 @@ async fn parse_task(
     let mut llm_error: Option<String> = None;
     if llm::enabled(&store) {
         let project = project_context(&store, &headers);
+        // A new question is read by the model first. The model's reading is checked
+        // against the catalogue and the gazetteer; if it is not a new computation
+        // (or cannot be checked) the rules reading and the older refinement path
+        // remain the fallback. Follow-ups keep the existing follow-up handler.
+        let model_first = previous.is_none();
         let outcome = tokio::task::spawn_blocking({
             let store = store.clone();
             let utterance = utterance.clone();
-            let mut probe = task.clone();
+            let map = map.clone();
+            let rules = task.clone();
             move || {
                 llm::with_project(project.as_deref(), || {
-                    let applied = interpret::refine(&store, &mut probe, &utterance);
-                    (applied, probe)
+                    if model_first {
+                        let lang = rules
+                            .get("lang")
+                            .and_then(Value::as_str)
+                            .unwrap_or("en")
+                            .to_string();
+                        if let Some(task) = interpret::model_first(&store, &utterance, &map, &lang, &rules)? {
+                            return Ok((vec!["model-first".to_string()], task));
+                        }
+                    }
+                    let mut probe = rules;
+                    let applied = interpret::refine(&store, &mut probe, &utterance)?;
+                    Ok((applied, probe))
                 })
             }
         })
         .await;
         match outcome {
-            Ok((Ok(applied), refined)) => {
+            Ok(Ok((applied, refined))) => {
                 task = refined;
                 if let Some(interpretation) = task.get_mut("interpretation") {
-                    interpretation["applied"] = json!(applied);
+                    if interpretation.get("applied").is_none() {
+                        interpretation["applied"] = json!(applied);
+                    }
                 }
             }
-            Ok((Err(error), _)) => llm_error = Some(error),
+            Ok(Err(error)) => llm_error = Some(error),
             Err(_) => llm_error = Some("the model call could not be scheduled".into()),
         }
     }

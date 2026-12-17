@@ -439,6 +439,12 @@ fn has_change_word(goal: &GoalSpec) -> bool {
     semantic.contains("growth") || semantic.contains("change") || semantic.contains("loss") || semantic.contains("trend") || semantic.ends_with("_rate")
 }
 
+/// The top-N / bottom-N count written in a question, for a model-first builder
+/// that did not derive it from the same utterance.
+pub fn top_n_select(utterance: &str) -> Option<(String, u64)> {
+    top_select(utterance)
+}
+
 fn top_select(utterance: &str) -> Option<(String, u64)> {
     let caps = rx(RE_TOP)?.captures(utterance).ok().flatten()?;
     let n = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3))?.as_str().parse::<u64>().ok()?;
@@ -595,6 +601,51 @@ fn composite_acceptance(spec: &CompositeSpec, out_semantic: &str) -> Vec<Value> 
     acceptance
 }
 
+/// The model-first counterpart of `compositeFromCriteria()`: several indicators
+/// chosen by the model are combined into the platform's ranking task. The base
+/// task supplies area, period and zone level; the criteria supply the rest.
+pub fn composite_from_criteria(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang_hint: Option<&str>,
+    criteria: &[(String, String)],
+) -> Option<Value> {
+    let mut crits: Vec<Criterion> = Vec::new();
+    for (id, direction) in criteria {
+        let Some(goal) = goal_by_id(store, id) else { continue };
+        if !zone_goal(&goal) {
+            continue;
+        }
+        if crits.iter().any(|c| c.goal.first_semantic() == goal.first_semantic()) {
+            continue;
+        }
+        crits.push(Criterion {
+            id: goal.id.clone(),
+            goal,
+            direction: direction.clone(),
+            explicit: false,
+            change: None,
+        });
+        if crits.len() >= 6 {
+            break;
+        }
+    }
+    if crits.len() < 2 {
+        return None;
+    }
+    let mut task = parse_task_rules_base(store, utterance, map, lang_hint, None);
+    let spec = CompositeSpec {
+        method: "weighted_sum",
+        criteria: crits,
+        scale: None,
+        select: None,
+        trend: false,
+    };
+    apply_composite(&mut task, &spec, utterance);
+    Some(task)
+}
+
 fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
     let method = spec.method;
     let trend_task = method == "change" && spec.criteria.first().and_then(|c| c.change.as_ref()).and_then(|ch| ch.get("mode")).and_then(Value::as_str) == Some("trend");
@@ -697,7 +748,7 @@ fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
 }
 
 /// `MapContext` from the request body: a drawn box beats anything read from text.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct MapContext {
     pub bbox: Option<[f64; 4]>,
     pub selection: Option<String>,
@@ -958,11 +1009,25 @@ pub fn parse_task_rules(
     lang_hint: Option<&str>,
 ) -> Value {
     let composite = composite_spec(store, utterance);
-    let mut task = parse_task_rules_base(store, utterance, map, lang_hint);
+    let mut task = parse_task_rules_base(store, utterance, map, lang_hint, None);
     if let Some(spec) = composite {
         apply_composite(&mut task, &spec, utterance);
     }
     task
+}
+
+/// Build a task for a goal the caller chose (the model-first interpreter), while
+/// still parsing area, time and the zone level from the question. This is the
+/// Rust equivalent of `parseTaskRules(..., { goal })` in the TypeScript
+/// interpreter.
+pub fn parse_task_rules_goal(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang_hint: Option<&str>,
+    goal_id: &str,
+) -> Value {
+    parse_task_rules_base(store, utterance, map, lang_hint, Some(goal_id))
 }
 
 /// The rules-only body, without composite shaping.
@@ -971,23 +1036,34 @@ fn parse_task_rules_base(
     utterance: &str,
     map: &MapContext,
     lang_hint: Option<&str>,
+    forced_goal: Option<&str>,
 ) -> Value {
     let lang = lang_hint
         .map(str::to_string)
         .unwrap_or_else(|| if has_cjk(utterance) { "zh-CN".into() } else { "en".into() });
     let zh = lang.starts_with("zh");
 
-    let goal = match_goal(store, utterance);
-    let id = gh_core::new_id("task");
-    let spec = goal.spec();
-    let goal_value = spec
-        .as_ref()
-        .map(|s| Value::String(s.id.clone()))
-        .unwrap_or(Value::Null);
-    let open_id = match &goal {
-        GoalMatch::Open { id, .. } => Some(id.clone()),
-        _ => None,
+    let matched = match_goal(store, utterance);
+    let forced = forced_goal.and_then(|id| goal_by_id(store, id).map(|spec| (id.to_string(), spec)));
+    let (spec, goal_value, open_id) = match forced {
+        Some((id, spec)) => {
+            let open = !templates().iter().any(|t| t.id == id);
+            (Some(spec), Value::String(id.clone()), open.then_some(id))
+        }
+        None => {
+            let spec = matched.spec();
+            let goal_value = spec
+                .as_ref()
+                .map(|s| Value::String(s.id.clone()))
+                .unwrap_or(Value::Null);
+            let open_id = match &matched {
+                GoalMatch::Open { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            (spec, goal_value, open_id)
+        }
     };
+    let id = gh_core::new_id("task");
     let template = spec.as_ref();
 
     let (sa_en, sa_zh, sa_bbox) = study_area(store);
@@ -2386,6 +2462,37 @@ mod tests {
             .collect();
         assert!(ids.contains(&"c1.source".to_string()) && ids.contains(&"c2.source".to_string()));
         assert!(!ids.contains(&"c1.map".to_string()) && !ids.contains(&"c1.range".to_string()));
+    }
+
+    #[test]
+    fn model_criteria_build_a_weighted_ranking() {
+        let store = store();
+        let task = composite_from_criteria(
+            &store,
+            "population and elevation in Kenya",
+            &MapContext::default(),
+            Some("en"),
+            &[
+                ("indicator.population".into(), "high".into()),
+                ("indicator.elevation".into(), "low".into()),
+            ],
+        )
+        .expect("two criteria");
+        assert_eq!(task["goal"]["value"], "composite.score");
+        let criteria = task["composite"]["value"]["criteria"].as_array().unwrap();
+        assert_eq!(criteria.len(), 2);
+        assert_eq!(criteria[0]["goal"], "indicator.population");
+        assert_eq!(criteria[1]["direction"], "low");
+    }
+
+    #[test]
+    fn a_model_chosen_goal_rebuilds_its_outputs() {
+        let store = store();
+        // The words alone would read a population count; the model chose land cover.
+        let task = parse_task_rules_goal(&store, "population by province in Kenya", &MapContext::default(), Some("en"), "indicator.landcover");
+        assert_eq!(task["goal"]["value"], "indicator.landcover");
+        assert_eq!(task["outputs"]["value"][0]["semantic"], "landcover.share");
+        assert!(task["acceptance"].as_array().unwrap().iter().any(|a| a["check"] == "checks:ratio.bounded"));
     }
 
     #[test]
