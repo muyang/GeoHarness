@@ -455,6 +455,20 @@ const REGIONS: { rx: RegExp; en: string; zh: string; bbox: [number, number, numb
  */
 export function placeArea(place: Place, lang: string, others: Place[] = []): TaskSpec['area'] {
   const zh = lang.startsWith('zh');
+  // A study area of China is all four gazetteer units: the mainland, Hong Kong,
+  // Macao and Taiwan. Boundary/ADM sources can split them; a single iso:CHN
+  // request would silently drop the others.
+  if ((place.kind === 'country' || place.admin_level === 0) && place.iso3 === 'CHN') {
+    return {
+      value: {
+        name: zh ? '中华人民共和国（大陆、香港、澳门、台湾）' : "People's Republic of China (mainland, Hong Kong, Macao, Taiwan)",
+        bbox: place.bbox, place: 'iso:CHN,TWN,HKG,MAC', countries: ['CHN', 'HKG', 'MAC', 'TWN'],
+      },
+      status: 'explicit', source: 'user', blocking: false,
+      note: t('China is read with all its territory: mainland China, Hong Kong, Macao and Taiwan; ADM and boundary data are requested for all four, including when the source treats them separately.',
+        '中国按完整疆域读取：中国大陆、香港、澳门和台湾；行政区划和边界数据同时请求这四部分，即使数据源将它们分开表示。'),
+    };
+  }
   if (place.kind === 'group') {
     const n = place.members?.length ?? 0;
     const unknown = place.unknown?.length ? (zh ? ` 未识别的代码：${place.unknown.join(', ')}。` : ` Codes not recognised: ${place.unknown.join(', ')}.`) : '';

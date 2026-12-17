@@ -92,6 +92,7 @@ Fields:
 
 Rules:
 - Never invent an area the user did not name or draw; use null instead.
+- A study area of China includes mainland China, Hong Kong, Macao and Taiwan. Use the gazetteer group iso:CHN,TWN,HKG,MAC (countries CHN, HKG, MAC, TWN) for ADM and boundary data; never omit the four parts.
 - A bbox must be real geography; west < east, south < north, degrees.
 - Only use a goal id from the list; if nothing fits, use null.
 - A request such as "where is suitable for X" / "X 选址" / "什么地方适合 X" with no

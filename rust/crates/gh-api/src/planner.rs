@@ -742,7 +742,7 @@ fn missing(note: Value) -> Value {
 }
 
 /// `REGIONS`: the approximate boxes a country-level question is read as.
-const REGIONS: [(&str, &str, &str, [f64; 4]); 16] = [
+const REGIONS: [(&str, &str, &str, [f64; 4]); 15] = [
     ("south[- ]?east asia|asean|东南亚", "Southeast Asia", "东南亚", [92.0, -11.0, 141.0, 29.0]),
     ("south asia|南亚", "South Asia", "南亚", [60.0, 5.0, 98.0, 38.0]),
     ("east asia|东亚", "East Asia", "东亚", [73.0, 18.0, 146.0, 54.0]),
@@ -763,7 +763,6 @@ const REGIONS: [(&str, &str, &str, [f64; 4]); 16] = [
         "全球",
         [-180.0, -60.0, 180.0, 84.0],
     ),
-    ("\\bchina\\b|中国", "China", "中国", [73.0, 18.0, 135.0, 54.0]),
 ];
 
 fn region_of(utterance: &str) -> Option<(&'static str, &'static str, [f64; 4])> {

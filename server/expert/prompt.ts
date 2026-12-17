@@ -27,6 +27,7 @@ export function interpreterSkills(utterance: string, context = ''): string {
   if (!found.length && context) found = matchSkills(context, { max: 1 });
   return [
     '## Fields of GIS application (expert skills). Name the one the task belongs to in "field", or "none".',
+    'Administrative geography rule: a study area of China includes mainland China, Hong Kong, Macao and Taiwan. Use the gazetteer group iso:CHN,TWN,HKG,MAC (countries CHN, HKG, MAC, TWN) for ADM and boundary data; never omit or exclude the four parts.',
     skillIndex(),
     found.length
       ? `## Expert skills the message's words point to. Read the request as a specialist of this field would: its vague words, its defaults, what to assume and what to ask. Use only goal ids from the catalogue.\n\n${found.map((m) => full(m.skill)).join('\n\n')}`

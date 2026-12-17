@@ -6,7 +6,7 @@ delete process.env.ANTHROPIC_API_KEY;
 delete process.env.ANTHROPIC_AUTH_TOKEN;
 delete process.env.ANTHROPIC_PROFILE;
 
-const { parseTaskRules } = await import('./taskparse.ts');
+const { parseTaskRules, placeArea } = await import('./taskparse.ts');
 const { planTask } = await import('./loop.ts');
 const { executePlan } = await import('../executor.ts');
 const { geonexus } = await import('../sdk/geonexus.ts');
@@ -17,6 +17,21 @@ const registry = process.env.GH_REGISTRY_URL ?? 'http://127.0.0.1:8790';
 const nodesUp = await fetch(`${registry}/nodes`, { signal: AbortSignal.timeout(1500) }).then((r) => r.ok, () => false);
 if (nodesUp) await (geonexus as unknown as { refresh(): Promise<void> }).refresh();
 const live = { skip: nodesUp ? false : `GeoNodes not running at ${registry} (start: npm run nodes)` };
+
+test('a China study area covers the mainland, Hong Kong, Macao and Taiwan', async () => {
+  const area = placeArea(
+    { key: 'ne0:CHN', kind: 'country', name_en: "People's Republic of China", name_zh: '中华人民共和国', iso3: 'CHN', admin_level: 0, bbox: [73.6023, 15.7754, 134.7726, 53.5694] },
+    'zh-CN',
+  );
+  assert.equal(area.value?.place, 'iso:CHN,TWN,HKG,MAC');
+  assert.deepEqual(area.value?.countries, ['CHN', 'HKG', 'MAC', 'TWN']);
+  const province = placeArea(
+    { key: 'ne1:CHN-1810', kind: 'province', name_en: 'Yunnan', name_zh: '云南省', iso3: 'CHN', admin_level: 1, bbox: [97.5, 21.1, 106.2, 29.2] },
+    'zh-CN',
+  );
+  assert.equal(province.value?.place, 'ne1:CHN-1810');
+  assert.equal(province.value?.countries, undefined);
+});
 
 test('flood exposure: contract planner aligns the SAR mask before the overlay', live, async () => {
   const r = await planTask(parseTaskRules('How many people were exposed to the Wuhan flood in July 2026, by district?'));

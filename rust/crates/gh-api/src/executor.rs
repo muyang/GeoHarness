@@ -656,6 +656,15 @@ fn read_data_card(
         call.insert("temporal".into(), period.clone());
         params.insert("period".into(), period);
     }
+    // Match the TypeScript executor: the gazetteer key (or a country group such
+    // as iso:CHN,TWN,HKG,MAC) is passed with the data read. It lets a node that
+    // splits a country into several ISO units return all of them instead of
+    // choosing by bbox alone.
+    if let Some(place) = task.pointer("/area/value/place").and_then(Value::as_str) {
+        if !place.is_empty() {
+            params.insert("place".into(), json!(place));
+        }
+    }
     call.insert("params".into(), Value::Object(params));
     let outcome = node_call_with_retry(&config, Value::Object(call), Some(card), checks);
     checks.push(json!({

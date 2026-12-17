@@ -26,6 +26,12 @@ use crate::store::Shared;
 const TTL: Duration = Duration::from_secs(600);
 const SHAPE_TTL: Duration = Duration::from_secs(3600);
 
+/// China is a country of four gazetteer units: the mainland, Hong Kong, Macao and
+/// Taiwan. Asking for any ADM/boundary source with only `iso:CHN` otherwise
+/// omits the other three parts of the study area.
+const CHINA_GROUP: &str = "iso:CHN,TWN,HKG,MAC";
+const CHINA_GROUP_MEMBERS: [&str; 4] = ["CHN", "HKG", "MAC", "TWN"];
+
 struct Cache<T> {
     entries: Mutex<HashMap<String, (Instant, T)>>,
     ttl: Duration,
@@ -197,6 +203,49 @@ fn name_of(place: &Value, lang: &str) -> String {
         .to_string()
 }
 
+/// Whether a gazetteer place is the country-level People's Republic of China.
+/// A province such as Yunnan is not expanded to the whole country.
+fn is_china_country(place: &Value) -> bool {
+    place.get("iso3").and_then(Value::as_str) == Some("CHN")
+        && (place.get("kind").and_then(Value::as_str) == Some("country")
+            || place.get("admin_level").and_then(Value::as_i64) == Some(0))
+}
+
+fn china_group_area(store: &Shared, place: &Value, lang: &str) -> Value {
+    let group = get(store, CHINA_GROUP).ok().flatten();
+    china_group_value(place, group.as_ref(), lang)
+}
+
+fn china_group_value(place: &Value, group: Option<&Value>, lang: &str) -> Value {
+    let group_bbox = group.and_then(bbox).or_else(|| bbox(place));
+    let zh = lang.starts_with("zh");
+    let mut value = json!({
+        "name": if zh { "中华人民共和国（大陆、香港、澳门、台湾）" } else { "People's Republic of China (mainland, Hong Kong, Macao, Taiwan)" },
+        "place": CHINA_GROUP,
+        "countries": CHINA_GROUP_MEMBERS,
+    });
+    if let Some(bbox) = group_bbox {
+        value["bbox"] = json!(bbox);
+    }
+    let mut task_area = json!({
+        "value": value,
+        "status": "assumption",
+        "source": "gazetteer",
+        "blocking": false,
+        "note": {
+            "en": "China is read with all its territory: mainland China, Hong Kong, Macao and Taiwan; ADM and boundary data are requested for all four, including when the source treats them separately.",
+            "zh-CN": "中国按完整疆域读取：中国大陆、香港、澳门和台湾；行政区划和边界数据同时请求这四部分，即使数据源将它们分开表示。",
+        },
+    });
+    if let Some(key) = group.and_then(|g| g.get("key")).and_then(Value::as_str) {
+        task_area["value"]["place"] = json!(key);
+    }
+    if let Some(bbox) = group.and_then(bbox) {
+        task_area["value"]["bbox"] = json!(bbox);
+    }
+    task_area
+}
+
 /// Fill a task's area from the place the request names.
 ///
 /// Only when the area is open (missing or assumed): the rules and the user's own
@@ -215,25 +264,29 @@ pub fn fill_area(store: &Shared, task: &mut Value, utterance: &str, lang: &str) 
     // The gazetteer returns its own ranking; take the first usable one.
     let place = places.iter().find(|p| bbox(p).is_some())?;
     let bbox = bbox(place)?;
-    let name = name_of(place, lang);
-    let mut value = json!({
-        "name": name,
-        "place": place.get("key").cloned().unwrap_or(Value::Null),
-        "bbox": bbox,
-    });
-    if let Some(iso3) = place.get("iso3").and_then(Value::as_str) {
-        value["iso3"] = json!(iso3);
+    if is_china_country(place) {
+        task["area"] = china_group_area(store, place, lang);
+    } else {
+        let name = name_of(place, lang);
+        let mut value = json!({
+            "name": name,
+            "place": place.get("key").cloned().unwrap_or(Value::Null),
+            "bbox": bbox,
+        });
+        if let Some(iso3) = place.get("iso3").and_then(Value::as_str) {
+            value["iso3"] = json!(iso3);
+        }
+        task["area"] = json!({
+            "value": value,
+            "status": "assumption",
+            "source": "gazetteer",
+            "blocking": false,
+            "note": {
+                "en": "Resolved from the name in the request; check the box.",
+                "zh-CN": "根据请求中的地名解析，请核对范围。",
+            },
+        });
     }
-    task["area"] = json!({
-        "value": value,
-        "status": "assumption",
-        "source": "gazetteer",
-        "blocking": false,
-        "note": {
-            "en": "Resolved from the name in the request; check the box.",
-            "zh-CN": "根据请求中的地名解析，请核对范围。",
-        },
-    });
     // The rules guessed a default zone level before the place was known; the
     // gazetteer provides the country and admin level, so "county in Kenya" is
     // first-level and "province" is first-level, as in the TypeScript parser.
@@ -244,6 +297,18 @@ pub fn fill_area(store: &Shared, task: &mut Value, utterance: &str, lang: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn china_is_read_as_its_four_territories() {
+        let place = json!({ "key": "ne0:CHN", "kind": "country", "admin_level": 0, "iso3": "CHN", "bbox": [73.6023, 15.7754, 134.7726, 53.5694] });
+        assert!(is_china_country(&place));
+        assert!(!is_china_country(&json!({ "key": "ne1:CHN-1810", "kind": "province", "admin_level": 1, "iso3": "CHN" })));
+        let area = china_group_value(&place, None, "zh-CN");
+        assert_eq!(area["value"]["place"], CHINA_GROUP);
+        let countries: Vec<&str> = area["value"]["countries"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(countries, CHINA_GROUP_MEMBERS);
+        assert_eq!(area["value"]["bbox"], json!([73.6023, 15.7754, 134.7726, 53.5694]));
+    }
 
     #[test]
     fn a_place_without_a_box_cannot_become_an_area() {
