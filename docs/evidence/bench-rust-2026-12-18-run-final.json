@@ -1,6 +1,6 @@
 {
   "summary": {
-    "at": "2026-12-17T19:50:14.711Z",
+    "at": "2026-12-17T20:22:12.015Z",
     "base": "http://127.0.0.1:8787",
     "run": true,
     "discovery": "30/30",
@@ -13,7 +13,7 @@
       "id": "gdp-sea",
       "discovery": true,
       "composability": true,
-      "ms": 30514,
+      "ms": 36813,
       "note": "",
       "plans": [
         [
@@ -28,7 +28,7 @@
       "id": "yunnan-elev",
       "discovery": true,
       "composability": true,
-      "ms": 40544,
+      "ms": 48309,
       "note": "",
       "plans": [
         [
@@ -44,7 +44,7 @@
       "id": "kenya-compound",
       "discovery": true,
       "composability": true,
-      "ms": 48286,
+      "ms": 58241,
       "note": "",
       "plans": [
         [
@@ -65,7 +65,7 @@
       "id": "japan-quakes",
       "discovery": true,
       "composability": true,
-      "ms": 36029,
+      "ms": 42072,
       "note": "",
       "plans": [
         [
@@ -81,7 +81,7 @@
       "id": "china-maize",
       "discovery": true,
       "composability": true,
-      "ms": 31070,
+      "ms": 39379,
       "note": "",
       "plans": [
         [
@@ -96,7 +96,7 @@
       "id": "spain-temp",
       "discovery": true,
       "composability": true,
-      "ms": 33870,
+      "ms": 42065,
       "note": "",
       "plans": [
         [
@@ -112,7 +112,7 @@
       "id": "india-solar",
       "discovery": true,
       "composability": true,
-      "ms": 39954,
+      "ms": 47850,
       "note": "",
       "plans": [
         [
@@ -128,7 +128,7 @@
       "id": "vietnam-plants",
       "discovery": true,
       "composability": true,
-      "ms": 34610,
+      "ms": 42068,
       "note": "",
       "plans": [
         [
@@ -144,7 +144,7 @@
       "id": "selangor-forest",
       "discovery": true,
       "composability": true,
-      "ms": 30320,
+      "ms": 39243,
       "note": "",
       "plans": [
         [
@@ -160,7 +160,7 @@
       "id": "sa-logistics",
       "discovery": true,
       "composability": true,
-      "ms": 30793,
+      "ms": 39741,
       "note": "",
       "plans": [
         [
@@ -175,7 +175,7 @@
       "id": "nairobi-hosp",
       "discovery": true,
       "composability": true,
-      "ms": 34334,
+      "ms": 38198,
       "note": "",
       "plans": [
         [
@@ -191,7 +191,7 @@
       "id": "wuhan-followup",
       "discovery": true,
       "composability": true,
-      "ms": 38726,
+      "ms": 45005,
       "note": "",
       "plans": [
         [
@@ -208,7 +208,7 @@
       "id": "rwanda-sweep",
       "discovery": true,
       "composability": true,
-      "ms": 54601,
+      "ms": 66090,
       "note": "",
       "plans": [
         [
@@ -224,7 +224,7 @@
       "id": "mcda-wuhan-transit",
       "discovery": true,
       "composability": true,
-      "ms": 43111,
+      "ms": 49922,
       "note": "",
       "plans": [
         [
@@ -247,7 +247,7 @@
       "id": "mcda-wuhan-transit-zh",
       "discovery": true,
       "composability": true,
-      "ms": 43524,
+      "ms": 48874,
       "note": "",
       "plans": [
         [
@@ -270,7 +270,7 @@
       "id": "mcda-africa-health",
       "discovery": true,
       "composability": true,
-      "ms": 42548,
+      "ms": 52371,
       "note": "",
       "plans": [
         [
@@ -287,7 +287,7 @@
       "id": "rate-hospitals-wuhan",
       "discovery": true,
       "composability": true,
-      "ms": 33377,
+      "ms": 39097,
       "note": "",
       "plans": [
         [
@@ -306,7 +306,7 @@
       "id": "open-unemployment-europe",
       "discovery": true,
       "composability": true,
-      "ms": 46862,
+      "ms": 51155,
       "note": "",
       "plans": [
         [
@@ -321,7 +321,7 @@
       "id": "open-internet-zh",
       "discovery": true,
       "composability": true,
-      "ms": 47107,
+      "ms": 49056,
       "note": "",
       "plans": [
         [
@@ -336,7 +336,7 @@
       "id": "tiled-kenya-hospitals",
       "discovery": true,
       "composability": true,
-      "ms": 63266,
+      "ms": 52212,
       "note": "",
       "plans": [
         [
@@ -354,7 +354,7 @@
       "id": "change-kenya-pop",
       "discovery": true,
       "composability": true,
-      "ms": 46836,
+      "ms": 53341,
       "note": "",
       "plans": [
         [
@@ -372,7 +372,7 @@
       "id": "mcda-growth-transit",
       "discovery": true,
       "composability": true,
-      "ms": 44717,
+      "ms": 55239,
       "note": "",
       "plans": [
         [
@@ -396,7 +396,7 @@
       "id": "change-africa-forest",
       "discovery": true,
       "composability": true,
-      "ms": 42856,
+      "ms": 47048,
       "note": "",
       "plans": [
         [
@@ -412,7 +412,7 @@
       "id": "change-zh-wuhan",
       "discovery": true,
       "composability": true,
-      "ms": 37233,
+      "ms": 41011,
       "note": "",
       "plans": [
         [
@@ -430,7 +430,7 @@
       "id": "gdp-year-2015",
       "discovery": true,
       "composability": true,
-      "ms": 34025,
+      "ms": 40529,
       "note": "",
       "plans": [
         [
@@ -445,7 +445,7 @@
       "id": "world-default-zh",
       "discovery": true,
       "composability": true,
-      "ms": 50977,
+      "ms": 57110,
       "note": "",
       "plans": [
         [
@@ -462,7 +462,7 @@
       "id": "gap-tanzania-drc-hospitals",
       "discovery": true,
       "composability": true,
-      "ms": 4485,
+      "ms": 6056,
       "note": "",
       "plans": [
         []
@@ -472,7 +472,7 @@
       "id": "trend-kenya-pop",
       "discovery": true,
       "composability": true,
-      "ms": 95793,
+      "ms": 101795,
       "note": "",
       "plans": [
         [
@@ -489,7 +489,7 @@
       "id": "trend-zh-kenya",
       "discovery": true,
       "composability": true,
-      "ms": 137106,
+      "ms": 143599,
       "note": "",
       "plans": [
         [
@@ -506,7 +506,7 @@
       "id": "fallback-wuhan",
       "discovery": true,
       "composability": true,
-      "ms": 46860,
+      "ms": 56952,
       "note": "",
       "plans": [
         [

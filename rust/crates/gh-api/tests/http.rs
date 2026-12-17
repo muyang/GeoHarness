@@ -4047,6 +4047,60 @@ async fn independent_root_steps_read_concurrently() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_steps_in_a_later_level_also_run_concurrently() {
+    let _guard = lock_secrets();
+    let (url, peak) = mock_slow_node().await;
+    let _peers = set_peers(format!("mock={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:data/mock-fork", "version": "1.0.0", "type": "data", "source": "local",
+            "discoverable": { "name": { "en": "Mock fork layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/fork-compose", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/compose" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "composite", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let task = serde_json::json!({
+        "id": "t_fork", "utterance": "compose from one layer twice",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_fork", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [
+            { "id": "s0", "cardId": "gc:operator/fork-compose", "inputs": { "features": "card:gc:data/mock-fork" }, "params": {} },
+            { "id": "s1", "cardId": "gc:operator/fork-compose", "inputs": { "features": "step:s0.composite" }, "params": {} },
+            { "id": "s2", "cardId": "gc:operator/fork-compose", "inputs": { "features": "step:s0.composite" }, "params": {} }
+        ]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, true, "{}", run["timing"]);
+    assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "later independent steps were not concurrent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_data_read_is_replanned_with_an_alternative_source() {
     let _guard = lock_secrets();
     let url = mock_failover_node().await;

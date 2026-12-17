@@ -1599,6 +1599,256 @@ fn standby_steps(
         .collect()
 }
 
+/// Run a batch of steps concurrently. They are one dependency level of a DAG, so
+/// each worker can resolve its inputs from the immutable `produced` snapshot.
+fn run_steps_parallel(
+    store: Shared,
+    task: Value,
+    run_id: String,
+    nodes: Vec<String>,
+    steps: Vec<Value>,
+    produced: std::collections::HashMap<String, Map<String, Value>>,
+    workers: usize,
+) -> (std::collections::HashMap<String, StepOutcome>, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let queue = Arc::new(Mutex::new(steps.into_iter().collect::<std::collections::VecDeque<_>>()));
+    let results = Arc::new(Mutex::new(Vec::<(String, StepOutcome)>::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let worker_count = workers.min(queue.lock().map(|q| q.len()).unwrap_or(0)).max(1);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let results = Arc::clone(&results);
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            let store = store.clone();
+            let task = task.clone();
+            let run_id = run_id.clone();
+            let nodes = nodes.clone();
+            let produced = produced.clone();
+            scope.spawn(move || loop {
+                let next = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.pop_front()
+                };
+                let Some(step) = next else { break };
+                let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let now = active.fetch_add(1, Ordering::Relaxed) + 1;
+                peak.fetch_max(now, Ordering::Relaxed);
+                let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced);
+                active.fetch_sub(1, Ordering::Relaxed);
+                results.lock().unwrap_or_else(|e| e.into_inner()).push((id, outcome));
+            });
+        }
+    });
+
+    let mut map = std::collections::HashMap::new();
+    let collected = {
+        let mut guard = results.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for (id, outcome) in collected {
+        map.insert(id, outcome);
+    }
+    (map, peak.load(Ordering::Relaxed))
+}
+
+/// Dependency levels for the ordered steps. `None` means the graph is not a
+/// complete DAG over these steps (a cycle or a dependency outside the set).
+fn wave_levels(
+    ordered: &[String],
+    deps: &std::collections::HashMap<String, Vec<String>>,
+) -> Option<Vec<Vec<String>>> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    let present: HashSet<&str> = ordered.iter().map(String::as_str).collect();
+    for id in ordered {
+        for dep in deps.get(id).into_iter().flatten() {
+            if !present.contains(dep.as_str()) {
+                return None;
+            }
+        }
+    }
+    let mut level: HashMap<String, usize> = HashMap::new();
+    loop {
+        let mut progressed = false;
+        for id in ordered {
+            if level.contains_key(id) {
+                continue;
+            }
+            let ready = deps
+                .get(id)
+                .map(|deps| deps.iter().all(|d| level.contains_key(d)))
+                .unwrap_or(true);
+            if ready {
+                let lvl = deps
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| level.get(d).copied())
+                    .max()
+                    .map(|l| l + 1)
+                    .unwrap_or(0);
+                level.insert(id.clone(), lvl);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    if level.len() != ordered.len() {
+        return None;
+    }
+    let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for id in ordered {
+        groups.entry(level[id]).or_default().push(id.clone());
+    }
+    Some(groups.into_values().collect())
+}
+
+/// Execute a fallback-free plan level by level, running every ready step in a
+/// level concurrently. The plan's post-processing (runtime replanning, partial
+/// coverage, success/failure) still happens in plan order between levels, so
+/// dependants see the resolved outputs. Returns None when the plan is not
+/// eligible (fallbacks/standby steps, workspace cards, or a non-DAG graph).
+fn run_wave_plan(
+    store: &Shared,
+    task: &Value,
+    run_id: &str,
+    nodes: &[String],
+    plan: &Value,
+    by_id: &std::collections::HashMap<String, Value>,
+    ordered: &[String],
+    deps: &std::collections::HashMap<String, Vec<String>>,
+    rank: &mut std::collections::HashMap<String, f64>,
+    parallel: usize,
+) -> Option<(Vec<Value>, bool, usize)> {
+    // Workspace-private cards are left to the guarded sequential path.
+    for id in ordered {
+        let Some(card) = by_id
+            .get(id)
+            .and_then(|step| step.get("cardId"))
+            .and_then(Value::as_str)
+            .and_then(|card_id| card_by_id(store, card_id))
+        else {
+            continue;
+        };
+        if card.pointer("/extensions/workspace").is_some() {
+            return None;
+        }
+    }
+    let levels = wave_levels(ordered, deps)?;
+    let loop_prefixes: Vec<String> = plan
+        .get("groups")
+        .and_then(Value::as_array)
+        .map(|groups| {
+            groups
+                .iter()
+                .filter_map(|g| g.get("steps").and_then(Value::as_array))
+                .flat_map(|steps| steps.iter())
+                .filter_map(Value::as_str)
+                .map(|s| format!("{s}-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let in_loop = |id: &str| loop_prefixes.iter().any(|prefix| id.starts_with(prefix));
+
+    let mut produced: std::collections::HashMap<String, Map<String, Value>> =
+        std::collections::HashMap::new();
+    let mut evidence: Vec<Value> = Vec::new();
+    let mut failed = false;
+    let mut parallel_peak = 1usize;
+
+    for level in levels {
+        let steps: Vec<Value> = level
+            .iter()
+            .filter_map(|id| by_id.get(id).cloned())
+            .collect();
+        let (mut outcomes, peak) = if parallel > 1 && steps.len() > 1 {
+            run_steps_parallel(
+                store.clone(),
+                task.clone(),
+                run_id.to_string(),
+                nodes.to_vec(),
+                steps,
+                produced.clone(),
+                parallel,
+            )
+        } else {
+            let mut outcomes = std::collections::HashMap::new();
+            for step in steps {
+                let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, &produced));
+            }
+            (outcomes, 1)
+        };
+        parallel_peak = parallel_peak.max(peak);
+        for id in &level {
+            let mut outcome = outcomes.remove(id)?;
+            let step = by_id.get(id)?;
+            let mut replaced_by: Option<String> = None;
+            if !outcome.ok && !in_loop(id) {
+                let mut avoid: Vec<String> = Vec::new();
+                if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
+                    for reference in inputs.values().filter_map(Value::as_str) {
+                        if let Some(rest) = reference.strip_prefix("card:") {
+                            if !rest.contains('@') {
+                                avoid.push(rest.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(alt_base) = crate::planner::runtime_alternative_step(store, step, task, &avoid) {
+                    let mut k = 1u64;
+                    let mut alt_id = format!("{id}r{k}");
+                    while by_id.contains_key(&alt_id)
+                        || evidence.iter().any(|e| e.get("stepId").and_then(Value::as_str) == Some(alt_id.as_str()))
+                    {
+                        k += 1;
+                        alt_id = format!("{id}r{k}");
+                    }
+                    let mut alt_step = alt_base;
+                    alt_step["id"] = json!(alt_id);
+                    let alt_outcome = run_step(store, &alt_step, task, run_id, nodes, &produced);
+                    rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
+                    if alt_outcome.ok {
+                        produced.insert(alt_id.clone(), alt_outcome.ports.clone());
+                        produced.insert(id.clone(), alt_outcome.ports.clone());
+                        outcome.evidence["replacedBy"] = json!(alt_id);
+                        replaced_by = Some(alt_id.clone());
+                    } else if let Some(error) = alt_outcome.evidence.get("error").and_then(Value::as_str) {
+                        let previous = outcome.evidence.get("error").and_then(Value::as_str).unwrap_or("");
+                        outcome.evidence["error"] =
+                            json!(format!("{previous}; runtime replan {alt_id} failed: {error}"));
+                    }
+                    evidence.push(alt_outcome.evidence);
+                }
+            }
+            if replaced_by.is_none() {
+                rescue_partial(&mut outcome);
+            }
+            if let Some(use_id) = &replaced_by {
+                if let Some(ports) = produced.get(use_id).cloned() {
+                    produced.insert(id.clone(), ports);
+                }
+                outcome.evidence["replacedBy"] = json!(use_id);
+                evidence.push(outcome.evidence);
+            } else if outcome.ok {
+                produced.insert(id.clone(), outcome.ports.clone());
+                evidence.push(outcome.evidence);
+            } else {
+                failed = true;
+                evidence.push(outcome.evidence);
+            }
+        }
+    }
+    Some((evidence, failed, parallel_peak))
+}
+
 /// Run independent root steps concurrently. Their inputs cannot depend on another
 /// step, so each worker can resolve its own card reads; the caller feeds the
 /// outcomes back through the normal sequential post-processing (fallback, replan,
@@ -1730,6 +1980,33 @@ pub fn execute_plan(
     let mut executed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut failed = false;
 
+    let parallel = std::env::var("GH_RUN_PARALLEL")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(6)
+        .clamp(1, 32);
+    let mut parallel_peak = 1usize;
+    let wave = if fallbacks.is_empty() && standby.is_empty() {
+        run_wave_plan(
+            store,
+            task,
+            &run_id,
+            &nodes,
+            plan,
+            &by_id,
+            &ordered,
+            &deps,
+            &mut rank,
+            parallel,
+        )
+    } else {
+        None
+    };
+    if let Some((wave_evidence, wave_failed, wave_peak)) = wave {
+        evidence = wave_evidence;
+        failed = wave_failed;
+        parallel_peak = wave_peak;
+    } else {
     // Roots of the plan (steps with no step inputs) can be read while another
     // root is still running. A root needed by a fallback chain is left to the
     // sequential path below: the fallback expects to produce it itself if the
@@ -1739,11 +2016,6 @@ pub fn execute_plan(
         .filter_map(|f| f.get("use").and_then(Value::as_str))
         .flat_map(|use_id| dependency_closure(&[use_id.to_string()], &deps))
         .collect();
-    let parallel = std::env::var("GH_RUN_PARALLEL")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(6)
-        .clamp(1, 32);
     let root_steps: Vec<Value> = ordered
         .iter()
         .filter(|id| {
@@ -1764,7 +2036,7 @@ pub fn execute_plan(
             (!private).then_some(step)
         })
         .collect();
-    let (mut prefetched, parallel_peak) = if parallel > 1 && root_steps.len() > 1 {
+    let (mut prefetched, prefetch_peak) = if parallel > 1 && root_steps.len() > 1 {
         prefetch_root_steps(
             store.clone(),
             task.clone(),
@@ -1776,6 +2048,7 @@ pub fn execute_plan(
     } else {
         (std::collections::HashMap::new(), 1)
     };
+    parallel_peak = parallel_peak.max(prefetch_peak);
 
     for id in ordered.iter().filter(|id| !standby.contains(*id)) {
         if executed.contains(id) {
@@ -1906,6 +2179,7 @@ pub fn execute_plan(
             evidence.push(outcome.evidence);
         }
         executed.insert(id.clone());
+    }
     }
 
     // A fallback that was not needed is recorded as ready, not run (and not a failure).
