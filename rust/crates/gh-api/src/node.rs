@@ -10,11 +10,11 @@
 //! `{"id","url","label"}`. A fresh deployment has none, and the executor says so
 //! instead of pretending a card ran.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use geonexus_core::transport::StdHttpTransport;
 use geonexus_core::GeoMcpClient;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::store::Shared;
 use crate::value;
@@ -158,6 +158,8 @@ pub struct CallResult {
     pub ok: bool,
     pub result: Value,
     pub error: Option<String>,
+    /// Present when a long call ran as a node job and had to be polled.
+    pub job: Option<Value>,
 }
 
 /// `geo.execute` on one node, with a caller-chosen wait limit.
@@ -176,6 +178,7 @@ pub fn execute_with_timeout(node: &Node, params: Value, timeout_s: u64) -> CallR
             ok: false,
             result: Value::Null,
             error: Some("the call payload is not JSON".into()),
+            job: None,
         };
     };
     match client.execute(as_sdk) {
@@ -183,13 +186,179 @@ pub fn execute_with_timeout(node: &Node, params: Value, timeout_s: u64) -> CallR
             ok: true,
             result: value::from_sdk(&result),
             error: None,
+            job: None,
         },
         Err(error) => CallResult {
             ok: false,
             result: Value::Null,
             error: Some(error.to_string()),
+            job: None,
         },
     }
+}
+
+fn send_call(node: &Node, payload: Value, timeout: Duration) -> Result<Value, String> {
+    let transport = StdHttpTransport::with_timeout(timeout);
+    let client = match &node.key {
+        Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
+        None => GeoMcpClient::new(&node.url, &transport),
+    };
+    let Some(as_sdk) = value::to_sdk(&payload) else {
+        return Err("the call payload is not JSON".into());
+    };
+    client.execute(as_sdk).map(|r| value::from_sdk(&r)).map_err(|e| e.to_string())
+}
+
+fn wait_seconds() -> f64 {
+    std::env::var("GH_NODE_WAIT_S")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(20.0)
+        .max(0.2)
+}
+
+fn has_job_skill(capabilities: &Value) -> bool {
+    capabilities
+        .get("skills")
+        .and_then(Value::as_array)
+        .map(|skills| {
+            skills.iter().any(|s| {
+                s.get("name").and_then(Value::as_str) == Some("job.status")
+                    || s.as_str() == Some("job.status")
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn runs_jobs(node: &Node) -> bool {
+    if std::env::var("GH_NODE_JOBS").map(|v| v == "0").unwrap_or(false) {
+        return false;
+    }
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, (Instant, bool)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some((at, ok)) = map.get(&node.url) {
+            if at.elapsed() < Duration::from_secs(600) {
+                return *ok;
+            }
+        }
+    }
+    let ok = capabilities(node).map(|c| has_job_skill(&c)).unwrap_or(false);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(node.url.clone(), (Instant::now(), ok));
+    }
+    ok
+}
+
+fn job_of(result: &Value) -> Option<&Value> {
+    result
+        .pointer("/outputs/job")
+        .or_else(|| result.get("job"))
+        .filter(|j| j.is_object())
+}
+
+/// `geo.execute` for a plan step, using the node's job protocol when it has one.
+///
+/// The TypeScript client sends `_async` and long-polls `job.status` when the node
+/// offers that skill. Nodes without it take the old synchronous path. The
+/// timeout is the total wall-clock budget, not each poll.
+pub fn execute_run(node: &Node, mut params: Value, timeout_s: u64) -> CallResult {
+    if !runs_jobs(node) {
+        return execute_with_timeout(node, params, timeout_s);
+    }
+    let wait = wait_seconds();
+    // The node wrapper reads `_async` from the skill's own params object (the
+    // same place as `inputs`, `out_dir`, ...), not from the outer GeoMCP call.
+    if let Some(object) = params.as_object_mut() {
+        let inner = object.entry("params").or_insert_with(|| json!({}));
+        if let Some(inner) = inner.as_object_mut() {
+            inner.insert("_async".into(), json!({ "wait_s": wait }));
+        }
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_s.max(1));
+    let poll_timeout = Duration::from_secs_f64((wait + 20.0).max(1.0));
+    let mut result = match send_call(node, params, poll_timeout) {
+        Ok(v) => v,
+        Err(e) => {
+            return CallResult { ok: false, result: Value::Null, error: Some(e), job: None };
+        }
+    };
+    let mut polls = 0u64;
+    let mut misses = 0u32;
+    loop {
+        let Some(job) = job_of(&result) else { break };
+        if job.get("status").and_then(Value::as_str) != Some("running") {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let id = job.get("id").and_then(Value::as_str).unwrap_or("?");
+            return CallResult {
+                ok: false,
+                result: Value::Null,
+                error: Some(format!("job {id} on {} timed out after {} s", node.id, timeout_s)),
+                job: Some(json!({ "id": id, "elapsedS": started.elapsed().as_secs_f64(), "polls": polls })),
+            };
+        }
+        let Some(id) = job.get("id").and_then(Value::as_str).map(str::to_string) else {
+            return CallResult {
+                ok: false,
+                result: Value::Null,
+                error: Some(format!("{} returned a running job without an id", node.id)),
+                job: None,
+            };
+        };
+        polls += 1;
+        let poll = json!({
+            "skill": "job.status",
+            "geocards": [],
+            "params": { "job": id, "wait_s": wait },
+        });
+        match send_call(node, poll, poll_timeout) {
+            Ok(v) => {
+                result = v;
+                misses = 0;
+            }
+            Err(e) => {
+                if e.contains("unknown job") {
+                    return CallResult {
+                        ok: false,
+                        result: Value::Null,
+                        error: Some(format!("job {id} on {} was lost: {e}", node.id)),
+                        job: Some(json!({ "id": id, "polls": polls })),
+                    };
+                }
+                misses += 1;
+                if misses > 6 {
+                    return CallResult {
+                        ok: false,
+                        result: Value::Null,
+                        error: Some(format!("job {id} polling on {} failed: {e}", node.id)),
+                        job: Some(json!({ "id": id, "polls": polls })),
+                    };
+                }
+                std::thread::sleep(Duration::from_secs(u64::from(2 * misses)));
+            }
+        }
+    }
+    let job = if polls > 0 {
+        let status = job_of(&result).cloned();
+        let elapsed = status
+            .as_ref()
+            .and_then(|j| j.get("elapsed_s"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| started.elapsed().as_secs_f64());
+        Some(json!({
+            "id": status.as_ref().and_then(|j| j.get("id")).and_then(Value::as_str).unwrap_or(""),
+            "elapsedS": elapsed,
+            "polls": polls,
+        }))
+    } else {
+        None
+    };
+    CallResult { ok: true, result, error: None, job }
 }
 
 /// Copy a result file a node kept on its own host (`GET /artifact`, with the
@@ -676,6 +845,15 @@ mod tests {
             "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://ggpg/layer.get" } }
         });
         assert_eq!(skill_of(&card).as_deref(), Some("layer.get"));
+    }
+
+    #[test]
+    fn a_job_descriptor_is_read_from_the_node_result() {
+        let result = json!({ "outputs": { "job": { "id": "j1", "status": "running" } }, "checks": [] });
+        let job = job_of(&result).expect("job");
+        assert_eq!(job.get("id").and_then(Value::as_str), Some("j1"));
+        assert_eq!(job.get("status").and_then(Value::as_str), Some("running"));
+        assert!(job_of(&json!({ "outputs": [] })).is_none());
     }
 
     #[test]

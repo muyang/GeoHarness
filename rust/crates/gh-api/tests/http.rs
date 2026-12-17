@@ -3934,7 +3934,15 @@ async fn a_card_reference_is_read_through_its_node_before_the_operator_gets_it()
     let read = evidence["checks"].as_array().unwrap().iter().find(|c| c["name"] == "read:gc:data/mock-layer").expect("a read check for the card input");
     assert_eq!(read["ok"], true, "{read}");
     // The operator's request carried the artifact, path and all.
-    let requests = seen.lock().unwrap().clone();
+    // Capability probes during the node-job check have no skill; only the step
+    // calls are part of this assertion.
+    let requests: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["skill"].as_str().map(|s| !s.is_empty()).unwrap_or(false))
+        .cloned()
+        .collect();
     assert_eq!(requests[0]["skill"], "layer.get", "{requests:?}");
     let compose = requests.iter().find(|r| r["skill"] == "compose").expect("the operator was called");
     assert_eq!(compose["inputs"]["features"]["path"], "/tmp/mock-layer.geojson", "{compose}");

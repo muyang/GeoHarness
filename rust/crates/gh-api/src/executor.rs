@@ -1498,7 +1498,21 @@ fn node_call_with_retry(
     let base: u64 = std::env::var("GH_RETRY_BASE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2000);
     let mut attempt = 1u64;
     loop {
-        let result = crate::node::execute_with_timeout(node, params.clone(), timeout);
+        let result = crate::node::execute_run(node, params.clone(), timeout);
+        if let Some(job) = &result.job {
+            checks.push(json!({
+                "name": "job",
+                "ok": true,
+                "detail": format!(
+                    "ran as job {} on {} for {:.1} s ({} status call{}; no connection held open)",
+                    job.get("id").and_then(Value::as_str).unwrap_or("?"),
+                    node.id,
+                    job.get("elapsedS").and_then(Value::as_f64).unwrap_or(0.0),
+                    job.get("polls").and_then(Value::as_u64).unwrap_or(0),
+                    if job.get("polls").and_then(Value::as_u64).unwrap_or(0) == 1 { "" } else { "s" },
+                ),
+            }));
+        }
         if result.ok || attempt > retries {
             return result;
         }
