@@ -1710,11 +1710,10 @@ fn wave_levels(
     Some(groups.into_values().collect())
 }
 
-/// Execute a fallback-free plan level by level, running every ready step in a
-/// level concurrently. The plan's post-processing (runtime replanning, partial
-/// coverage, success/failure) still happens in plan order between levels, so
-/// dependants see the resolved outputs. Returns None when the plan is not
-/// eligible (fallbacks/standby steps, workspace cards, or a non-DAG graph).
+/// Execute a plan level by level, running every ready primary step in a level
+/// concurrently. Fallback chains are still handled inline by the master (with
+/// their standby steps), and dependency levels include the primary steps a
+/// fallback also needs, so the fallback finds them resolved before it runs.
 fn run_wave_plan(
     store: &Shared,
     task: &Value,
@@ -1724,9 +1723,12 @@ fn run_wave_plan(
     by_id: &std::collections::HashMap<String, Value>,
     ordered: &[String],
     deps: &std::collections::HashMap<String, Vec<String>>,
+    fallbacks: &std::collections::HashMap<String, Value>,
+    standby: &std::collections::HashSet<String>,
+    fallback_uses: &std::collections::HashSet<String>,
     rank: &mut std::collections::HashMap<String, f64>,
     parallel: usize,
-) -> Option<(Vec<Value>, bool, usize)> {
+) -> Option<(Vec<Value>, bool, usize, std::collections::HashSet<String>)> {
     // Workspace-private cards are left to the guarded sequential path.
     for id in ordered {
         let Some(card) = by_id
@@ -1741,7 +1743,41 @@ fn run_wave_plan(
             return None;
         }
     }
-    let levels = wave_levels(ordered, deps)?;
+
+    let primary_set: std::collections::HashSet<String> = ordered
+        .iter()
+        .filter(|id| !standby.contains(*id))
+        .cloned()
+        .collect();
+    let primary_ordered: Vec<String> = ordered
+        .iter()
+        .filter(|id| primary_set.contains(*id))
+        .cloned()
+        .collect();
+    let mut sched_deps: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for id in &primary_ordered {
+        let mut ds: Vec<String> = Vec::new();
+        for dep in deps.get(id).into_iter().flatten() {
+            if !primary_set.contains(dep) {
+                return None;
+            }
+            ds.push(dep.clone());
+        }
+        if let Some(f) = fallbacks.get(id) {
+            if let Some(use_id) = f.get("use").and_then(Value::as_str) {
+                for sid in dependency_closure(&[use_id.to_string()], deps) {
+                    if primary_set.contains(&sid) && sid != *id {
+                        ds.push(sid);
+                    }
+                }
+            }
+        }
+        ds.sort();
+        ds.dedup();
+        sched_deps.insert(id.clone(), ds);
+    }
+    let levels = wave_levels(&primary_ordered, &sched_deps)?;
     let loop_prefixes: Vec<String> = plan
         .get("groups")
         .and_then(Value::as_array)
@@ -1760,6 +1796,7 @@ fn run_wave_plan(
     let mut produced: std::collections::HashMap<String, Map<String, Value>> =
         std::collections::HashMap::new();
     let mut evidence: Vec<Value> = Vec::new();
+    let mut executed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut failed = false;
     let mut parallel_peak = 1usize;
 
@@ -1788,10 +1825,43 @@ fn run_wave_plan(
         };
         parallel_peak = parallel_peak.max(peak);
         for id in &level {
-            let mut outcome = outcomes.remove(id)?;
-            let step = by_id.get(id)?;
+            if executed.contains(id) {
+                continue;
+            }
+            let Some(step) = by_id.get(id) else { continue };
+            let Some(mut outcome) = outcomes.remove(id) else { continue };
             let mut replaced_by: Option<String> = None;
-            if !outcome.ok && !in_loop(id) {
+            if let Some(f) = fallbacks.get(id) {
+                if fallback_is_due(f, &outcome) {
+                    if let Some(use_id) = f.get("use").and_then(Value::as_str).map(str::to_string) {
+                        let need = dependency_closure(&[use_id.clone()], deps);
+                        for sid in ordered {
+                            if !need.contains(sid) || executed.contains(sid) || produced.contains_key(sid) {
+                                continue;
+                            }
+                            if sid == id {
+                                continue;
+                            }
+                            let Some(fstep) = by_id.get(sid) else { continue };
+                            let sub = run_step(store, fstep, task, run_id, nodes, &produced);
+                            if sub.ok {
+                                produced.insert(sid.clone(), sub.ports.clone());
+                            }
+                            executed.insert(sid.clone());
+                            evidence.push(sub.evidence);
+                        }
+                        if produced.contains_key(&use_id) {
+                            replaced_by = Some(use_id.clone());
+                        }
+                    }
+                }
+            }
+            if replaced_by.is_none()
+                && !outcome.ok
+                && !fallbacks.contains_key(id)
+                && !fallback_uses.contains(id)
+                && !in_loop(id)
+            {
                 let mut avoid: Vec<String> = Vec::new();
                 if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
                     for reference in inputs.values().filter_map(Value::as_str) {
@@ -1844,16 +1914,12 @@ fn run_wave_plan(
                 failed = true;
                 evidence.push(outcome.evidence);
             }
+            executed.insert(id.clone());
         }
     }
-    Some((evidence, failed, parallel_peak))
+    Some((evidence, failed, parallel_peak, executed))
 }
 
-/// Run independent root steps concurrently. Their inputs cannot depend on another
-/// step, so each worker can resolve its own card reads; the caller feeds the
-/// outcomes back through the normal sequential post-processing (fallback, replan,
-/// checks). Used only for roots that no fallback chain needs, so a fallback that
-/// finds its inputs still behaves exactly as it did sequentially.
 fn prefetch_root_steps(
     store: Shared,
     task: Value,
@@ -1986,26 +2052,26 @@ pub fn execute_plan(
         .unwrap_or(6)
         .clamp(1, 32);
     let mut parallel_peak = 1usize;
-    let wave = if fallbacks.is_empty() && standby.is_empty() {
-        run_wave_plan(
-            store,
-            task,
-            &run_id,
-            &nodes,
-            plan,
-            &by_id,
-            &ordered,
-            &deps,
-            &mut rank,
-            parallel,
-        )
-    } else {
-        None
-    };
-    if let Some((wave_evidence, wave_failed, wave_peak)) = wave {
+    let wave = run_wave_plan(
+        store,
+        task,
+        &run_id,
+        &nodes,
+        plan,
+        &by_id,
+        &ordered,
+        &deps,
+        &fallbacks,
+        &standby,
+        &fallback_uses,
+        &mut rank,
+        parallel,
+    );
+    if let Some((wave_evidence, wave_failed, wave_peak, wave_executed)) = wave {
         evidence = wave_evidence;
         failed = wave_failed;
         parallel_peak = wave_peak;
+        executed = wave_executed;
     } else {
     // Roots of the plan (steps with no step inputs) can be read while another
     // root is still running. A root needed by a fallback chain is left to the
