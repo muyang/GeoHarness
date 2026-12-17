@@ -21,7 +21,9 @@ npm run fetch      # OSM, geoBoundaries, WorldPop crop, Sentinel-1 flood layer â
 ## Run
 
 ```bash
-npm run dev        # GeoNexus registry :8790 + GeoNodes :8791/:8792 + API :8787 + Vite on http://100.83.183.86:8188
+HOST=127.0.0.1 npm run dev   # registry :8790, GeoNodes :8791/:8792, API :8787, Vite :8188 (HOST must be this machine's address)
+npm run build      # production web bundle in dist/ (serve with Nginx; see docs/DEPLOYMENT.md)
+npm run start      # API only (server/index.ts), used by the systemd reference unit
 npm test           # validator, planner and (with nodes running) GeoNode integration tests
 npm run schemas    # export the zod specs to schemas/*.schema.json
 npm run bench      # complex-task benchmark against a running API (see below)
