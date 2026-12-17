@@ -3832,6 +3832,63 @@ async fn autogis_status_says_when_there_is_no_bridge_and_only_admins_set_the_tok
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+/// A slow node that records how many card reads are in flight at once.
+async fn mock_slow_node() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use axum::routing::post;
+    use axum::Json;
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let active_in = active.clone();
+    let peak_in = peak.clone();
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| {
+            let active = active_in.clone();
+            let peak = peak_in.clone();
+            async move {
+                let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+                let inputs = body.pointer("/params/params/inputs").cloned().unwrap_or(serde_json::json!({}));
+                if skill == "layer.get" || skill == "compose" {
+                    let now = active.fetch_add(1, Ordering::Relaxed) + 1;
+                    peak.fetch_max(now, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    active.fetch_sub(1, Ordering::Relaxed);
+                }
+                if skill == "layer.get" {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "features": { "path": "/tmp/mock-layer.geojson", "kind": "vector", "crs": "EPSG:4326", "summary": "mock layer", "count": 2 }
+                        } } }
+                    }));
+                }
+                if skill == "compose" && inputs.pointer("/features/path").is_some() {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "composite": { "path": "/tmp/mock-composite.geojson", "kind": "vector", "summary": "mock composite" }
+                        } } }
+                    }));
+                }
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": 2003, "message": "compose needs inputs.features.path" }
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), peak)
+}
+
 /// A node where the primary card fails its read and the alternative card
 /// returns data. Used to exercise run-time replanning end to end.
 async fn mock_failover_node() -> String {
@@ -3936,6 +3993,59 @@ async fn mock_reader_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serd
 // The run handler executes a node call synchronously, so the mock node needs
 // another worker thread to answer on — the default single-thread test runtime
 // would hold it until the 60 s read timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_root_steps_read_concurrently() {
+    let _guard = lock_secrets();
+    let (url, peak) = mock_slow_node().await;
+    let _peers = set_peers(format!("mock={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:data/mock-slow", "version": "1.0.0", "type": "data", "source": "local",
+            "discoverable": { "name": { "en": "Mock slow layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/slow-compose", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/compose" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "composite", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let task = serde_json::json!({
+        "id": "t_parallel", "utterance": "compose twice",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let step = |id: &str| serde_json::json!({
+        "id": id, "cardId": "gc:operator/slow-compose", "inputs": { "features": "card:gc:data/mock-slow" }, "params": {}
+    });
+    let plan = serde_json::json!({
+        "id": "p_parallel", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [step("s1"), step("s2")]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, true, "{}", run["timing"]);
+    assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "the node saw only sequential reads");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_data_read_is_replanned_with_an_alternative_source() {
     let _guard = lock_secrets();

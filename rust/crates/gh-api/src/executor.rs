@@ -1599,6 +1599,71 @@ fn standby_steps(
         .collect()
 }
 
+/// Run independent root steps concurrently. Their inputs cannot depend on another
+/// step, so each worker can resolve its own card reads; the caller feeds the
+/// outcomes back through the normal sequential post-processing (fallback, replan,
+/// checks). Used only for roots that no fallback chain needs, so a fallback that
+/// finds its inputs still behaves exactly as it did sequentially.
+fn prefetch_root_steps(
+    store: Shared,
+    task: Value,
+    run_id: String,
+    nodes: Vec<String>,
+    steps: Vec<Value>,
+    workers: usize,
+) -> (std::collections::HashMap<String, StepOutcome>, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let queue = Arc::new(Mutex::new(steps.into_iter().collect::<std::collections::VecDeque<_>>()));
+    let results = Arc::new(Mutex::new(Vec::<(String, StepOutcome)>::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let worker_count = workers.min(queue.lock().map(|q| q.len()).unwrap_or(0)).max(1);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let results = Arc::clone(&results);
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            let store = store.clone();
+            let task = task.clone();
+            let run_id = run_id.clone();
+            let nodes = nodes.clone();
+            scope.spawn(move || {
+                loop {
+                    let next = {
+                        let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        q.pop_front()
+                    };
+                    let Some(step) = next else { break };
+                    let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    let now = active.fetch_add(1, Ordering::Relaxed) + 1;
+                    peak.fetch_max(now, Ordering::Relaxed);
+                    // A root step has no step inputs, so it never needs the
+                    // results map; an empty map keeps this independent of order.
+                    let produced: std::collections::HashMap<String, Map<String, Value>> =
+                        std::collections::HashMap::new();
+                    let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced);
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    results.lock().unwrap_or_else(|e| e.into_inner()).push((id, outcome));
+                }
+            });
+        }
+    });
+
+    let mut map = std::collections::HashMap::new();
+    let collected = {
+        let mut guard = results.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for (id, outcome) in collected {
+        map.insert(id, outcome);
+    }
+    (map, peak.load(Ordering::Relaxed))
+}
+
 /// `executePlan()`: run every step, then record the run.
 pub fn execute_plan(
     store: &Shared,
@@ -1665,6 +1730,53 @@ pub fn execute_plan(
     let mut executed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut failed = false;
 
+    // Roots of the plan (steps with no step inputs) can be read while another
+    // root is still running. A root needed by a fallback chain is left to the
+    // sequential path below: the fallback expects to produce it itself if the
+    // main path did not.
+    let fallback_need: std::collections::HashSet<String> = fallbacks
+        .values()
+        .filter_map(|f| f.get("use").and_then(Value::as_str))
+        .flat_map(|use_id| dependency_closure(&[use_id.to_string()], &deps))
+        .collect();
+    let parallel = std::env::var("GH_RUN_PARALLEL")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(6)
+        .clamp(1, 32);
+    let root_steps: Vec<Value> = ordered
+        .iter()
+        .filter(|id| {
+            !standby.contains(*id)
+                && deps.get(*id).map(Vec::is_empty).unwrap_or(true)
+                && !fallback_need.contains(*id)
+        })
+        .filter_map(|id| {
+            let step = by_id.get(id)?.clone();
+            // A workspace card must pass the loan check before it runs; leave
+            // those roots to the guarded sequential path.
+            let private = step
+                .get("cardId")
+                .and_then(Value::as_str)
+                .and_then(|card_id| card_by_id(store, card_id))
+                .map(|card| card.pointer("/extensions/workspace").is_some())
+                .unwrap_or(false);
+            (!private).then_some(step)
+        })
+        .collect();
+    let (mut prefetched, parallel_peak) = if parallel > 1 && root_steps.len() > 1 {
+        prefetch_root_steps(
+            store.clone(),
+            task.clone(),
+            run_id.clone(),
+            nodes.clone(),
+            root_steps,
+            parallel,
+        )
+    } else {
+        (std::collections::HashMap::new(), 1)
+    };
+
     for id in ordered.iter().filter(|id| !standby.contains(*id)) {
         if executed.contains(id) {
             continue;
@@ -1704,7 +1816,9 @@ pub fn execute_plan(
                 }
             }
         }
-        let mut outcome = run_step(store, step, task, &run_id, &nodes, &produced);
+        let mut outcome = prefetched
+            .remove(id)
+            .unwrap_or_else(|| run_step(store, step, task, &run_id, &nodes, &produced));
         let mut replaced_by: Option<String> = None;
         if let Some(f) = fallbacks.get(id) {
             if fallback_is_due(f, &outcome) {
@@ -1838,7 +1952,7 @@ pub fn execute_plan(
         "evidence": evidence,
         "acceptance": acceptance,
         "failure": if failed { json!("execution_failed") } else { Value::Null },
-        "timing": { "wallMs": wall_ms, "workMs": wall_ms, "criticalPath": ordered, "criticalMs": wall_ms, "parallel": 1 },
+        "timing": { "wallMs": wall_ms, "workMs": wall_ms, "criticalPath": ordered, "criticalMs": wall_ms, "parallel": parallel_peak },
         "userId": user.id,
         "projectId": project.id,
         "sessionId": session,
