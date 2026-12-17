@@ -2,6 +2,8 @@
 
 GeoHarness is a decentralized platform for collaborating on geospatial data and models. It is built on GeoNexus-SDK 1.2.0 (github.com/muyang/GeoNexus-SDK) and follows `GeoHarness-Design-EN.docx`.
 
+> **Delivery baseline (2026-12-17).** The supported implementation is the TypeScript API (`server/`) plus the React app; `npm run dev` starts that stack. The Rust port under `rust/` is an experimental rewrite (303 tests passing; parity gaps in `rust/PORT-STATUS.md`) and is **not** part of the supported delivery. Scope, test/benchmark evidence and remaining gaps: [docs/DELIVERY.md](docs/DELIVERY.md). Deployment and operations: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Setup
 
 ```bash

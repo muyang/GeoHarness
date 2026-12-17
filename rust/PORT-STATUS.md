@@ -1,5 +1,7 @@
 # GeoHarness Rust port — status
 
+> **Status: experimental parallel rewrite — not part of the supported GeoHarness delivery.** The supported server is the TypeScript one in `server/` (see `docs/DELIVERY.md`). The Rust port passes its test suite and keeps wire compatibility, but the parity gaps below are open; do not deploy it as the main server until they are closed.
+
 Scope: the **server and domain layer** are being ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
 are untouched, and the wire format (cookie name, ids, ISO timestamps, error

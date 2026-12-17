@@ -1,0 +1,19 @@
+# Reference unit — the supported TypeScript API (server/index.ts). The React UI is static
+# (npm run build → dist/) and is served by Nginx (see deploy/nginx-geoharness.conf).
+[Unit]
+Description=GeoHarness API
+After=network-online.target geoharness-nodes.service
+Wants=geoharness-nodes.service
+
+[Service]
+Type=simple
+User=geoharness
+WorkingDirectory=/opt/geoharness
+EnvironmentFile=/etc/geoharness/geoharness.env
+ExecStart=/usr/bin/env npm run start
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

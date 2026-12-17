@@ -1,0 +1,21 @@
+# Reference unit — local registry + gh-data-01 + gh-compute-01 (+ OGE bridge if configured).
+# Install: copy to /etc/systemd/system, adjust paths/user, then:
+#   systemctl daemon-reload && systemctl enable --now geoharness-nodes
+[Unit]
+Description=GeoHarness GeoNodes (GeoNexus-SDK 1.2.0)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=geoharness
+WorkingDirectory=/opt/geoharness
+EnvironmentFile=/etc/geoharness/geoharness.env
+ExecStart=/usr/bin/env npm run nodes
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+# Ensure ./data and the config directories are writable by this user.
+
+[Install]
+WantedBy=multi-user.target
