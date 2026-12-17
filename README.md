@@ -2,12 +2,13 @@
 
 GeoHarness is a decentralized platform for collaborating on geospatial data and models. It is built on GeoNexus-SDK 1.2.0 (github.com/muyang/GeoNexus-SDK) and follows `GeoHarness-Design-EN.docx`.
 
-> **Delivery baseline (2026-12-17).** The supported implementation is the TypeScript API (`server/`) plus the React app; `npm run dev` starts that stack. The Rust port under `rust/` is an experimental rewrite (303 tests passing; parity gaps in `rust/PORT-STATUS.md`) and is **not** part of the supported delivery. Scope, test/benchmark evidence and remaining gaps: [docs/DELIVERY.md](docs/DELIVERY.md). Deployment and operations: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+> **Delivery baseline (2026-12-17).** The supported server is the **Rust** implementation (`rust/`, cargo) with the React app and the Python GeoNodes. `npm run dev` builds and runs it; a Rust toolchain (cargo) is required. The TypeScript server (`server/`) is kept as the reference implementation — use `npm run dev:ts` / `npm run start:ts` for it. Scope, verification, benchmark results and open parity gaps: [docs/DELIVERY.md](docs/DELIVERY.md); deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Current gaps:** the Rust planner does not yet understand rate/change/trend/multi-criteria questions at TypeScript parity (plan-only discovery 15/30 vs 24/30) and a local execution spot check failed in node data handoff; the TypeScript reference is available with `npm run dev:ts`.
 
 ## Setup
 
 ```bash
 npm install
+# Rust baseline: install a current stable toolchain (cargo); `npm run dev` builds it.
 python3.12 -m venv .venv
 # GeoNexus-SDK 1.2.0 ships as two distributions built from one tree (geonexus-core + geonexus-sdk); both are pinned to one commit.
 SDK=git+https://github.com/muyang/GeoNexus-SDK.git@4f8b760a9afaba6c4f5d7de75397e3c71eef576c
@@ -21,16 +22,20 @@ npm run fetch      # OSM, geoBoundaries, WorldPop crop, Sentinel-1 flood layer �
 ## Run
 
 ```bash
-HOST=127.0.0.1 npm run dev   # registry :8790, GeoNodes :8791/:8792, API :8787, Vite :8188 (HOST must be this machine's address)
+HOST=127.0.0.1 npm run dev   # builds + runs the Rust API, GeoNodes and Vite (:8787, :8790–:8793, :8188)
+npm run dev:ts     # the TypeScript reference server instead of Rust
 npm run build      # production web bundle in dist/ (serve with Nginx; see docs/DEPLOYMENT.md)
-npm run start      # API only (server/index.ts), used by the systemd reference unit
-npm test           # validator, planner and (with nodes running) GeoNode integration tests
+npm run build:rust # release binary: rust/target/release/geoharness
+npm run start      # release Rust API only (used by the systemd reference unit)
+npm run start:ts   # TypeScript API only
+npm test           # reference server tests (validator, planner; with nodes up, GeoNode integration)
+cargo test --manifest-path rust/Cargo.toml --workspace   # Rust server/domain tests
 npm run schemas    # export the zod specs to schemas/*.schema.json
 npm run bench      # complex-task benchmark against a running API (see below)
 ```
 
 The first account created in the browser becomes the admin. Admins assign the reviewer role under *Project & team → All projects*.
-`HOST`, `PORT`, `API_PORT`, `GH_REGISTRY_URL` and `GH_REGISTRY_KEY` override the defaults.
+`HOST`, `API_PORT`, `GH_REGISTRY_URL`, `GH_REGISTRY_KEY`, `GH_STORE` and `GH_PEERS` control the stack. The dev script adds the local GeoNodes (`gh-data-01`, `gh-compute-01`) to `GH_PEERS`; a deployment that starts the binary itself must set `GH_PEERS` (see `deploy/geoharness.env.example`).
 
 ### Understanding questions: the model first, the platform as context and check
 
@@ -168,6 +173,7 @@ server/search      the one search and its providers (cards, gazetteer, knowledge
 server/kg          knowledge graph, GeoKG node client, links from knowledge to places
 server/routes-*.ts routes by feature (knowledge and search; collaboration); the rest in server/index.ts
 server/sdk         GeoNexus adapter (registry HTTP + GeoMCP JSON-RPC)
+rust/              the Rust server and domain layer (gh-core, gh-store, gh-api, gh-server) — the delivery baseline
 geonode/           Python GeoNodes on GeoNexus-SDK 1.2.0: launcher, skills, data fetcher
 geonode/local.py   connector for a local workspace (a folder on your computer, served as a private SDK node)
 web/               React + MapLibre app, i18n (en, zh-CN)

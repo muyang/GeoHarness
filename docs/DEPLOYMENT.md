@@ -1,13 +1,14 @@
 # GeoHarness deployment and operations
 
-Status: **reference runbook for a single-node, internal deployment**. The supported implementation is the
-TypeScript API (`server/index.ts`) and the React web app. The Rust port under `rust/` is experimental and not
-part of this deployment — see `docs/DELIVERY.md` and `rust/PORT-STATUS.md`.
+Status: **reference runbook for a single-node, internal deployment**. The supported server is the Rust
+implementation (`rust/`, built with cargo) and the React web app; the TypeScript server (`server/index.ts`)
+is the reference implementation and remains available with `npm run dev:ts`. See `docs/DELIVERY.md` for
+the verified baseline and the open parity gaps.
 
 ## 1. Topology
 
 ```
-Browser ──HTTPS──▶ Nginx ──/api/*──▶ GeoHarness API :8787  (TypeScript, tsx)
+Browser ──HTTPS──▶ Nginx ──/api/*──▶ GeoHarness API :8787  (Rust release binary)
                      │                    │  registry key / session store in data/
                      └── static dist/     │
                                           ├─ GeoNexus registry :8790
@@ -24,7 +25,9 @@ All Python GeoNodes are loopback-only. Only Nginx is exposed. Data stays in `dat
 
 ## 2. Prerequisites
 
-- Node.js 22 (the tree was verified with v22.22.1) and npm.
+- Node.js 22 (the tree was verified with v22.22.1), npm, and a current stable Rust toolchain (`cargo`,
+  `rustc`). `npm run dev` builds the Rust server on start; `npm run build:rust` builds the release binary
+  used by `npm run start`.
 - Python 3.12. The GeoNodes and Python-side checks need the SDK in a local venv:
   `python3.12 -m venv .venv` then install `geonexus-core[http]` and `geonexus-sdk[server,geo]` from the
   pinned SDK commit (see README → Setup), plus `pillow`.
@@ -40,12 +43,21 @@ All Python GeoNodes are loopback-only. Only Nginx is exposed. Data stays in `dat
 ```bash
 npm ci
 npm run build              # builds the React web app into dist/ (served by Nginx)
+npm run build:rust         # builds rust/target/release/geoharness (Rust server)
 npm run nodes              # registry :8790, gh-data-01 :8791, gh-compute-01 :8792, OGE bridge :8793
-npm run start              # API on API_HOST:API_PORT (default 127.0.0.1:8787)
+npm run start              # Rust API on API_HOST:API_PORT (default 127.0.0.1:8787)
 ```
 
-`npm run dev` is the development launcher (starts nodes, API with watch and Vite on HOST:8188). It is fine
-for a quick local demo, not for a service.
+`npm run dev` is the development launcher: it builds the debug Rust server, starts the nodes, waits for the
+registry, starts the API and runs Vite on HOST:8188. It is fine for a quick local demo, not for a service.
+`npm run dev:ts` runs the same nodes and Vite with the TypeScript reference server instead.
+
+The Rust server imports each node's catalogue at startup (`catalog.cards` or `geo.describe`). A cached
+catalogue under `data/cache/<node>-catalog.json` is used first so a restart does not wait on a slow peer;
+`POST /api/nodes/{id}/reload` forces a live import and refreshes that cache. A state file written by the
+TypeScript server is loaded directly: user/session keys use TypeScript's camelCase names, and missing seed
+cards are backfilled on load. Local GeoNodes are configured peers, not registry-discovered ones, so
+`GH_PEERS` must name them (the dev script and `deploy/geoharness.env.example` do).
 
 Copy `deploy/geoharness.env.example` to `/etc/geoharness/geoharness.env` and fill in at least
 `GH_REGISTRY_KEY` (the same random value for nodes and API) and `GH_PUBLIC_URL` (must be reachable by the
@@ -62,11 +74,13 @@ Environment variables used by the server (selected):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `API_HOST` / `API_PORT` | `127.0.0.1` / `8787` | API bind address/port |
+| `API_HOST` / `API_PORT` | `127.0.0.1` / `8787` | API bind address/port (the binary also accepts `HOST`/`PORT`) |
 | `GH_PUBLIC_URL` | `http://127.0.0.1:${API_PORT}` | public base for blob links handed to nodes |
-| `GH_REGISTRY_URL` | `http://127.0.0.1:8790` | registry the nodes use |
-| `GH_REGISTRY_KEY` | generated per `npm run dev` | write key for registry (same for nodes + API) |
-| `GH_STORE_FILE` | `data/store.json` | accounts/projects/conversations/jobs store |
+| `GH_REGISTRY_URL` | `http://127.0.0.1:8790` | registry the nodes use (card submission/review) |
+| `GH_REGISTRY_KEY` | generated per `npm run dev` | write key for registry; the local GeoNodes use it as their API key |
+| `GH_PEERS` | `ggpg,oge,geokg` | nodes whose catalogues are imported; add `gh-data-01`, `gh-compute-01` for local data/compute |
+| `GH_STORE` | `data/store.json` | accounts/projects/conversations/jobs store |
+| `GH_DATA_DIR` | `data` | run/cache/data root (peer catalogue cache lives under `data/cache`) |
 | `GH_WORKSPACE_DIR`, `GH_UPLOAD_DIR`, `GH_PUBLISHED_DIR`, `GH_MERGES_DIR` | under `data/` | files owned by projects and runs |
 | `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys |
 | `OGE_ACCOUNT_FILE` | `~/.config/geonexus/oge-account.json` | OGE account (0600) |
@@ -137,9 +151,9 @@ new host — the manifests still record what was used.
 
 1. Snapshot `data/` and configs (section 6).
 2. `git pull`; `npm ci`; if the SDK pin changed, reinstall both `geonexus-core` and `geonexus-sdk` in
-   `.venv` to the pinned commit; `npm run build`.
-3. Restart nodes, then API; run `npm test` (with nodes up) and `npm run typecheck`; check
-   `/api/health`.
+   `.venv` to the pinned commit; `npm run build`; `npm run build:rust`.
+3. Restart nodes, then API; run `cargo test --manifest-path rust/Cargo.toml --workspace`; optionally run
+   the reference checks `npm test` and `npm run typecheck`; check `/api/health`.
 4. Roll back by checking out the previous commit and restoring the data snapshot. Run records are
    immutable; a schema change should be announced in the release notes.
 
@@ -149,7 +163,10 @@ new host — the manifests still record what was used.
   `docs/DELIVERY.md`).
 - Scientific validity of a result is a human judgement; the platform records evidence, manifests and
   acceptance checks but does not certify correctness.
-- The test suite depends on running GeoNodes, the Python venv and external peers; a clean CI run should
-  provision them (see `docs/DELIVERY.md` → test baseline).
+- The Rust baseline's open parity gaps (task-interpretation quality, local raster adapter, board report
+  without a merge, guest-node persistence, placement details, storage quota) are listed in
+  `rust/PORT-STATUS.md` and `docs/DELIVERY.md`; the TypeScript reference server is available for comparison.
+- The test suites depend on running GeoNodes, the Python venv and external peers; a clean CI run should
+  provision them.
 - No high-availability, multi-replica store, automated backups, or production monitoring stack is
   included; the store is a local JSON file and the step cache is on local disk.

@@ -384,7 +384,7 @@ pub fn refine(store: &Shared, task: &mut Value, utterance: &str) -> Result<Vec<S
     let provider = llm::provider(&provider_id)
         .ok_or_else(|| format!("unknown provider {provider_id}"))?;
     let model = llm::model_of(store, provider);
-    let goals = candidate_goals(store, 60);
+    let goals = candidate_goals(store, 400);
     let id_list: Vec<String> = goals.iter().map(|(id, _)| id.clone()).collect();
     let experts = candidate_experts(store);
     let expert_ids: Vec<String> = experts.iter().map(|(id, _)| id.clone()).collect();
@@ -472,7 +472,7 @@ mod tests {
             std::path::PathBuf::from("/tmp/nonexistent-interpret-test.json"),
         );
         let store = std::sync::Arc::new(store);
-        let goals = candidate_goals(&store, 200);
+        let goals = candidate_goals(&store, 400);
         assert!(
             goals.iter().any(|(id, _)| id == "composite.score"),
             "the static goal catalogue must be visible to the model: {}",

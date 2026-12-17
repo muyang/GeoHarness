@@ -1,19 +1,36 @@
 # GeoHarness Rust port — status
 
-> **Status: experimental parallel rewrite — not part of the supported GeoHarness delivery.** The supported server is the TypeScript one in `server/` (see `docs/DELIVERY.md`). The Rust port passes its test suite and keeps wire compatibility, but the parity gaps below are open; do not deploy it as the main server until they are closed.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Do not claim parity for the composite-question path yet.
 
-Scope: the **server and domain layer** are being ported to Rust (`gh-core`,
+Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
 are untouched, and the wire format (cookie name, ids, ISO timestamps, error
 envelopes) stays compatible with the TypeScript server.
 
-Run: `scripts/dev-rust.sh` from `GeoHarness_Collab/` starts the API on 8787 and
-Vite on 8188. On this machine the linker is broken (`xcrun` / SDK); builds need
-the `-C linker=…ld-wrapper.sh -C link-arg=-syslibroot …` flags described in the
-script's history.
+Run: `npm run dev` (Rust by default; builds with cargo, starts nodes, API, Vite).
+`npm run dev:ts` is the TypeScript reference. `scripts/dev-rust.sh` is a
+compatibility wrapper for `dev.mjs`. On this machine the linker is broken
+(`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
+`scripts/dev.mjs` adds when it finds the wrapper.
 
 Tests: **303 passing** — 60 `gh-core`, 107 `gh-api` lib + 123 `gh-api` HTTP +
-4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-16).
+4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-17). The
+storage and quota code is not yet covered by dedicated integration tests.
+
+## Catalogue and state migration
+
+- Start-up imports each configured peer's catalogue in the background; the
+  cache at `data/cache/<node>-catalog.json` is read first, live imports refresh
+  it, and `POST /api/nodes/{id}/reload` forces a live import. The dev script and
+  `deploy/geoharness.env.example` put the local GeoNodes in `GH_PEERS`.
+- The importer skips the built-in GeoNodes' generic `skill` cards: importing
+  them shadowed `gc:skill/uncertainty-note` and added 26 duplicate skills. With
+  that fix the catalogue matches the TS server's.
+- A state file written by the TypeScript server is loaded: `passwordHash`,
+  `createdAt`, `userCards` are accepted, and missing seed cards are backfilled.
+  Users, projects, settings, sessions were verified against one live store.
+- `/api/health` reports real LLM availability, and `GH_NODES`/`GH_PEERS` node
+  keys for the local nodes fall back to `GH_REGISTRY_KEY`.
 
 ## Ported
 
@@ -39,28 +56,32 @@ Tests: **303 passing** — 60 `gh-core`, 107 `gh-api` lib + 123 `gh-api` HTTP +
 
 ## Known gaps — stated, not hidden
 
-1. **The local adapter reads GeoJSON only** and only in WGS84; a raster upload
-   (or a result that is not GeoJSON) is still refused with a reason.
-2. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
-   not survive a restart; the connector/py geonode re-registers itself.
-3. **Placement approximations**: a `once` grant's use is not recorded by the
+1. **Task interpretation / composite planning is not at parity (largest gap).** The rules parser lacks
+   TypeScript's rate/ratio/change/trend/multi-criteria derivation; the LLM path only refines a rules task
+   with a shorter prompt instead of running the TypeScript model-first interpreter. The 30-case benchmark
+   shows the gap (see `docs/DELIVERY.md`): e.g. "Hospitals per 100,000 people by district in Wuhan" is read
+   as `indicator.population` instead of `composite.ratio`, and "武汉各区2010至2020年人口变化" as population
+   instead of `composite.change`. Use `npm run dev:ts` until this is ported.
+2. **The local adapter reads GeoJSON only** (and only WGS84); a raster upload or a
+   result that is not GeoJSON is refused with a reason.
+3. **Guest nodes are in memory** (endpoint + key registered at runtime) and do
+   not survive a restart; the connector/geonode re-registers itself.
+4. **Placement approximations**: a `once` grant's use is not recorded by the
    checklist; a node's own restricted output decides "kept" by counting
    downstream references rather than the TS engine's consumer rule.
-4. **Board report** only reports a merged version; the TS server can build one
+5. **Board report** only reports a merged version; the TS server can build one
    from the parts' runs without a merge.
-5. **Board `run`/`accept`** are implemented but not covered end-to-end by tests:
-   the fixture's plan does not validate against its task, so the run stops at
-   "its plan has errors" before the executor.
-6. **Quotas are reported, not enforced.** `/api/me/usage` shows plans and use;
-   no `runsPerDay` enforcement anywhere.
-7. **Registry submission** is not wired: pre-release/submit answer "no registry
-   is configured in this deployment" instead of pretending.
+6. **Board `run`/`accept`** are implemented but not covered end-to-end by tests:
+   the fixture's plan does not validate against its task.
+7. **Storage quota is not enforced.** Runs/day and concurrent-job limits are
+   enforced for plans and projects; the TS `checkStorage` path is not ported.
 8. **AutoGIS** is a Python bridge (outside this crate): GeoMCP → `/v1/jobs`;
    platform data → AutoGIS goes through `/v1/datasets`, reading the step's local
    path or inline `preview.geojson` when the path is on the node's own disk.
-9. **Frontend fixes made along the way**: runs link in the sidebar, the
-    labelled chat-restore button, the dev-only map handle, card-page guards for
-    missing optional fields, result map framing.
+   OGE data movement to OGE (upload) is still not implemented.
+9. **Registry write and quota paths** are implemented but lack dedicated
+   integration tests; the store migration was verified on one live store, not
+   every historical shape.
 
 ## Import & reload timing (measured)
 
@@ -77,6 +98,10 @@ Tests: **303 passing** — 60 `gh-core`, 107 `gh-api` lib + 123 `gh-api` HTTP +
 - `POST /api/runs/{id}/publish` here accepts `succeeded | accepted` (the TS
   server required `accepted`); the looser rule is deliberate but worth
   reconciling.
+- Do not import the built-in nodes' generic `skill` cards (see "Catalogue and
+  state migration"); they shadow the seed skill card.
+- The Rust baseline's benchmark is plan-only so far; see `docs/DELIVERY.md` for
+  the numbers and the comparison with the TypeScript reference.
 - Card ids include a slash (`gc:data/…`) and must be percent-encoded in URLs;
   an unencoded slash falls through to the 501 fallback and looks like a missing
   feature.

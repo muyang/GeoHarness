@@ -1,6 +1,8 @@
-// Runs the GeoNexus registry + GeoNodes (Python, GeoNexus-SDK 1.2.0), the API (restarts on change)
-// and the Vite dev server (hot module replacement) together.
-import { spawn } from 'node:child_process';
+// Runs the GeoNexus registry + GeoNodes (Python, GeoNexus-SDK 1.2.0), the API
+// (the Rust server by default; GH_SERVER=ts keeps the TypeScript reference
+// server) and the Vite dev server together.
+import { spawn, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { existsSync, readFileSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
@@ -77,7 +79,62 @@ fetch(`${GEOKG_URL}/health`, { signal: AbortSignal.timeout(2000) }).then(
     console.log(`[dev] started geokg at ${GEOKG_URL}`);
   },
 );
-procs.push(spawn('npx', ['tsx', 'watch', '--clear-screen=false', 'server/index.ts'], { stdio: 'inherit' }));
+// The API: the Rust server (supported baseline) unless GH_SERVER=ts. The Rust
+// server reads its catalogue peers from GH_PEERS; include the local GeoNodes so
+// the marketplace and the executor see the same cards as the TypeScript server.
+const USE_TS = process.env.GH_SERVER === 'ts';
+const API_HOST = process.env.API_HOST ?? '127.0.0.1';
+const API_PORT = process.env.API_PORT ?? '8787';
+const REGISTRY_PORT = process.env.GH_REGISTRY_PORT ?? '8790';
+if (!USE_TS) {
+  const cargo = existsSync(`${homedir()}/.cargo/bin/cargo`) ? `${homedir()}/.cargo/bin/cargo` : 'cargo';
+  const sdk = '/Volumes/mac/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk';
+  const wrapper = ['.rust-toolchain/ld-wrapper.sh', '../.rust-toolchain/ld-wrapper.sh']
+    .map((candidate) => resolve(candidate))
+    .find((candidate) => existsSync(candidate));
+  const buildEnv = { ...process.env };
+  if (wrapper && existsSync(sdk)) {
+    buildEnv.RUSTFLAGS = `-C linker=${wrapper} -C link-arg=-syslibroot -C link-arg=${sdk} -C link-arg=-platform_version -C link-arg=macos -C link-arg=10.12 -C link-arg=15.5`;
+  }
+  console.log('[dev] building the Rust server...');
+  const build = spawnSync(cargo, ['build', '--manifest-path', 'rust/Cargo.toml', '-p', 'gh-server'], { stdio: 'inherit', env: buildEnv });
+  if (build.error || build.status !== 0) {
+    console.error('[dev] Rust build failed (install cargo, or set GH_SERVER=ts for the TypeScript reference server)');
+    for (const p of procs) p.kill('SIGTERM');
+    process.exit(1);
+  }
+  if (py) {
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${REGISTRY_PORT}/health`, { signal: AbortSignal.timeout(1000) });
+        if (r.ok) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  const peers = process.env.GH_PEERS ?? [
+    'gh-data-01=http://127.0.0.1:8791',
+    'gh-compute-01=http://127.0.0.1:8792',
+    `oge=${process.env.OGE_BRIDGE_URL ?? 'http://127.0.0.1:8793'}`,
+    `ggpg=${process.env.GGPG_NODE_URL ?? 'http://100.83.183.86:9861'}`,
+    `geokg=${process.env.GEOKG_NODE_URL ?? 'http://100.83.183.86:9871'}`,
+  ].join(',');
+  const api = spawn('rust/target/debug/geoharness', [], {
+    stdio: 'inherit',
+    env: {
+      ...buildEnv,
+      PORT: String(API_PORT),
+      HOST: API_HOST,
+      GH_REGISTRY_URL: process.env.GH_REGISTRY_URL ?? `http://127.0.0.1:${REGISTRY_PORT}`,
+      GH_PUBLIC_URL: process.env.GH_PUBLIC_URL ?? `http://${API_HOST}:${API_PORT}`,
+      GH_STORE: process.env.GH_STORE ?? './data/store.json',
+      GH_PEERS: peers,
+    },
+  });
+  procs.push(api);
+} else {
+  procs.push(spawn('npx', ['tsx', 'watch', '--clear-screen=false', 'server/index.ts'], { stdio: 'inherit' }));
+}
 procs.push(spawn('npx', ['vite'], { stdio: 'inherit' }));
 
 const stop = () => { for (const p of procs) p.kill('SIGTERM'); process.exit(0); };

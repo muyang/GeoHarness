@@ -1019,6 +1019,9 @@ pub fn run_parts(
     if parts.is_empty() {
         return Err(ApiError::new(409, "every part is done, running, or claimed by someone else"));
     }
+    // The board starts one run per part; the account's plan limit applies here
+    // just as it does on a plain run (the TypeScript route calls checkCompute).
+    crate::check_compute(store, user, parts.len())?;
     let job_id = gh_core::new_id("job");
     let mut items = Vec::new();
     let mut updates: Vec<(String, Option<String>, String)> = Vec::new();

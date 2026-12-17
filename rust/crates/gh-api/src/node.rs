@@ -127,6 +127,16 @@ pub fn key_for(id: &str) -> Option<String> {
             return Some(key.trim().to_string());
         }
     }
+    // GeoHarness's own two nodes share the registry write key (geode/main.py
+    // passes `GH_REGISTRY_KEY` as their API key). A deployment that only sets
+    // that variable must still reach them.
+    if matches!(id, "gh-data-01" | "gh-compute-01") {
+        if let Ok(key) = std::env::var("GH_REGISTRY_KEY") {
+            if !key.trim().is_empty() {
+                return Some(key.trim().to_string());
+            }
+        }
+    }
     let home = std::env::var("HOME").ok()?;
     std::fs::read_to_string(format!("{home}/.config/geonexus/{id}.key"))
         .ok()
@@ -391,13 +401,77 @@ pub fn sdk_id(card_id: &str) -> String {
     )
 }
 
-/// Import the cards a peer publishes (`catalog.cards`).
+fn cache_path(node_id: &str) -> std::path::PathBuf {
+    let base = std::env::var("GH_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("data"));
+    base.join("cache").join(format!("{node_id}-catalog.json"))
+}
+
+fn read_cached_cards(node_id: &str) -> Option<Vec<Value>> {
+    let text = std::fs::read_to_string(cache_path(node_id)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    Some(value.get("cards")?.as_array()?.clone())
+}
+
+fn write_cached_cards(node_id: &str, cards: &[Value]) {
+    let path = cache_path(node_id);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let value = serde_json::json!({ "node": node_id, "cards": cards });
+    if let Ok(text) = serde_json::to_string(&value) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn merge_cards(store: &Shared, cards: &[Value]) -> Result<usize, String> {
+    let mut state = store.lock();
+    let mut imported = 0usize;
+    for card in cards {
+        let Some(id) = card.get("id").and_then(Value::as_str) else { continue };
+        match state.cards.iter().position(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
+            Some(index) => state.cards[index] = card.clone(),
+            None => state.cards.push(card.clone()),
+        }
+        imported += 1;
+    }
+    store.save(&state).map_err(|e| e.to_string())?;
+    Ok(imported)
+}
+
+/// Import a peer's catalogue. A cached catalogue (the TypeScript server's last
+/// good one, under `data/cache/`) is used first so a restart does not wait on a
+/// slow peer; `import_catalog_live` is the explicit refresh path (the node reload
+/// endpoint).
+pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
+    if let Some(mut cards) = read_cached_cards(&node.id) {
+        cards.retain(|card| !skip_built_in_skill(&node.id, card));
+        let imported = merge_cards(store, &cards)?;
+        return Ok(serde_json::json!({
+            "node": node.id, "imported": imported, "rejected": [], "via": "cache"
+        }));
+    }
+    import_catalog_live(store, node)
+}
+
+/// The built-in local GeoNodes publish their operator catalogue as generic
+/// `skill` cards. The TypeScript server imports them through the registry as
+/// operators, and it keeps its own `gc:skill/uncertainty-note` (with its public
+/// `report.uncertainty` output). Importing these skill cards would shadow that
+/// card with a generic output and add duplicate skills to the catalogue.
+fn skip_built_in_skill(node_id: &str, raw: &Value) -> bool {
+    matches!(node_id, "gh-data-01" | "gh-compute-01")
+        && raw.get("type").and_then(Value::as_str) == Some("skill")
+}
+
+/// Import the cards a peer publishes (`catalog.cards`) from the live node.
 ///
 /// A peer may only publish cards bound to itself: anything pointing at another
 /// node is rejected rather than trusted, which is what keeps one node from
 /// speaking for another. Cards replace an existing card with the same id, so a
 /// re-import is a refresh, not a duplicate.
-pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
+pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String> {
     let call = execute(node, serde_json::json!({ "skill": "catalog.cards", "params": {} }));
     if !call.ok {
         // A node that serves a public `geo.describe` but refuses the keyed
@@ -416,6 +490,9 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
         let mut imported = 0usize;
         let mut rejected: Vec<String> = Vec::new();
         for raw in &cards {
+            if skip_built_in_skill(&node.id, raw) {
+                continue;
+            }
             match from_geonode_card(raw, node).map(with_defaults) {
                 Some(card) => {
                     let id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -438,7 +515,19 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
                 ),
             }
         }
+        let cached: Vec<Value> = state
+            .cards
+            .iter()
+            .filter(|card| {
+                card.pointer("/invocable/binding/uri")
+                    .and_then(Value::as_str)
+                    .map(|uri| uri.starts_with(&format!("geomcp://{}/", node.id)))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
         store.save(&state).map_err(|e| e.to_string())?;
+        write_cached_cards(&node.id, &cached);
         return Ok(serde_json::json!({ "node": node.id, "imported": imported, "rejected": rejected, "via": "geo.describe" }));
     }
     // A node returns its catalogue inside the execute envelope: `outputs.cards`
@@ -458,6 +547,9 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
 
     let mut state = store.lock();
     for raw in cards {
+        if skip_built_in_skill(&node.id, &raw) {
+            continue;
+        }
         let id = raw
             .get("id")
             .and_then(Value::as_str)
@@ -495,7 +587,19 @@ pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
         }
         imported += 1;
     }
+    let cached: Vec<Value> = state
+        .cards
+        .iter()
+        .filter(|card| {
+            card.pointer("/invocable/binding/uri")
+                .and_then(Value::as_str)
+                .map(|uri| uri.starts_with(&format!("geomcp://{}/", node.id)))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
     store.save(&state).map_err(|e| e.to_string())?;
+    write_cached_cards(&node.id, &cached);
     Ok(serde_json::json!({
         "node": node.id,
         "imported": imported,

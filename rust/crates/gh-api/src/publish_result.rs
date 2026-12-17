@@ -313,6 +313,10 @@ pub fn publish(
         "level": 2,
     });
     let id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let registry = match crate::registry::submit_for_review(&card) {
+        Ok(_) => "pending in the GeoNexus registry".to_string(),
+        Err(error) => format!("registry not reachable ({error}); the card waits in GeoHarness's review queue"),
+    };
     let mut state = store.lock();
     state.user_cards.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
     state.user_cards.push(card.clone());
@@ -326,7 +330,7 @@ pub fn publish(
     store.save(&state)?;
     Ok(json!({
         "card": card,
-        "registry": "pending review in GeoHarness's review queue (no registry is configured in this deployment)",
+        "registry": registry,
         "warnings": warnings,
     }))
 }

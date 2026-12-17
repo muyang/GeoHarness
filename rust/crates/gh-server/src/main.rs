@@ -18,12 +18,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = SharedState::load(path.clone())?;
     tracing::info!(store = %path.display(), "state loaded");
 
+    // Import each configured node's catalogue at startup, like the TypeScript
+    // server's loadPeerCatalogs(). A large peer (GGPG) takes tens of seconds;
+    // imports run in the background so the API is reachable while they finish.
+    // GH_NO_PEER_IMPORT=1 skips this (tests, a read-only maintenance boot).
+    if std::env::var("GH_NO_PEER_IMPORT").ok().as_deref() != Some("1") {
+        let import_store = store.clone();
+        tokio::spawn(async move {
+            for peer in gh_api::node::configured() {
+                let id = peer.id.clone();
+                let s = import_store.clone();
+                tokio::spawn(async move {
+                    let result =
+                        tokio::task::spawn_blocking(move || gh_api::node::import_catalog(&s, &peer))
+                            .await;
+                    match result {
+                        Ok(Ok(report)) => tracing::info!(node = %id, "peer catalogue imported: {}", report),
+                        Ok(Err(error)) => tracing::warn!(node = %id, "peer catalogue not imported: {error}"),
+                        Err(_) => tracing::warn!(node = %id, "peer catalogue import task failed"),
+                    }
+                });
+            }
+        });
+    }
     let app = app(store);
-    let host: std::net::IpAddr = std::env::var("HOST")
+    // API_HOST/API_PORT are accepted for compatibility with the deployment
+    // files; HOST/PORT remain the direct names.
+    let host: std::net::IpAddr = std::env::var("API_HOST")
+        .or_else(|_| std::env::var("HOST"))
         .unwrap_or_else(|_| "127.0.0.1".into())
         .parse()?;
-    let port: u16 = std::env::var("PORT")
+    let port: u16 = std::env::var("API_PORT")
         .ok()
+        .or_else(|| std::env::var("PORT").ok())
         .and_then(|p| p.parse().ok())
         .unwrap_or(8765);
     let addr = SocketAddr::new(host, port);

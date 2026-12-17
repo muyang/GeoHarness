@@ -18,6 +18,7 @@ pub mod kg;
 pub mod llm;
 pub mod knowledge;
 pub mod node;
+pub mod registry;
 pub mod places;
 pub mod plan_llm;
 pub mod planner;
@@ -209,12 +210,17 @@ async fn health(State(store): State<Shared>) -> Json<Value> {
         let state = store.lock();
         (state.users.len(), state.cards.len())
     };
+    let llm_available = crate::llm::enabled(&store)
+        && crate::llm::active_provider_id(&store)
+            .and_then(|id| crate::llm::provider(&id))
+            .map(|p| crate::llm::configured(&store, p))
+            .unwrap_or(false);
     Json(json!({
         "ok": true,
         "geocard": "rust",
         "adapter": std::env::var("GH_ADAPTER").unwrap_or_else(|_| "local".into()),
         "registry": { "users": users, "cards": cards },
-        "llm": false,
+        "llm": llm_available,
         "area": std::env::var("GH_AREA").unwrap_or_else(|_| "wuhan".into()),
     }))
 }
@@ -586,7 +592,7 @@ async fn reload_node(
     let started = std::time::Instant::now();
     let outcome = tokio::task::spawn_blocking({
         let store = store.clone();
-        move || node::import_catalog(&store, &peer)
+        move || node::import_catalog_live(&store, &peer)
     })
     .await
     .map_err(|_| ApiError::new(500, "import task failed"))?;
@@ -1224,6 +1230,7 @@ async fn create_run(
     if plan.get("steps").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) {
         return Err(ApiError::bad_request("plan has no steps"));
     }
+    check_quota(&store, &user, &project, 1)?;
     let session = body.get("sessionId").and_then(Value::as_str);
     let run = executor::execute_plan(&store, &plan, &task, &user, &project, session)
         .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?;
@@ -2708,6 +2715,120 @@ fn plan_limits(tier: &str) -> Value {
         _ => json!({ "storageMB": 1024, "cloudWorkspaces": 2, "localWorkspaces": 2, "runsPerDay": 50, "concurrentJobs": 1, "parallelItems": 2, "retentionDays": 30, "uploadMB": 30, "projectMembers": 3 }),
     }
 }
+/// English plan name, as the TypeScript plan limits print it.
+fn plan_name(tier: &str) -> &'static str {
+    match tier {
+        "pro" => "Pro",
+        "team" => "Team",
+        _ => "Free",
+    }
+}
+
+fn runs_today_for_user(state: &gh_store::State, user_id: &str, since: i64) -> usize {
+    state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter(|r| r.get("userId").and_then(Value::as_str) == Some(user_id))
+                .filter(|r| r.get("createdAt").and_then(Value::as_str).and_then(parse_time).map(|at| at > since).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn running_jobs_for_user(state: &gh_store::State, user_id: &str) -> usize {
+    state
+        .extra
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(|jobs| {
+            jobs.iter()
+                .filter(|j| j.get("userId").and_then(Value::as_str) == Some(user_id))
+                .filter(|j| matches!(j.get("status").and_then(Value::as_str), Some("running") | Some("queued")))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// `checkCompute` in the TypeScript server: the account's plan limits runs per
+/// 24 h and concurrent jobs. This is what a member's `Free` plan (50 runs/day, one
+/// job) is enforced by; an admin is Team unless a plan was assigned.
+pub(crate) fn check_compute(store: &Shared, user: &gh_core::User, n: usize) -> Result<(), ApiError> {
+    let tier = plan_of(user);
+    let limits = plan_limits(tier);
+    let since = now_millis() - 86_400_000;
+    let state = store.lock();
+    let runs_limit = limits.get("runsPerDay").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let used = runs_today_for_user(&state, &user.id, since);
+    if used + n > runs_limit {
+        return Err(ApiError::new(
+            429,
+            format!(
+                "{} plan: {} of {} runs used in the last 24 h; this needs {} more. Wait, or ask an admin for a larger plan.",
+                plan_name(tier), used, runs_limit, n
+            ),
+        ));
+    }
+    let job_limit = limits.get("concurrentJobs").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let running = running_jobs_for_user(&state, &user.id);
+    if running >= job_limit {
+        return Err(ApiError::new(
+            429,
+            format!(
+                "{} plan: {} job{} at once, and {} {} running. Wait for {} to finish, or cancel it.",
+                plan_name(tier), job_limit, if job_limit == 1 { "" } else { "s" }, running,
+                if running == 1 { "is" } else { "are" }, if running == 1 { "it" } else { "one" }
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The server's `checkQuota`: plan limits, then the project's own runs-per-day
+/// limit (set by an admin, counted over runs in the last 24 h). The account
+/// check runs first, matching the TypeScript server.
+pub(crate) fn check_quota(
+    store: &Shared,
+    user: &gh_core::User,
+    project: &gh_core::Project,
+    n: usize,
+) -> Result<(), ApiError> {
+    check_compute(store, user, n)?;
+    let Some(q) = project
+        .quota
+        .as_ref()
+        .and_then(|q| q.get("runsPerDay"))
+        .and_then(Value::as_u64)
+    else {
+        return Ok(());
+    };
+    let since = now_millis() - 86_400_000;
+    let state = store.lock();
+    let used = state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| {
+            runs.iter()
+                .filter(|r| r.get("projectId").and_then(Value::as_str) == Some(project.id.as_str()))
+                .filter(|r| r.get("createdAt").and_then(Value::as_str).and_then(parse_time).map(|at| at > since).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    if used + n > q as usize {
+        return Err(ApiError::new(
+            429,
+            format!(
+                "project quota: {} of {} runs used in the last 24 h; this needs {} more",
+                used, q, n
+            ),
+        ));
+    }
+    Ok(())
+}
+
 
 /// `GET /api/me/usage`: what the account uses against its plan.
 async fn my_usage(State(store): State<Shared>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
@@ -3109,6 +3230,7 @@ async fn rerun_run(
     {
         return Err(ApiError::new(403, "not a member of this run's project"));
     }
+    check_quota(&store, &user, &project, 1)?;
     let fresh = executor::execute_plan(&store, &plan, &task, &user, &project, None)
         .map_err(|code| ApiError::bad_request(format!("plan cannot run: {code}")))?;
     let fresh_id = fresh.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -3162,6 +3284,7 @@ async fn batch_runs(
     if items.is_empty() || items.len() > 12 {
         return Err(ApiError::bad_request("1–12 items are required"));
     }
+    check_quota(&store, &user, &project, items.len())?;
     let job_id = gh_core::new_id("job");
     let mut ran: Vec<Value> = Vec::new();
     for item in &items {
@@ -3813,23 +3936,35 @@ async fn review_card(
         return Err(ApiError::bad_request("say why when rejecting"));
     }
 
+    {
+        let state = store.lock();
+        let card = state
+            .user_cards
+            .iter()
+            .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .ok_or_else(|| ApiError::not_found("unknown card"))?;
+        if card.get("status").and_then(Value::as_str) != Some("review") {
+            return Err(ApiError::new(409, "card is not waiting for review"));
+        }
+        if state
+            .ownership
+            .get(&id)
+            .map(|o| o.user_id == user.id)
+            .unwrap_or(false)
+        {
+            return Err(ApiError::new(403, "you cannot review your own card"));
+        }
+    }
+    let registry = match registry::review(&id, decision, &note, &user.name) {
+        Ok(()) => "recorded".to_string(),
+        Err(error) => format!("registry not updated: {error}"),
+    };
     let mut state = store.lock();
     let position = state
         .user_cards
         .iter()
         .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
         .ok_or_else(|| ApiError::not_found("unknown card"))?;
-    if state.user_cards[position].get("status").and_then(Value::as_str) != Some("review") {
-        return Err(ApiError::new(409, "card is not waiting for review"));
-    }
-    if state
-        .ownership
-        .get(&id)
-        .map(|o| o.user_id == user.id)
-        .unwrap_or(false)
-    {
-        return Err(ApiError::new(403, "you cannot review your own card"));
-    }
     let status = if decision == "approve" { "public" } else { "draft" };
     state.user_cards[position]["status"] = json!(status);
     let version = state.user_cards[position]
@@ -3851,9 +3986,7 @@ async fn review_card(
             "at": gh_core::now_iso(),
         }));
     store.save(&state)?;
-    // Writing the decision back to the node's registry is not implemented here;
-    // the record is local and says so rather than claiming a remote update.
-    Ok(Json(json!({ "status": status, "registry": "recorded" })))
+    Ok(Json(json!({ "status": status, "registry": registry })))
 }
 
 /// `GET /api/kg/stats`: the platform graph's counts by class.
@@ -4481,6 +4614,10 @@ async fn submit_card(
     if card.get("status").and_then(Value::as_str) != Some("prerelease") {
         return Err(ApiError::new(409, "run the sandbox pre-release first"));
     }
+    let registry = match registry::submit_for_review(&card) {
+        Ok(_) => "pending in the GeoNexus registry".to_string(),
+        Err(error) => format!("registry not reachable: {error}"),
+    };
     {
         let mut state = store.lock();
         if let Some(existing) = state
@@ -4494,7 +4631,7 @@ async fn submit_card(
     }
     Ok(Json(json!({
         "status": "review",
-        "registry": "pending in GeoHarness's review queue (no registry is configured in this deployment)",
+        "registry": registry,
     })))
 }
 
@@ -4939,6 +5076,7 @@ async fn run_sweep(
         }
     }
 
+    check_quota(&store, &user, &project, items.len())?;
     let job_id = gh_core::new_id("job");
     let mut ran: Vec<Value> = Vec::new();
     for item in &items {

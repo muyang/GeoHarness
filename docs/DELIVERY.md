@@ -1,170 +1,160 @@
-# GeoHarness delivery baseline
+# GeoHarness delivery baseline — Rust
 
-Date: 2026-12-17. Repository: `GeoHarness_Collab` (the active line; SDK 1.2.0). This note records the decision
-that makes a delivery possible, what was verified, what was not, and what remains before an external
-production hand-over.
+Date: 2026-12-17 (switch to Rust). Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
+decision, what changed to make the Rust server the default, what was verified, and the parity gaps that are
+still open. Command-level evidence is in
+[`docs/evidence/2026-12-17-rust-switch.md`](evidence/2026-12-17-rust-switch.md).
 
-## 1. Decision: one supported server
+## 1. Decision: the Rust server is the baseline
 
-**The TypeScript API in `server/` + the React app is the supported implementation.** It is what `npm run dev`
-starts, what the README documents, and what the frontend is tested against.
+**The supported server is now the Rust implementation** in `rust/` (`gh-core`, `gh-store`, `gh-api`,
+`gh-server`), with the React web app and the Python GeoNodes. `npm run dev` builds and starts the Rust API
+(`rust/target/debug/geoharness`); `npm run build:rust` builds the release binary used by `npm run start` and
+the systemd reference unit. The TypeScript server in `server/` remains the **reference implementation**:
+`npm run dev:ts` / `npm run start:ts` run it; it is the comparison target for parity.
 
-The Rust port under `rust/` remains an **experimental parallel rewrite** (303 tests passing, wire-compatible)
-and is not part of the supported delivery. Its nine open parity gaps are listed in `rust/PORT-STATUS.md`
-(quota enforcement, registry submission, persistent guest nodes, raster local adapter, placement
-approximations, board report/re-run coverage, AutoGIS outside the crate, …). Closing those is a separate
-project; mixing two servers in one hand-over would make behaviour and bugs ambiguous.
+The switch was made on request. **Current assessment: the switch is complete at the configuration, default
+and documentation level, but the Rust baseline is not yet delivery-ready.** The 30-case benchmark discovery is
+15/30 against the TypeScript reference's 24/30, and a live execution spot check of a local single-indicator
+question failed in the node data handoff (§3, §5). The default is Rust so its remaining work is visible and
+testable; a pilot that needs today's understanding/execution quality should use `npm run dev:ts` (the
+TypeScript reference) until the planner and handoff gaps are closed.
 
-The older `/Volumes/mac/Users/mac/Repos/GeoHarness` copy is a 1.1.4 snapshot with a smaller feature set (no expert
-skills); treat it as historical. This repository is the delivery baseline.
+## 2. What changed for the switch
 
-## 2. Delivery scope
-
-**In scope (the supported stack):**
-
-- accounts, sessions, site roles; projects, members, project roles, project-scoped LLM settings and quotas;
-- natural-language questions → intent (question / search / computation) → TaskSpec → contract-first plan
-  (LLM proposal and validation fallback) → multi-node execution → evidence, checks, timing, acceptance;
-- runs: step cache, retries, loops, fallbacks, run-time replanning, parallel steps, jobs/batch/sweep, resume,
-  manifest, reports (HTML/MD/JSON), result publication;
-- collaboration: cloud/local workspaces and local connector, guest GeoNodes, team board (split, claim, run,
-  accept, merge, report), cases and reproduction, review and publishing;
-- federation: local registry + gh-data-01 + gh-compute-01, GGPG catalogue, GeoKG, OGE catalogue and
-  execution (OGE account required), node management (health, disable, reload, remove/restore);
-- operations: health endpoint, node list, run/job records, persistent store, file links for nodes, backups
-  (manual), reference systemd/Nginx files in `deploy/`.
-
-**Out of scope / known limitations (documented, not hidden):**
-
-- **OGE data movement**: OGE operators read OGE data only. Uploading local or GGPG layers to OGE needs
-  OGE's upload API and an account; this is not implemented. OGE *execution* works once an account is set
-  (Settings → OGE); without an account, steps validate and compile but do not run.
-- **Scientific validity**: the platform records evidence, input/output digests, acceptance checks and
-  uncertainty notes; it does not certify the scientific correctness of a result. That remains a human
-  judgement.
-- **Network-dependent peers**: GGPG/GeoKG/Nino are external and can be unreachable; the catalogue may come
-  from cache, but fallback/replanning tests need a quick peer and can fail with a timeout. A delivery
-  environment must provide the peers it promises.
-- **Open registration**: any visitor who can reach `/api/auth/register` can create an account (the first
-  account is admin; no invite/admin-create endpoint). For internet-facing deployments, restrict the
-  registration path at the reverse proxy or network, or front the app with an SSO gateway.
-- **Single-node operations**: JSON-file store (`data/store.json`), local runs/workspaces, no multi-replica
-  store, no automated backups, no built-in metrics/tracing stack. The reference units and runbook cover a
-  single host; high availability is not part of this delivery.
-- **Rust port**: experimental, see §1.
-- **Performance**: some node catalogue loads are slow (GGPG's 672 cards: its `catalog.cards` took ~65 s from
-  the test host; a reload once took ~5 min). No load/soak test has been run for this delivery.
-
-## 3. Verification on 2026-12-17
-
-Environment used: Node v22.22.1, Python 3.12.9, a `.venv` with `geonexus-core 1.2.0` + `geonexus-sdk 1.2.0`
-(+ pillow) linked to the host's SDK environment, local GeoNodes started by the repo (`npm run nodes`),
-the TypeScript API on `127.0.0.1:8787`, LLM provider Qwen (configured through Settings), GGPG reachable
-(fetch from Node occasionally times out), OGE bridge reachable.
-
-| Check | Result |
+| Area | Change |
 | --- | --- |
-| `npm run typecheck` | passed |
-| `npx vite build` | passed (web bundle in `dist/`, 2.1 MB) |
-| `npm test` (full, nodes + venv + LLM configured) | **137 tests: 134 pass, 3 fail, 0 skipped** (654 s) |
-| the 3 failures re-run individually | **all pass** (2 executor fallback/replanning tests; 1 interpretation test) |
-| `cargo test --workspace` (Rust port, not supported) | 303 pass |
-| benchmark (no execution): 30 complex tasks | see below |
+| One default server | `scripts/dev.mjs` now builds and starts the Rust API (cargo required); `GH_SERVER=ts` / `npm run dev:ts` keeps the TypeScript server. `package.json` gained `dev:ts`, `build:rust`, `start` (release Rust), `start:ts`; `scripts/dev-rust.sh` is a wrapper for `dev.mjs`. |
+| Existing data | Rust state loading accepts TypeScript's `passwordHash`/`createdAt`/`userCards` field names; a TS store has no Rust seed cards, so missing seed cards are backfilled on load. Users, projects, settings and sessions from the live TS store were loaded and used in the verification. |
+| Catalogue | Rust imports each configured node's catalogue at startup (background). A cache under `data/cache/<node>-catalog.json` is read first; live imports write it; `POST /api/nodes/{id}/reload` forces a live refresh. The dev script and `deploy/geoharness.env.example` list the local GeoNodes in `GH_PEERS`. |
+| Card semantics | Built-in GeoNodes (gh-data-01 / gh-compute-01) publish generic `skill` cards for their operators. Importing them shadowed `gc:skill/uncertainty-note` and added 26 duplicate skills; the Rust importer now keeps the seed skill card and imports only the nodes' data/operator cards. Catalogue counts then match the TS server (828 vs 827 cards in this environment). |
+| Quotas | `runsPerDay` is enforced for the account's plan and per project (429), concurrent-jobs limit is checked, and the run-entry routes (run, sweep, batch, rerun) plus the board run path (account limit) call the check. **Storage quota is still not enforced** (see §5). |
+| Registry | `POST /api/cards/{id}/submit`, `POST /api/reviews/{id}` and published-result cards now call the GeoNexus registry (`/cards`, `/cards/{id}/{decision}`) with `X-API-Key: $GH_REGISTRY_KEY`. Failures are reported in the response's `registry` string and do not pretend to have succeeded. |
+| Health | `/api/health` now reports actual LLM availability (was hardcoded `false`). It reports `adapter`, `area`, registry reachability and card count. |
+| Web host | Vite's default host is now `127.0.0.1` instead of a fixed LAN address. `API_HOST`/`API_PORT` are accepted by the Rust server; the dev script binds loopback by default. |
+| Docs/deploy | README and `docs/DEPLOYMENT.md` describe the Rust baseline; `deploy/geoharness-api.service` runs the Rust binary; `deploy/geoharness.env.example` includes `GH_PEERS`. |
 
-The three intermittent failures are order/timing-sensitive during the full parallel run:
-`a fallback guarded on a check…`, `replanning at run time…` (both depend on the GGPG peer answering fast
-enough to supply an alternative source) and `the model restates…` (an interpretation check). Each passes
-when run alone after the same environment setup. They are recorded as an **open test-stability risk**, not
-as passing baseline: a release gate should provision the peers and either make these tests hermetic or run
-the suite serially for the affected files.
+## 3. Verification (2026-12-17)
 
-For reference, the same suite without the GeoHarness nodes, venv and peers was 104 pass / 7 fail / 26 skip;
-those failures were environment gates (`CARD_UNAVAILABLE`, `.venv/bin/python` missing, GGPG unreachable).
+Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes on :8791/:8792, registry
+:8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
+server ran with the migrated TS store and the cache-backed catalogue.
 
-### Benchmark
+- `cargo test --workspace`: **303 passing** (60 gh-core, 107 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
+- `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
+- `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
+- `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
+  `geocard: rust`, `llm: true`, `registry.cards: 828`, and the nodes came up (7 data + 26 operator cards
+  from gh-data-01 / gh-compute-01, 118 OGE, 672 GGPG).
 
-Command:
+### Benchmark (plan-only, 30 complex cases)
+
+The benchmark is the same suite used for the TypeScript baseline (`bench/complex-tasks.json`).
+
+TypeScript reference (2026-12-17): **discovery 24/30, composability 24/30** (no `--run`; execution and
+acceptance not measured). Its result is in `docs/evidence/bench-2026-12-17.json`.
+
+Rust (2026-12-17, same store/settings, after the card-semantics fix):
+
+**discovery 15/30, composability 27/30** (execution and acceptance not measured). Raw rows:
+`docs/evidence/bench-rust-2026-12-17.json`.
+
+Discovery failures (15): `yunnan-elev`, `mcda-wuhan-transit`, `mcda-wuhan-transit-zh`,
+`mcda-africa-health`, `rate-hospitals-wuhan`, `tiled-kenya-hospitals`, `change-kenya-pop`,
+`mcda-growth-transit`, `change-africa-forest`, `change-zh-wuhan`, `world-default-zh`,
+`gap-tanzania-drc-hospitals`, `trend-kenya-pop`, `trend-zh-kenya`, `fallback-wuhan`.
+Composability failures (3): `change-africa-forest`, `world-default-zh`, `gap-tanzania-drc-hospitals`.
+On the same suite the TypeScript reference was discovery 24/30 and composability 24/30. Rust's validator
+accepts more of the plans it emits, but its task understanding misses the expected cards in nine more
+cases — almost all of them ratio/change/trend/multi-criteria questions.
+
+The gap is concentrated in **task interpretation**, not the catalogue: e.g. "Hospitals per 100,000 people by
+district in Wuhan" is read as `indicator.population` instead of `composite.ratio`, "武汉各区2010至2020年人口
+变化" as population instead of `composite.change`, and "Which African countries have low life expectancy and
+low GDP per capita? Top 10" keeps only GDP. The Rust rules parser has no rate/change/trend/multi-criteria
+derivation; its LLM path only refines a rules task (and does not port the TypeScript model-first interpreter).
+Its validator/planner does produce valid plans for the tasks it understands (composability improved to 5/5
+on the post-fix spot-check).
+
+### Spot checks
+
+- After the card-semantics fix, a five-case spot-check (`gdp-sea`, `kenya-compound`,
+  `mcda-africa-health`, `rate-hospitals-wuhan`, `change-zh-wuhan`) gave discovery 2/5, composability 5/5
+  (plan-only). TS reference on those same five was not rerun cleanly; its full-suite numbers are above.
+- Job/API flows (login with a TS-created account, projects, settings), peer catalogue import via cache and
+  live nodes, node health, and the tests listed in §3 were exercised. Registry writes and quota 429 paths
+  are implemented but still need dedicated integration tests (not covered by the current suite).
+- **Execution spot check failed:** `npm run bench -- --run wuhan-followup` on the Rust dev stack returned
+  discovery 1/1, composability 1/1, **execution 0/1, acceptance 0/1**. The error was
+  `[2003] Skill 'choropleth' failed: input worldpop-2020-….tif is not on this node and the caller sent no
+  URI`. The TypeScript reference had completed the same kind of local execution in its earlier spot check
+  (2/2). A plan-only suite cannot see this; it blocks calling the Rust baseline delivery-ready.
+- **No completion of the full plan+execute benchmark on Rust**; only the plan-only suite and this execution
+  spot check were run.
+
+## 4. Reproduce
 
 ```bash
-GH_BENCH_URL=http://127.0.0.1:8787 GH_BENCH_USER=… GH_BENCH_PASSWORD=… npm run bench -- [case ids]
+# once: install a Rust toolchain and the Python SDK venv (README → Setup)
+npm run dev                     # Rust API, GeoNodes, Vite; HOST=127.0.0.1 for loopback
+# or, for the reference server:
+npm run dev:ts
+# checks
+cargo test --manifest-path rust/Cargo.toml --workspace
+npm run typecheck && npm run build
+# benchmark (node up, an account that owns a project, LLM configured)
+GH_BENCH_URL=http://127.0.0.1:8787 GH_BENCH_USER=… GH_BENCH_PASSWORD=… npm run bench
+GH_BENCH_URL=http://127.0.0.1:8787 GH_BENCH_USER=… GH_BENCH_PASSWORD=… npm run bench -- --run
 ```
 
-30 cases cover discovery, composability and (with `--run`) execution and acceptance. This run was made
-**without `--run`** (planning only): the output below reports discovery and composability; the four-rate
-baseline requires the execution run in a prepared network window.
+Before the first Rust run, copy `data/store.json` (the Rust server accepts the TS store; keep the copy for a
+rollback to `npm run dev:ts`). The raw benchmark rows are written to `data/bench/<timestamp>.json` (runtime
+data, not committed); record them with the environment.
 
-Result (2026-12-17, plan-only run, 30 cases):
+## 5. Open parity gaps
 
-- **discovery 24/30**; **composability 24/30**; execution and acceptance were **not measured** (no `--run`).
-- six cases did not reach both rates:
-  - `mcda-wuhan-transit` — found the cards, its plan failed validation with `OUT_OF_COVERAGE` (twice);
-  - `mcda-wuhan-transit-zh` — missing `zone-score`, `coverage-ratio`; `needs_input`;
-  - `mcda-growth-transit` — missing `zone-change`, `zone-score`, `walk-service-area`; `needs_input`;
-  - `trend-kenya-pop` (loop of 21+ years expected) and `trend-zh-kenya` (loop of 5+ expected) — no loop was
-    built, WorldPop trend cards missing; `needs_input`;
-  - `fallback-wuhan` — no fallback planned (WorldPop alternatives missing; GGPG peer fetches were timing
-    out during this window);
-  - `gap-tanzania-drc-hospitals` — the refusal was accepted (composability true) but the expected gap
-    discovery check was false (`goal composite.score`); keep this in mind when interpreting the 24/30.
-- The raw JSON is `docs/evidence/bench-2026-12-17.json`. These are plan-only results on a single environment
-  where GGPG fetches occasionally timed out while the cached 672 cards were used; they are a starting
-  baseline, not evidence that all complex questions work or run.
+1. **Task interpretation and composite planning** — the largest gap. Rust rules lack rate/change/trend/
+   multi-criteria parsing; the LLM path is a rules-task refinement with a shorter prompt and only 200/60
+   goal candidates (now raised to 400) and does not reproduce the TypeScript model-first interpreter. The
+   30-case benchmark above quantifies it. Until this is ported, complex questions are weaker on Rust.
+2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
+3. Guest nodes are in memory (the connector re-registers them).
+4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
+   output is counted downstream rather than with the TS consumer rule.
+5. Board report only reports a merged version; the TS server can report from parts' runs without a merge.
+6. Board `run`/`accept` are implemented but not covered end-to-end by tests.
+7. Storage quota is not enforced (runs/day, concurrent jobs and project daily quota are).
+8. AutoGIS is a Python bridge outside the crate (by design); OGE data movement to OGE is not implemented
+   (OGE execution needs an account).
+9. Registry write and quota paths need dedicated integration tests; the store migration covered users,
+   projects, settings and sessions in one live store, not every historical state shape.
+10. **Node data handoff (execution)** — a live local case failed because a data file produced/handled on one
+    node was not transferred to the compute node with a URI/basis link; a plan-only suite does not catch
+    this. This must be fixed before calling the Rust baseline execution-complete. See §3.
 
-Execution/acceptance spot-check (same environment, `--run`, three cases):
+## 6. Acceptance checklist for a pilot
 
-- `change-zh-wuhan` and `rate-hospitals-wuhan` both ran and passed every automatic acceptance check
-  (2/2 execution, 2/2 acceptance; the ratio case discovered one card less, 1/2 discovery);
-- `wuhan-followup` was discovered and planned but its execution failed (`fetch failed`; a replanned step was
-  rejected `OUT_OF_COVERAGE`), i.e. 0/1 execution and acceptance in this network window.
+- [ ] `cargo test --manifest-path rust/Cargo.toml --workspace` is green; `npm run dev` starts the Rust API
+      with nodes and the catalogue imports complete (check `/api/health` and `/api/nodes`).
+- [ ] The pilot owner accepts §5, especially the composite-question gap; if not, run with `npm run dev:ts`
+      for the pilot or schedule the planner port.
+- [ ] A natural-language question with a single indicator produces a plan and an executing run; the report
+      and manifest open. **Currently fails the execution spot check in §3; do not sign this off until fixed.**
+      (Ratio/change/trend cases are not in the Rust baseline either.)
+- [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
+- [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
+- [ ] Storage/card submission/review is verified against the registry in a staging environment.
+- [ ] Backup of `data/` and secrets is taken; a restore has been tried once.
+- [ ] The deployment's GH_PEERS excludes peers it does not want; the TypeScript fallback is documented.
 
-This is a spot-check of the execution path, **not** the four-rate suite baseline: 27 cases were not executed.
-`docs/evidence/bench-2026-12-17-exec-local.json` and `bench-2026-12-17-exec-followup.json` hold those rows.
+## 7. Residual work before external production
 
-The raw result JSON is written by the script under `data/bench/<timestamp>.json` (runtime data, not
-committed). It should be copied to a delivery record together with the environment (peer URLs, provider,
-model) before being quoted.
-
-## 4. Reproduce the baseline
-
-1. Prepare the environment as in README → Setup (Node 22, Python 3.12, SDK 1.2.0 core + SDK, pillow, study-area
-   data). Start the dev stack with a bindable host: `HOST=127.0.0.1 npm run dev`; wait for
-   `http://127.0.0.1:8787/api/health` and the registry at `:8790`.
-2. Configure settings: at least one LLM provider (Settings → LLM, or the provider environment variable);
-   optional OGE account; optional `GH_PEERS` for external nodes. Confirm `GET /api/health` shows the
-   adapter and `llm: true`.
-3. Verify: `npm run typecheck`, `npm test`, `npx vite build`.
-4. Run `npm run bench -- --run` in a quiet window and preserve `data/bench/*.json` with the provider/model
-   and peer state. The script prints the four rates and writes the per-case rows.
-5. Register a pilot account/project (the first account becomes admin), create a team project, and walk the
-   acceptance checklist in §5.
-
-## 5. Acceptance checklist for a pilot
-
-- [ ] `GET /api/health` returns `ok: true`; registry is reachable; LLM is configured (or the pilot accepts
-      rules-only planning and says so).
-- [ ] `GET /api/nodes` lists the local nodes as healthy; the GeoNode management page can reload a peer.
-- [ ] A question in natural language produces a task, a validated plan, and a run with evidence; a report
-      and manifest open from Runs.
-- [ ] A local workspace can be connected and its file appears as a private card; a cloud workspace works.
-- [ ] A case can be reproduced; a result can be published and reviewed by a second account.
-- [ ] A team task can be created, split by place and claimed by another member; its run can be accepted;
-      a merge and report can be produced (the `scripts/collab-scenario.mjs` script covers this flow, 42
-      checks).
-- [ ] An admin can disable/remove a peer and restore it; nodes remain loopback-only.
-- [ ] Backups of `data/` and the secrets files have been taken and a restore has been tried once.
-- [ ] The pilot owner knows the out-of-scope list in §2 and agrees to it.
-
-## 6. Residual work before external production
-
-1. Fix the three order-sensitive tests (or provide a hermetic peer fixture) and make the full suite a
-   green gate.
-2. Run the 30-case benchmark **with `--run`** in a stable network window; store the four rates and
-   per-case rows as the release baseline.
-3. Decide whether OGE data movement is in the product: if yes, design the upload flow together with the
-   OGE account/API owner; if no, keep the limitation in the UI and contract text.
-4. Harden operations: restrict registration, automate backups, add metric/log shipping, set up TLS and
-   network access rules, and document key rotation.
-5. Remove or archive the experimental Rust port from the delivery branch once it is no longer intentionally
-   maintained; or plan the parity work (its gaps are in `rust/PORT-STATUS.md`).
-6. Add a CI job that provisions the GeoNodes, the SDK venv and the test peers, then runs tests + typecheck
-   + build + benchmark.
+1. Port the TypeScript model-first interpreter and rules composite derivation (rate, ratio, change, trend,
+   multi-criteria) to Rust and rerun the 30-case benchmark against the TS numbers; do not call Rust at
+   parity until discovery/composability match.
+2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
+3. Add integration tests for registry submission/review, quotas and store migration.
+4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance
+   rates for both servers.
+5. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
+   `docs/DEPLOYMENT.md`.

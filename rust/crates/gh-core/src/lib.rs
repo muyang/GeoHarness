@@ -33,8 +33,10 @@ pub struct User {
     pub id: String,
     pub name: String,
     /// `scrypt$<salt hex>$<hash hex>`, exactly as Node's `scryptSync` wrote it.
+    #[serde(rename = "passwordHash", alias = "password_hash")]
     pub password_hash: String,
     pub role: Role,
+    #[serde(rename = "createdAt", alias = "created_at")]
     pub created_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,

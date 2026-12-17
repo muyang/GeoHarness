@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit",
     "bench": "tsx scripts/bench.mts",
     "build": "vite build",
-    "start": "tsx server/index.ts"
+    "build:rust": "cargo build --release --manifest-path rust/Cargo.toml -p gh-server",
+    "start": "rust/target/release/geoharness",
+    "start:ts": "tsx server/index.ts",
+    "dev:ts": "GH_SERVER=ts node scripts/dev.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",

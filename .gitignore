@@ -16,3 +16,8 @@ data/published
 data/scenarios
 data/bench
 data/geo-links.json
+
+# Runtime data written by tests and local runs
+data/autogis
+data/sources/autogis
+rust/crates/gh-api/data/

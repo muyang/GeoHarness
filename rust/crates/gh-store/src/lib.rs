@@ -43,7 +43,7 @@ pub struct State {
     pub conversations: Vec<Value>,
     #[serde(default)]
     pub cards: Vec<Value>,
-    #[serde(default)]
+    #[serde(default, rename = "userCards", alias = "user_cards")]
     pub user_cards: Vec<Value>,
     /// Who owns a user card, and in which project (`state.ownership`).
     #[serde(default)]
@@ -124,6 +124,16 @@ impl State {
             ("expertSkills", Value::Array(seed.expert_skills.clone())),
         ] {
             self.extra.entry(key.to_string()).or_insert(value);
+        }
+        // A store written by the TypeScript server has no catalogue cards: its
+        // catalogue lived in the TypeScript seed. Add any seed card the loaded
+        // store lacks, keyed by id so a migrated card is never duplicated or
+        // overwritten.
+        for card in &seed.cards {
+            let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+            if !id.is_empty() && !self.cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
+                self.cards.push(card.clone());
+            }
         }
     }
 
@@ -255,7 +265,10 @@ mod backfill_tests {
         assert!(state.extra.contains_key("expertSkills"));
         // The file's own values win over the seed.
         assert_eq!(state.extra["concepts"], serde_json::json!([]));
-        assert_eq!(state.cards.len(), 1, "the store keeps its own catalogue");
+        // Its catalogue card is kept, and seed cards it never had are added
+        // (a store written by the TypeScript server has no seed cards at all).
+        assert!(state.cards.iter().any(|c| c["id"] == "gc:data/kept"));
+        assert!(state.cards.len() > 1, "seed cards are backfilled");
     }
 }
 

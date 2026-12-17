@@ -1,7 +1,8 @@
-# Reference unit — the supported TypeScript API (server/index.ts). The React UI is static
+# Reference unit — the supported Rust API (rust/target/release/geoharness). Build it
+# first with `npm run build:rust` (a Rust toolchain is required). The React UI is static
 # (npm run build → dist/) and is served by Nginx (see deploy/nginx-geoharness.conf).
 [Unit]
-Description=GeoHarness API
+Description=GeoHarness API (Rust, the delivery baseline)
 After=network-online.target geoharness-nodes.service
 Wants=geoharness-nodes.service
 
