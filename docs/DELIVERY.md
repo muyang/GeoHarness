@@ -110,6 +110,16 @@ Result (2026-12-17, plan-only run, 30 cases):
   where GGPG fetches occasionally timed out while the cached 672 cards were used; they are a starting
   baseline, not evidence that all complex questions work or run.
 
+Execution/acceptance spot-check (same environment, `--run`, three cases):
+
+- `change-zh-wuhan` and `rate-hospitals-wuhan` both ran and passed every automatic acceptance check
+  (2/2 execution, 2/2 acceptance; the ratio case discovered one card less, 1/2 discovery);
+- `wuhan-followup` was discovered and planned but its execution failed (`fetch failed`; a replanned step was
+  rejected `OUT_OF_COVERAGE`), i.e. 0/1 execution and acceptance in this network window.
+
+This is a spot-check of the execution path, **not** the four-rate suite baseline: 27 cases were not executed.
+`docs/evidence/bench-2026-12-17-exec-local.json` and `bench-2026-12-17-exec-followup.json` hold those rows.
+
 The raw result JSON is written by the script under `data/bench/<timestamp>.json` (runtime data, not
 committed). It should be copied to a delivery record together with the environment (peer URLs, provider,
 model) before being quoted.
