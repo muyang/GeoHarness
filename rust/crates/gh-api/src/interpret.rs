@@ -628,6 +628,19 @@ pub fn build_model_first(
         .and_then(Value::as_array)
         .map(|list| list.iter().any(|criterion| criterion.get("change").is_some()))
         .unwrap_or(false);
+    // The outer rules + gazetteer have already resolved the study area from the
+    // user's own words. That resolution is the checked one (and, for China, the
+    // four-part group); the model may only supply an area when it is missing or
+    // still the platform default. This keeps a model's hallucinated sub-place
+    // (e.g. Hong Kong for "China") from shrinking the study area.
+    let trusted_area = rules
+        .pointer("/area/value/bbox")
+        .map(|bbox| !bbox.is_null())
+        .unwrap_or(false)
+        && !matches!(
+            rules.pointer("/area/source").and_then(Value::as_str),
+            Some("default") | Some("llm") | None
+        );
     if rules_goal.starts_with("composite.") && (rules_goal != "composite.score" || rules_change) {
         let mut kept = rules.clone();
         if let Some(interpretation) = kept.get_mut("interpretation") {
@@ -664,7 +677,9 @@ pub fn build_model_first(
     } else if goal.is_some() {
         applied.push(json!("goal"));
     }
-    if let Some(area) = model_area(store, utterance, map, reply, lang) {
+    if trusted_area {
+        task["area"] = rules["area"].clone();
+    } else if let Some(area) = model_area(store, utterance, map, reply, lang) {
         task["area"] = area;
         applied.push(json!("area"));
     }
