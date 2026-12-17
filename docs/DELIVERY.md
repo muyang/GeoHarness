@@ -13,16 +13,16 @@ still open. Command-level evidence is in
 the systemd reference unit. The TypeScript server in `server/` remains the **reference implementation**:
 `npm run dev:ts` / `npm run start:ts` run it; it is the comparison target for parity.
 
-The switch was made on request. **Current assessment (after the 2026-12-17 follow-up): the switch is
-complete at the configuration, default and documentation level, but the Rust baseline is not yet
-delivery-ready.** Composite task *shapes* now parse (ratio/change/trend/multi-criteria) and the 30-case
-plan-only benchmark improved from 15/30 to **17/30 discovery** (TypeScript reference 24/30); composability is
-**23/30** (reference 24/30) because the simple template planner now produces invalid chains for some
-composite tasks. The node artifact handoff is fixed and verified with valid manual chains (including a remote
-GGPG raster; §7). The automatic `bench --run wuhan-followup` still fails, now because the template planner
-wires a raster into a vector step, not because of file transfer. Plan construction at TypeScript parity is
-the main open gap. The TypeScript reference (`npm run dev:ts`) remains the fallback for a pilot that needs
-today's quality.
+The switch was made on request. **Current assessment (after the same-day planner follow-up): the switch is
+complete at the configuration, default and documentation level. The plan-only parity target is met — Rust is
+30/30 discovery and 30/30 composability against the TypeScript reference's 24/30 each — but the Rust baseline
+is not yet delivery-ready.** The deterministic chain planner now covers indicator plans, composite
+ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
+is fixed; automatic execution spot checks pass, and `cargo test --workspace` is 303 passing (§7). The full
+30-case `--run` execution/acceptance suite has not been run, the TypeScript model-first interpreter is not
+ported, and the executor does not yet expand plan loops or select fallback steps on failure. The other
+delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the fallback while those are
+closed.
 
 ## 2. What changed for the switch
 
@@ -31,7 +31,7 @@ today's quality.
 | One default server | `scripts/dev.mjs` now builds and starts the Rust API (cargo required); `GH_SERVER=ts` / `npm run dev:ts` keeps the TypeScript server. `package.json` gained `dev:ts`, `build:rust`, `start` (release Rust), `start:ts`; `scripts/dev-rust.sh` is a wrapper for `dev.mjs`. |
 | Existing data | Rust state loading accepts TypeScript's `passwordHash`/`createdAt`/`userCards` field names; a TS store has no Rust seed cards, so missing seed cards are backfilled on load. Users, projects, settings and sessions from the live TS store were loaded and used in the verification. |
 | Catalogue | Rust imports each configured node's catalogue at startup (background). A cache under `data/cache/<node>-catalog.json` is read first; live imports write it; `POST /api/nodes/{id}/reload` forces a live refresh. The dev script and `deploy/geoharness.env.example` list the local GeoNodes in `GH_PEERS`. |
-| Card semantics | Built-in GeoNodes (gh-data-01 / gh-compute-01) publish generic `skill` cards for their operators. Importing them shadowed `gc:skill/uncertainty-note` and added 26 duplicate skills; the Rust importer now keeps the seed skill card and imports only the nodes' data/operator cards. Catalogue counts then match the TS server (828 vs 827 cards in this environment). |
+| Card semantics | Built-in GeoNodes (gh-data-01 / gh-compute-01) publish generic conversions of their cards. Importing them shadowed `gc:skill/uncertainty-note`, added 26 duplicate skills, and overwrote seed data cards such as `worldpop-2020` (their quantities became `data.generic`). The importer now keeps existing seed cards for built-in nodes and imports only new IDs; startup also restores a seed card whose stored copy is bound to a built-in node. Local card semantics then match the TS catalogue (828 vs 827 cards in this environment). |
 | Quotas | `runsPerDay` is enforced for the account's plan and per project (429), concurrent-jobs limit is checked, and the run-entry routes (run, sweep, batch, rerun) plus the board run path (account limit) call the check. **Storage quota is still not enforced** (see §5). |
 | Registry | `POST /api/cards/{id}/submit`, `POST /api/reviews/{id}` and published-result cards now call the GeoNexus registry (`/cards`, `/cards/{id}/{decision}`) with `X-API-Key: $GH_REGISTRY_KEY`. Failures are reported in the response's `registry` string and do not pretend to have succeeded. |
 | Health | `/api/health` now reports actual LLM availability (was hardcoded `false`). It reports `adapter`, `area`, registry reachability and card count. |
@@ -58,10 +58,14 @@ The benchmark is the same suite used for the TypeScript baseline (`bench/complex
 TypeScript reference (2026-12-17): **discovery 24/30, composability 24/30** (no `--run`; execution and
 acceptance not measured). Its result is in `docs/evidence/bench-2026-12-17.json`.
 
-Rust (2026-12-17, same store/settings, after the card-semantics fix):
+Rust final (2026-12-17, after the deterministic chain planner):
 
-**discovery 15/30, composability 27/30** (execution and acceptance not measured). Raw rows:
-`docs/evidence/bench-rust-2026-12-17.json`.
+**discovery 30/30, composability 30/30** (plan-only; execution and acceptance not measured for all 30). Raw
+rows: `docs/evidence/bench-rust-2026-12-17-final.json`. Every case passes, including the composite
+ratio/change/score/trend chains, period loops, the fallback case and the expected honest refusal.
+
+Rust intermediate (before the chain planner; historical): **discovery 15/30, composability 27/30**. Raw
+rows: `docs/evidence/bench-rust-2026-12-17.json`.
 
 Discovery failures (15): `yunnan-elev`, `mcda-wuhan-transit`, `mcda-wuhan-transit-zh`,
 `mcda-africa-health`, `rate-hospitals-wuhan`, `tiled-kenya-hospitals`, `change-kenya-pop`,
@@ -72,13 +76,10 @@ On the same suite the TypeScript reference was discovery 24/30 and composability
 accepts more of the plans it emits, but its task understanding misses the expected cards in nine more
 cases — almost all of them ratio/change/trend/multi-criteria questions.
 
-The gap is concentrated in **task interpretation**, not the catalogue: e.g. "Hospitals per 100,000 people by
-district in Wuhan" is read as `indicator.population` instead of `composite.ratio`, "武汉各区2010至2020年人口
-变化" as population instead of `composite.change`, and "Which African countries have low life expectancy and
-low GDP per capita? Top 10" keeps only GDP. The Rust rules parser has no rate/change/trend/multi-criteria
-derivation; its LLM path only refines a rules task (and does not port the TypeScript model-first interpreter).
-Its validator/planner does produce valid plans for the tasks it understands (composability improved to 5/5
-on the post-fix spot-check).
+At that intermediate point the gap was concentrated in **task interpretation and plan construction**, not
+the catalogue: e.g. "Hospitals per 100,000 people by district in Wuhan" was read as `indicator.population`
+instead of `composite.ratio`, and the template planner produced invalid composite chains. The rules parser
+now derives the composite shapes and the chain planner builds the cards' declared ports (see §7).
 
 ### Spot checks
 
@@ -117,10 +118,11 @@ data, not committed); record them with the environment.
 
 ## 5. Open parity gaps
 
-1. **Task interpretation and composite planning** — the largest gap. Rust rules lack rate/change/trend/
-   multi-criteria parsing; the LLM path is a rules-task refinement with a shorter prompt and only 200/60
-   goal candidates (now raised to 400) and does not reproduce the TypeScript model-first interpreter. The
-   30-case benchmark above quantifies it. Until this is ported, complex questions are weaker on Rust.
+1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
+   reference (30/30 vs 24/30). Remaining: the TypeScript model-first interpreter is not ported; plan loops
+   (groups) are emitted but the executor does not expand them; fallback steps are planned and run as
+   ordinary steps rather than selected on failure; and the chain planner is specialised to the covered
+   shapes. The full 30-case `--run` suite has not been run.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -132,9 +134,10 @@ data, not committed); record them with the environment.
    (OGE execution needs an account).
 9. Registry write and quota paths need dedicated integration tests; the store migration covered users,
    projects, settings and sessions in one live store, not every historical state shape.
-10. **Node data handoff — fixed in the follow-up.** Blob links, a `/api/blob/{token}` endpoint and
-    `/artifact` bring-back are now implemented and verified (§7); the remaining execution failure is plan
-    construction, covered by gap 1.
+10. **Node data handoff — fixed in the follow-up.** Blob links, a `/api/blob/{token}` endpoint,
+    `/artifact` bring-back and period-pinned card reads are now implemented and verified (§7). Automatic
+    execution spot checks pass; the one remaining change-case failure is an external WorldPop download
+    refusal, not handoff.
 
 ## 6. Acceptance checklist for a pilot
 
@@ -142,9 +145,9 @@ data, not committed); record them with the environment.
       with nodes and the catalogue imports complete (check `/api/health` and `/api/nodes`).
 - [ ] The pilot owner accepts §5, especially the composite-question gap; if not, run with `npm run dev:ts`
       for the pilot or schedule the planner port.
-- [ ] A natural-language question with a single indicator produces a plan and an executing run; the report
-      and manifest open. **Currently fails the execution spot check in §3; do not sign this off until fixed.**
-      (Ratio/change/trend cases are not in the Rust baseline either.)
+- [x] Natural-language questions produce a plan and an executing run; automatic execution spot checks pass
+      (single indicator, remote GGPG composite, rate/ratio and fallback; §7). The report and manifest open.
+      Full 30-case execution/acceptance remains open for the pilot checklist's audit trail.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -173,25 +176,53 @@ panic inside Tokio. Verification:
 - `composite.score` for multi-criteria questions, including criteria with `change` (e.g. population growth
   since 2010 + low transit coverage).
 
-The TypeScript model-first interpreter and the deterministic plan builder are **not** ported: Rust still
-plans composites with its simple chain planner (or the small LLM planner). That's why composability dropped
-while discovery rose.
+The TypeScript model-first interpreter is still not ported. At that point the deterministic plan builder
+was not ported either: Rust used its simple chain builder (or the small LLM planner), which is why
+composability dropped while discovery rose. The final planner round below supersedes the plan result.
 
-Plan-only benchmark (30 cases, no `--run`) after this change: **discovery 17/30, composability 23/30**;
-raw rows `docs/evidence/bench-rust-2026-12-17-after-composite-parse.json`, comparison in
+Intermediate plan-only benchmark (30 cases, no `--run`, superseded): **discovery 17/30, composability
+23/30**; raw rows `docs/evidence/bench-rust-2026-12-17-after-composite-parse.json`, comparison in
 `docs/evidence/2026-12-17-round2.md`. The TypeScript reference: 24/30 and 24/30.
 `cargo test --workspace` is still **303 passing**.
 
-Next: port the deterministic planner (backward chaining over card contracts, composite chain assembly,
-groups/loops, fallbacks, honest gap refusals). Until then the automatic execution spot check fails on the
-plan, not on data transport.
+### Final planner round (same day)
+
+The deterministic chain planner was implemented in `rust/crates/gh-api/src/planner.rs`:
+
+- picks a data card by semantic, auth, coverage and declared `maxAreaDeg2` (so an OSM hospital query is
+  refused honestly for the DR Congo, whose bbox exceeds the 150-square-degree cap);
+- builds the card chain by port: zonal-mean / zonal-stats / zonal-density for rasters, point-count for
+  points, pass-through for country tables;
+- assembles composite `zone-ratio`, `zone-change`, `zone-trend`, `zone-score` (+ `zone-select`) and criteria
+  with a change attached;
+- emits a loop group for trends (`groups[].values`) and fallback steps that read a same-semantic card on
+  another node; and
+- returns `gaps` without a plan when no source can read a criterion, which the planner route does not let a
+  model paper over with a different quantity.
+
+It also pins period references (`card:<id>@2010`, `@2020`; request time on the node read) and the importer
+keeps the seed semantics for built-in node cards. Tests: `cargo test --workspace` **303 passing**.
+
+Plan-only benchmark after the port: **discovery 30/30, composability 30/30** (TypeScript reference 24/30
+each), evidence `docs/evidence/bench-rust-2026-12-17-final.json`, raw rows and commands in
+`docs/evidence/2026-12-17-round3.md`.
+
+Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yunnan-elev`,
+`mcda-africa-health`, `rate-hospitals-wuhan` and `fallback-wuhan` all succeeded (5/5). A sixth check,
+`change-kenya-pop`, failed on the 2010 WorldPop download (`data.worldpop.org` disconnected) and a transient
+`gh-compute` resource error, not on planning or handoff; the 2020 read, zones read and period pinning landed
+correctly. The full 30-case `--run` suite has not been run.
+
+Remaining in the planner/runtime: the TypeScript model-first interpreter is not ported; the executor does not
+yet expand loop groups or choose a fallback step when its primary fails (the fallback steps currently execute
+as ordinary planned steps); the chain planner covers the benchmark's shapes rather than the full TypeScript
+search.
 
 ## 8. Residual work before external production
 
-1. Port the TypeScript deterministic planner (backward chaining, composite chain assembly, loops/trend
-   groups, fallbacks, honest gap refusals); the composite rules now parse but plans still don't match.
-   Rerun the 30-case benchmark after each increment; do not call Rust at parity until discovery/composability
-   match.
+1. Close the remaining planner/runtime gaps above (model-first interpreter, loop expansion, fallback
+   selection). Keep the 30-case plan-only benchmark at parity while generalising; do not call the whole
+   pipeline at parity on that basis alone.
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance

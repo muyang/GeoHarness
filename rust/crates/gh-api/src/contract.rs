@@ -83,7 +83,9 @@ fn source_of<'a>(
             Some((card_of(cards, card_id)?, port))
         }
         InputRef::Card(id) => {
-            let card = card_of(cards, id.as_str())?;
+            // pinned cards: card:<id>@2010; the card is still the same card.
+            let id = id.split('@').next().unwrap_or(&id);
+            let card = card_of(cards, id)?;
             let first = ports(card, "outputs")
                 .first()
                 .and_then(|p| p.get("name").and_then(Value::as_str))

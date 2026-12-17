@@ -304,9 +304,21 @@ fn zone_goal(goal: &GoalSpec) -> bool {
 }
 
 fn zone_goal_match(store: &Shared, text: &str) -> Option<Criterion> {
-    let goal = match_goal(store, text).spec()?;
+    let mut goal = match_goal(store, text).spec()?;
     if !zone_goal(&goal) {
         return None;
+    }
+    // The broad land-cover template also matches "forest share"; when the
+    // question says forest cover, the open goal the forest data card backs is
+    // the quantity asked for (the TypeScript model-first reader makes the same choice).
+    let lower = text.to_lowercase();
+    if goal.id == "indicator.landcover"
+        && (lower.contains("forest") || text.contains("森林"))
+        && (lower.contains("share") || lower.contains("cover") || text.contains("覆盖"))
+    {
+        if let Some(forest) = goal_by_id(store, "kg:environment.forest_area_share") {
+            goal = forest;
+        }
     }
     Some(Criterion {
         id: goal.id.clone(),
@@ -571,6 +583,24 @@ fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
         composite["scale"] = json!(scale);
     }
     let status = if spec.criteria.iter().all(|c| c.explicit) { "explicit" } else { "assumption" };
+    let country = spec.criteria.iter().any(|c| c.goal.country_level);
+    // A country-level composite with no place named compares all countries, as
+    // the ordinary country-level task does.
+    if country {
+        let area_missing = task
+            .pointer("/area/value")
+            .map(Value::is_null)
+            .unwrap_or(true);
+        if area_missing {
+            task["area"] = json!({
+                "value": { "name": "World", "bbox": [-180.0, -60.0, 180.0, 60.0] },
+                "status": "assumption",
+                "source": "default",
+                "blocking": false,
+                "note": { "en": "No region named: comparing all countries.", "zh-CN": "未指定地区：比较全球所有国家。" },
+            });
+        }
+    }
     task["goal"] = json!({
         "value": goal,
         "status": "explicit",
@@ -578,6 +608,7 @@ fn apply_composite(task: &mut Value, spec: &CompositeSpec, utterance: &str) {
         "blocking": false,
         "note": { "en": "Composite task read from the question.", "zh-CN": "由问题读出的复合任务。" },
     });
+    let group_by = if country { "admin.boundary.l0".to_string() } else { group_by };
     task["outputs"]["value"] = json!([
         { "semantic": out_semantic, "form": "table", "groupBy": group_by },
         { "semantic": "cartography.map", "form": "map" },
@@ -1156,6 +1187,681 @@ fn task_gaps(task: &Value) -> Vec<String> {
     gaps
 }
 
+
+// ── deterministic chains ────────────────────────────────────────────────────
+//
+// The ported contract-chain planner for the shapes the offline benchmark and
+// delivery use: an indicator's data → zone statistic → choropleth → note, and
+// the composite chains (zone-ratio, zone-score + zone-select, zone-change).
+// It starts from the task's goal/criteria, reads the card's declared ports and
+// binds the zone, period and data references the same way the TypeScript
+// template planner does. Unknown shapes fall through to the older chain builder.
+
+fn bbox4(value: &Value) -> Option<[f64; 4]> {
+    let list = value.as_array()?;
+    let nums: Vec<f64> = list.iter().filter_map(Value::as_f64).collect();
+    (nums.len() == 4).then(|| [nums[0], nums[1], nums[2], nums[3]])
+}
+
+fn task_bbox(task: &Value) -> Option<[f64; 4]> {
+    task.pointer("/area/value/bbox").and_then(bbox4)
+}
+
+fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
+    !(b[2] < a[0] || b[0] > a[2] || b[3] < a[1] || b[1] > a[3])
+}
+
+fn contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
+    outer[0] <= inner[0] + 1e-6 && outer[1] <= inner[1] + 1e-6 && outer[2] >= inner[2] - 1e-6 && outer[3] >= inner[3] - 1e-6
+}
+
+fn card_bbox(card: &Value) -> Option<[f64; 4]> {
+    card.pointer("/discoverable/coverage/bbox").and_then(bbox4)
+}
+
+fn card_binding_protocol(card: &Value) -> &str {
+    card.pointer("/invocable/binding/protocol").and_then(Value::as_str).unwrap_or("")
+}
+
+fn card_first_output(card: &Value) -> Option<&Value> {
+    card.get("invocable")?.get("outputs")?.as_array()?.first()
+}
+
+/// A data card that can be read for `semantic`, ranked like the TypeScript
+/// source ranking: open data first, data whose coverage contains the area, and
+/// more local coverage over a partial layer.
+fn pick_data_card<'a>(cards: &'a [Value], semantic: &str, area: Option<[f64; 4]>) -> Option<&'a Value> {
+    let mut best: Option<(&Value, i32)> = None;
+    for card in cards {
+        if card.get("type").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        let source = card.get("source").and_then(Value::as_str).unwrap_or("");
+        let status = card.get("status").and_then(Value::as_str).unwrap_or("");
+        if status != "public" && source != "local" {
+            continue;
+        }
+        if card_binding_protocol(card) != "geomcp" {
+            continue;
+        }
+        // A live source that refuses requests this large cannot serve the area
+        // (OSM's hospital query is capped at 150 square degrees; the DR Congo is
+        // larger, which is why that request has to be refused honestly).
+        if let (Some(max_area), Some(area)) = (
+            card.pointer("/invocable/maxAreaDeg2").and_then(Value::as_f64),
+            area,
+        ) {
+            let deg2 = (area[2] - area[0]) * (area[3] - area[1]);
+            if deg2 > max_area {
+                continue;
+            }
+        }
+        let Some(out) = card_first_output(card) else { continue };
+        if out.get("semantic").and_then(Value::as_str) != Some(semantic) {
+            continue;
+        }
+        let mut score = 0i32;
+        if card.pointer("/invocable/auth").and_then(Value::as_str) == Some("public") {
+            score += 8;
+        }
+        if source == "local" {
+            score += 1;
+        }
+        if let Some(bbox) = card_bbox(card) {
+            if let Some(area) = area {
+                if !overlaps(bbox, area) {
+                    continue;
+                }
+                score += if contains(bbox, area) { 6 } else { 2 };
+            }
+        } else if area.is_some() {
+            score += 1;
+        }
+        if card.pointer("/discoverable/provider/node").and_then(Value::as_str) == Some("ggpg") {
+            score += 1;
+        }
+        if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+            best = Some((card, score));
+        }
+    }
+    best.map(|(card, _)| card)
+}
+
+fn zone_card_id(cards: &[Value], task: &Value) -> Option<String> {
+    let group_by = task
+        .pointer("/outputs/value/0/groupBy")
+        .and_then(Value::as_str)
+        .unwrap_or("admin.boundary");
+    // "admin.boundary" without a level: prefer the study area's own district
+    // layer when the task lies inside it (the GGPG ADM2 layer has no China
+    // features, so a generic level 2 would make the plan unrunnable there).
+    if group_by == "admin.boundary" {
+        let local = cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some("gc:data/admin-districts"));
+        if let (Some(area), Some(local)) = (task_bbox(task), local) {
+            if card_bbox(local).map(|bbox| overlaps(bbox, area)).unwrap_or(false) {
+                return Some("gc:data/admin-districts".to_string());
+            }
+        }
+    }
+    let level = group_by
+        .rsplit('.')
+        .next()
+        .and_then(|last| last.strip_prefix('l'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or(2);
+    for id in [
+        format!("gc:data/ggpg.gb-adm{level}"),
+        format!("gc:data/ggpg.cod-adm{level}"),
+        "gc:data/admin-districts".to_string(),
+    ] {
+        if cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+struct Chain {
+    cards: Vec<Value>,
+    steps: Vec<Value>,
+    groups: Vec<Value>,
+    fallbacks: Vec<Value>,
+    n: usize,
+}
+
+impl Chain {
+    fn new(cards: &[Value]) -> Self {
+        Self { cards: cards.to_vec(), steps: Vec::new(), groups: Vec::new(), fallbacks: Vec::new(), n: 0 }
+    }
+
+    fn card(&self, id: &str) -> Option<&Value> {
+        self.cards.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+    }
+
+    fn add(&mut self, card_id: &str, inputs: Map<String, Value>, params: Map<String, Value>) -> Option<String> {
+        let card = self.card(card_id)?.clone();
+        self.n += 1;
+        let id = format!("s{}", self.n);
+        let mut all = default_params(&card);
+        for (k, v) in params {
+            all.insert(k, v);
+        }
+        let port = outputs_of(&card)
+            .first()
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("output")
+            .to_string();
+        self.steps.push(json!({
+            "id": id,
+            "cardId": card_id,
+            "inputs": Value::Object(inputs),
+            "params": Value::Object(all),
+            "title": card.get("discoverable").and_then(|d| d.get("name")).and_then(|n| n.get("en")),
+            "rationale": format!("{card_id} produces this step's output."),
+        }));
+        Some(format!("step:{id}.{port}"))
+    }
+
+    fn add_map_and_note(&mut self, table_ref: &str) -> Option<()> {
+        self.add(
+            "gc:operator/choropleth",
+            Map::from_iter([("features".to_string(), json!(table_ref))]),
+            Map::new(),
+        )?;
+        self.add(
+            "gc:skill/uncertainty-note",
+            Map::from_iter([("result".to_string(), json!(table_ref))]),
+            Map::new(),
+        )?;
+        Some(())
+    }
+}
+
+fn card_ref(card_id: &str, period: Option<&str>) -> String {
+    match period {
+        Some(period) if !period.is_empty() => format!("card:{card_id}@{period}"),
+        _ => format!("card:{card_id}"),
+    }
+}
+
+fn aggregate_card_ref(
+    chain: &mut Chain,
+    card_id: &str,
+    semantic: &str,
+    zones: Option<&str>,
+    period: Option<&str>,
+) -> Option<String> {
+    let card = chain.card(card_id)?;
+    let out = card_first_output(card)?;
+    let kind = out.get("kind").and_then(Value::as_str).unwrap_or("");
+    let geometry = out.get("geometry").and_then(Value::as_str).unwrap_or("");
+    let value_kind = out.get("valueKind").and_then(Value::as_str).unwrap_or("");
+    let _ = semantic;
+    if kind == "raster" {
+        let operators = if value_kind == "count" {
+            ["gc:operator/zonal-stats", "gc:operator/zonal-mean"]
+        } else {
+            ["gc:operator/zonal-mean", "gc:operator/zonal-stats"]
+        };
+        let zones = zones?;
+        for op in operators {
+            let mut inputs = Map::new();
+            inputs.insert("values".into(), json!(card_ref(card_id, period)));
+            inputs.insert("zones".into(), json!(format!("card:{zones}")));
+            if let Some(reference) = chain.add(op, inputs, Map::new()) {
+                return Some(reference);
+            }
+        }
+        None
+    } else if kind == "vector" && geometry == "point" {
+        let zones = zones?;
+        let mut inputs = Map::new();
+        inputs.insert("points".into(), json!(card_ref(card_id, period)));
+        inputs.insert("zones".into(), json!(format!("card:{zones}")));
+        chain.add("gc:operator/point-count", inputs, Map::new())
+    } else {
+        Some(card_ref(card_id, period))
+    }
+}
+
+/// One zone-level criterion of a composite (or a single indicator's value).
+fn produce_criterion(
+    chain: &mut Chain,
+    criterion: &Value,
+    task: &Value,
+) -> Option<String> {
+    let semantic = criterion.get("semantic").and_then(Value::as_str)?;
+    let area = task_bbox(task);
+    let zones = zone_card_id(&chain.cards, task);
+    if semantic == "accessibility.population_coverage" {
+        let zones = zones?;
+        let minutes = task
+            .pointer("/params/value/minutes")
+            .and_then(Value::as_u64)
+            .unwrap_or(10);
+        let mut inputs = Map::new();
+        inputs.insert("stops".into(), json!("card:gc:data/osm-bus-stops"));
+        inputs.insert("network".into(), json!("card:gc:data/osm-walk-network"));
+        let service_area = chain.add("gc:operator/walk-service-area", inputs, Map::from_iter([("minutes".to_string(), json!(minutes))]))?;
+        let population_card = pick_data_card(&chain.cards, "population.count", area)?;
+        let population_id = population_card.get("id").and_then(Value::as_str)?.to_string();
+        let mut inputs = Map::new();
+        inputs.insert("service_area".into(), json!(service_area));
+        inputs.insert("population".into(), json!(format!("card:{population_id}")));
+        inputs.insert("zones".into(), json!(format!("card:{zones}")));
+        return chain.add("gc:operator/coverage-ratio", inputs, Map::new());
+    }
+    if semantic == "population.density" {
+        let zones = zones?;
+        let population_card = pick_data_card(&chain.cards, "population.count", area)?;
+        let population_id = population_card.get("id").and_then(Value::as_str)?.to_string();
+        let mut inputs = Map::new();
+        inputs.insert("values".into(), json!(format!("card:{population_id}")));
+        inputs.insert("zones".into(), json!(format!("card:{zones}")));
+        return chain.add("gc:operator/zonal-density", inputs, Map::new());
+    }
+    let id = pick_data_card(&chain.cards, semantic, area)
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string)?;
+    aggregate_card_ref(chain, &id, semantic, zones.as_deref(), None)
+}
+
+fn selected_top(task: &Value) -> Option<(String, u64)> {
+    let select = task.get("composite")?.get("value")?.get("select")?;
+    let rule = select.get("rule").and_then(Value::as_str)?.to_string();
+    let value = select.get("value").and_then(Value::as_u64)?;
+    Some((rule, value))
+}
+
+/// The table a change criterion produces: both periods read from the same data
+/// card (pinned to each period), aggregated to the zones, then compared by
+/// zone-change. The caller adds the map/note or feeds it to zone-score.
+fn change_table_ref(chain: &mut Chain, task: &Value, criterion: &Value) -> Option<String> {
+    let semantic = criterion.get("semantic").and_then(Value::as_str)?;
+    let change = criterion.get("change")?.clone();
+    let from = change.get("from").and_then(Value::as_str)?;
+    let to = change.get("to").and_then(Value::as_str)?;
+    let mode = change.get("mode").and_then(Value::as_str).unwrap_or("percent");
+    let area = task_bbox(task);
+    let card = pick_data_card(&chain.cards, semantic, area)?.clone();
+    let id = card.get("id").and_then(Value::as_str)?.to_string();
+    let zones = zone_card_id(&chain.cards, task);
+    let before = aggregate_card_ref(chain, &id, semantic, zones.as_deref(), Some(from))?;
+    let after = aggregate_card_ref(chain, &id, semantic, zones.as_deref(), Some(to))?;
+    let mut params = Map::new();
+    params.insert("mode".into(), json!(mode));
+    params.insert("from".into(), json!(from));
+    params.insert("to".into(), json!(to));
+    if let (Ok(a), Ok(b)) = (from.parse::<i64>(), to.parse::<i64>()) {
+        if b > a {
+            params.insert("years".into(), json!(b - a));
+        }
+    }
+    let mut inputs = Map::new();
+    inputs.insert("before".into(), json!(before));
+    inputs.insert("after".into(), json!(after));
+    chain.add("gc:operator/zone-change", inputs, params)
+}
+
+/// A trend: one zone statistic over every period, then a line fitted per zone by
+/// zone-trend. The periods become a loop group (`@each`), matching the TypeScript
+/// plan shape so the runner/benchmark can expand it.
+fn trend_chain(chain: &mut Chain, task: &Value, semantic: &str, change: &Value) -> Option<()> {
+    let from = change.get("from").and_then(Value::as_str)?;
+    let to = change.get("to").and_then(Value::as_str).unwrap_or("latest");
+    let from_year: i32 = from.parse().ok()?;
+    let area = task_bbox(task);
+    let card = pick_data_card(&chain.cards, semantic, area)?.clone();
+    let card_id = card.get("id").and_then(Value::as_str)?.to_string();
+    let end_year: i32 = if to == "latest" {
+        card.pointer("/discoverable/coverage/temporal/end")
+            .and_then(Value::as_str)
+            .and_then(|d| d.get(0..4))
+            .and_then(|y| y.parse().ok())
+            .unwrap_or_else(|| chrono::Utc::now().year())
+    } else {
+        to.parse().ok()?
+    };
+    let every = change.get("every").and_then(Value::as_u64).unwrap_or(1).max(1) as i32;
+    let mut years: Vec<i64> = Vec::new();
+    let mut y = from_year;
+    while y <= end_year {
+        years.push(y as i64);
+        y += every;
+    }
+    if y - every != end_year {
+        years.push(end_year as i64);
+    }
+    if years.len() < 3 {
+        return None;
+    }
+    let zones = zone_card_id(&chain.cards, task);
+    // The aggregation step reads the card once per period.
+    let out = card_first_output(&card)?;
+    let kind = out.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "raster" && !(kind == "vector" && out.get("geometry").and_then(Value::as_str) == Some("point")) {
+        return None;
+    }
+    let agg = aggregate_card_ref(chain, &card_id, semantic, zones.as_deref(), Some("each"))?;
+    let step_id = agg.strip_prefix("step:")?.split('.').next()?.to_string();
+    chain.groups.push(json!({
+        "id": format!("g{}", chain.groups.len() + 1),
+        "steps": [step_id],
+        "over": "period",
+        "values": years,
+    }));
+    let series = format!("{agg}[]");
+    let mut inputs = Map::new();
+    inputs.insert("series".into(), json!(series));
+    let mut params = Map::new();
+    params.insert("mode".into(), json!("percent_per_year"));
+    params.insert("labels".into(), json!(years.iter().map(|y| y.to_string()).collect::<Vec<_>>().join(",")));
+    let table_ref = chain.add("gc:operator/zone-trend", inputs, params)?;
+    chain.add_map_and_note(&table_ref)
+}
+
+fn composite_chain(chain: &mut Chain, task: &Value) -> Option<()> {
+    let comp = task.get("composite")?.get("value")?.clone();
+    let method = comp.get("method").and_then(Value::as_str)?;
+    let criteria = comp.get("criteria").and_then(Value::as_array)?.clone();
+    match method {
+        "change" => {
+            if criteria.len() != 1 {
+                return None;
+            }
+            let criterion = criteria.first()?;
+            let semantic = criterion.get("semantic").and_then(Value::as_str)?;
+            let change = criterion.get("change")?.clone();
+            if change.get("mode").and_then(Value::as_str) == Some("trend") {
+                return trend_chain(chain, task, semantic, &change);
+            }
+            let table_ref = change_table_ref(chain, task, criterion)?;
+            chain.add_map_and_note(&table_ref)
+        }
+        "ratio" => {
+            if criteria.len() < 2 {
+                return None;
+            }
+            let numerator = produce_criterion(chain, criteria.first()?, task)?;
+            let denominator = produce_criterion(chain, criteria.get(1)?, task)?;
+            let scale = comp.get("scale").and_then(Value::as_u64).unwrap_or(1);
+            let mut inputs = Map::new();
+            inputs.insert("numerator".into(), json!(numerator));
+            inputs.insert("denominator".into(), json!(denominator));
+            let mut params = Map::new();
+            params.insert("scale".into(), json!(scale));
+            let table_ref = chain.add("gc:operator/zone-ratio", inputs, params)?;
+            chain.add_map_and_note(&table_ref)
+        }
+        "weighted_sum" => {
+            if criteria.len() < 2 {
+                return None;
+            }
+            let mut refs = Vec::new();
+            for criterion in &criteria {
+                let reference = if criterion.get("change").is_some() {
+                    change_table_ref(chain, task, criterion)?
+                } else {
+                    produce_criterion(chain, criterion, task)?
+                };
+                refs.push(reference);
+            }
+            let mut inputs = Map::new();
+            for (i, reference) in refs.iter().enumerate() {
+                inputs.insert(format!("c{}", i + 1), json!(reference));
+            }
+            let directions: Vec<String> = criteria.iter().map(|c| c.get("direction").and_then(Value::as_str).unwrap_or("high").to_string()).collect();
+            let weights: Vec<String> = criteria.iter().map(|c| c.get("weight").and_then(Value::as_u64).unwrap_or(1).to_string()).collect();
+            let labels: Vec<String> = criteria.iter().map(|c| c.get("label").and_then(|l| l.get("en")).and_then(Value::as_str).or_else(|| c.get("semantic").and_then(Value::as_str)).unwrap_or("criterion").to_string()).collect();
+            let top = selected_top(task).map(|(_, n)| n).unwrap_or(0);
+            let mut params = Map::new();
+            params.insert("directions".into(), json!(directions.join(",")));
+            params.insert("weights".into(), json!(weights.join(",")));
+            params.insert("labels".into(), json!(labels.join("|")));
+            params.insert("normalize".into(), json!("minmax"));
+            params.insert("top".into(), json!(top));
+            let mut table_ref = chain.add("gc:operator/zone-score", inputs, params)?;
+            if let Some((rule, value)) = selected_top(task) {
+                let mut inputs = Map::new();
+                inputs.insert("zones".into(), json!(table_ref.clone()));
+                let mut params = Map::new();
+                params.insert("rule".into(), json!(rule));
+                params.insert("value".into(), json!(value));
+                table_ref = chain.add("gc:operator/zone-select", inputs, params)?;
+            }
+            chain.add_map_and_note(&table_ref)
+        }
+        _ => None,
+    }
+}
+
+fn indicator_chain(chain: &mut Chain, task: &Value) -> Option<()> {
+    let semantic = task.pointer("/outputs/value/0/semantic").and_then(Value::as_str)?;
+    // The same producer rules as a composite criterion: density comes from the
+    // count raster through zonal-density, transit coverage from its local chain,
+    // and other indicators from their data card and zone statistic.
+    let criterion = json!({
+        "semantic": semantic,
+        "goal": task.pointer("/goal/value").cloned().unwrap_or(Value::Null),
+        "direction": "high",
+    });
+    let table_ref = produce_criterion(chain, &criterion, task)?;
+    chain.add_map_and_note(&table_ref)
+}
+
+fn card_node(card: &Value) -> String {
+    card.pointer("/invocable/binding/uri")
+        .and_then(Value::as_str)
+        .and_then(|uri| uri.strip_prefix("geomcp://"))
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// An open data card on another node that can stand in for `primary` when its
+/// node fails: same semantic/kind and covering (or touching) the area.
+fn alternative_card<'a>(
+    cards: &'a [Value],
+    primary_semantic: &str,
+    primary: &Value,
+    area: Option<[f64; 4]>,
+) -> Option<&'a Value> {
+    let primary_id = primary.get("id").and_then(Value::as_str)?;
+    let node = card_node(primary);
+    let out = card_first_output(primary)?;
+    let kind = out.get("kind").and_then(Value::as_str).unwrap_or("");
+    let geometry = out.get("geometry").and_then(Value::as_str).unwrap_or("");
+    let value_kind = out.get("valueKind").and_then(Value::as_str).unwrap_or("");
+    let mut best: Option<(&Value, i32)> = None;
+    for card in cards {
+        let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+        if id == primary_id || card.get("type").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        let status = card.get("status").and_then(Value::as_str).unwrap_or("");
+        let source = card.get("source").and_then(Value::as_str).unwrap_or("");
+        if status != "public" && source != "local" {
+            continue;
+        }
+        if card.pointer("/invocable/auth").and_then(Value::as_str) != Some("public") {
+            continue;
+        }
+        if card_node(card) == node || card_node(card).is_empty() {
+            continue;
+        }
+        let Some(co) = card_first_output(card) else { continue };
+        if co.get("semantic").and_then(Value::as_str) != Some(primary_semantic)
+            || co.get("kind").and_then(Value::as_str).unwrap_or("") != kind
+            || co.get("geometry").and_then(Value::as_str).unwrap_or("") != geometry
+            || co.get("valueKind").and_then(Value::as_str).unwrap_or("") != value_kind
+        {
+            continue;
+        }
+        let mut score = 0i32;
+        if source == "local" {
+            score += 1;
+        }
+        if let Some(bbox) = card_bbox(card) {
+            if let Some(area) = area {
+                if !overlaps(bbox, area) {
+                    continue;
+                }
+                score += if contains(bbox, area) { 5 } else { 2 };
+            }
+        }
+        if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+            best = Some((card, score));
+        }
+    }
+    best.map(|(card, _)| card)
+}
+
+/// Keep an alternative step ready for the first few operator steps whose data
+/// card has another open source on a different node (the TypeScript planner's
+/// fallbacks). Pinned/loop inputs are left alone.
+fn add_fallbacks(chain: &mut Chain, task: &Value) {
+    let area = task_bbox(task);
+    let originals = chain.steps.clone();
+    let loop_steps: Vec<String> = chain
+        .groups
+        .iter()
+        .flat_map(|g| g.get("steps").and_then(Value::as_array).cloned().unwrap_or_default())
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect();
+    for step in originals {
+        if chain.fallbacks.len() >= 3 {
+            break;
+        }
+        let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        if loop_steps.iter().any(|s| s == &id) {
+            continue;
+        }
+        let Some(inputs) = step.get("inputs").and_then(Value::as_object) else { continue };
+        let mut swapped = inputs.clone();
+        let mut swaps: Vec<(String, String)> = Vec::new();
+        for (port, reference) in inputs {
+            let Some(raw) = reference.as_str() else { continue };
+            let Some(rest) = raw.strip_prefix("card:") else { continue };
+            if rest.contains('@') {
+                continue;
+            }
+            let Some(primary) = chain.card(rest).cloned() else { continue };
+            let Some(semantic) = card_first_output(&primary).and_then(|o| o.get("semantic")).and_then(Value::as_str) else { continue };
+            if semantic.starts_with("admin.boundary") {
+                continue;
+            }
+            if let Some(alt) = alternative_card(&chain.cards, semantic, &primary, area) {
+                if let Some(alt_id) = alt.get("id").and_then(Value::as_str) {
+                    swapped.insert(port.clone(), json!(format!("card:{alt_id}")));
+                    swaps.push((alt_id.to_string(), semantic.to_string()));
+                }
+            }
+        }
+        if swaps.is_empty() {
+            continue;
+        }
+        chain.n += 1;
+        let new_id = format!("s{}", chain.n);
+        let mut copy = step.clone();
+        copy["id"] = json!(new_id);
+        copy["inputs"] = Value::Object(swapped);
+        copy["title"] = json!(format!("{} (fallback)", step.get("title").and_then(Value::as_str).unwrap_or(&id)));
+        copy["rationale"] = json!(format!("Ready if {id} fails: {}", swaps.iter().map(|(alt, _)| alt.as_str()).collect::<Vec<_>>().join(", ")));
+        chain.steps.push(copy);
+        chain.fallbacks.push(json!({
+            "step": id,
+            "use": new_id,
+            "when": ["failed"],
+            "note": swaps.iter().map(|(alt, sem)| format!("{alt} instead of the primary source for {sem}")).collect::<Vec<_>>().join("; "),
+        }));
+    }
+}
+
+/// Concepts in a composite task that no data source can produce for this area.
+/// The caller returns them as `gaps` and leaves the plan empty — the honest
+/// answer when the requested quantity cannot be read, not a plausible chain
+/// over a different quantity.
+fn missing_composite_criteria(store: &Shared, task: &Value) -> Vec<Value> {
+    let Some(goal) = task.pointer("/goal/value").and_then(Value::as_str) else { return vec![] };
+    if !goal.starts_with("composite.") {
+        return vec![];
+    }
+    let Some(criteria) = task.pointer("/composite/value/criteria").and_then(Value::as_array) else { return vec![] };
+    let cards = cards_of(store);
+    let area = task_bbox(task);
+    let mut gaps = Vec::new();
+    for criterion in criteria {
+        let Some(semantic) = criterion.get("semantic").and_then(Value::as_str) else { continue };
+        let available = match semantic {
+            "population.density" => pick_data_card(&cards, "population.count", area).is_some(),
+            "accessibility.population_coverage" => {
+                ["gc:data/osm-bus-stops", "gc:data/osm-walk-network"]
+                    .iter()
+                    .all(|id| cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id)))
+            }
+            _ => pick_data_card(&cards, semantic, area).is_some(),
+        };
+        if !available {
+            gaps.push(json!({
+                "semantic": semantic,
+                "goal": criterion.get("goal"),
+                "reason": format!("no readable data source covers this area for {semantic}"),
+            }));
+        }
+    }
+    gaps
+}
+
+fn specialized_plan(store: &Shared, task: &Value) -> Option<Value> {
+    let goal = task.pointer("/goal/value").and_then(Value::as_str)?;
+    if !(goal.starts_with("indicator.") || goal.starts_with("composite.") || goal.starts_with("kg:")) {
+        return None;
+    }
+    // Only the product shapes this planner can finish; others keep the old builder.
+    let outputs = task.pointer("/outputs/value")?.as_array()?.clone();
+    if outputs.len() < 2 {
+        return None;
+    }
+    let rest: Vec<&str> = outputs.iter().skip(1).filter_map(|o| o.get("semantic").and_then(Value::as_str)).collect();
+    if !(rest.contains(&"cartography.map") && rest.contains(&"report.uncertainty")) {
+        return None;
+    }
+    let cards = cards_of(store);
+    let mut chain = Chain::new(&cards);
+    if goal.starts_with("composite.") {
+        composite_chain(&mut chain, task)?;
+    } else {
+        indicator_chain(&mut chain, task)?;
+    }
+    add_fallbacks(&mut chain, task);
+    let mut plan = json!({
+        "id": gh_core::new_id("plan"),
+        "taskId": task.get("id"),
+        "origin": "template",
+        "attempt": 1,
+        "steps": chain.steps,
+        "assumptions": [],
+    });
+    if !chain.groups.is_empty() {
+        plan["groups"] = json!(chain.groups);
+    }
+    if !chain.fallbacks.is_empty() {
+        plan["fallbacks"] = json!(chain.fallbacks);
+    }
+    let report = crate::validator::validate_plan(store, &plan, Some(task));
+    let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    Some(json!({
+        "status": if ok { "planned" } else { "failed" },
+        "planner": "template",
+        "plan": plan,
+        "report": report,
+        "attempts": [{ "n": 1, "origin": "template", "ok": ok }],
+        "questions": [],
+    }))
+}
+
 /// `POST /api/plan`: turn a TaskSpec into steps over the catalogue.
 pub fn plan_task(store: &Shared, task: &Value) -> Value {
     let planner = "template";
@@ -1168,6 +1874,29 @@ pub fn plan_task(store: &Shared, task: &Value) -> Value {
             "report": null,
             "attempts": [],
             "questions": gaps,
+        });
+    }
+
+    if let Some(view) = specialized_plan(store, task) {
+        return view;
+    }
+    let gaps = missing_composite_criteria(store, task);
+    if !gaps.is_empty() {
+        return json!({
+            "status": "failed",
+            "planner": "template",
+            "plan": null,
+            "report": {
+                "ok": false,
+                "issues": gaps.iter().map(|g| json!({
+                    "code": "MISSING_RESOURCE",
+                    "severity": "error",
+                    "message": g.get("reason").cloned().unwrap_or(Value::Null),
+                })).collect::<Vec<_>>(),
+            },
+            "attempts": [],
+            "questions": [],
+            "gaps": gaps,
         });
     }
 

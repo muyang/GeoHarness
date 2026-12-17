@@ -469,12 +469,21 @@ fn write_cached_cards(node_id: &str, cards: &[Value]) {
     }
 }
 
-fn merge_cards(store: &Shared, cards: &[Value]) -> Result<usize, String> {
+fn is_builtin_node(id: &str) -> bool {
+    matches!(id, "gh-data-01" | "gh-compute-01")
+}
+
+fn merge_cards(store: &Shared, node_id: &str, cards: &[Value]) -> Result<usize, String> {
     let mut state = store.lock();
     let mut imported = 0usize;
     for card in cards {
         let Some(id) = card.get("id").and_then(Value::as_str) else { continue };
         match state.cards.iter().position(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
+            // The built-in GeoNodes publish a generic conversion of the seed
+            // cards (all quantities become `data.generic`). The seed cards carry
+            // the real semantics, so an existing seed card is never overwritten
+            // by an import from those nodes.
+            Some(_) if is_builtin_node(node_id) => continue,
             Some(index) => state.cards[index] = card.clone(),
             None => state.cards.push(card.clone()),
         }
@@ -491,7 +500,7 @@ fn merge_cards(store: &Shared, cards: &[Value]) -> Result<usize, String> {
 pub fn import_catalog(store: &Shared, node: &Node) -> Result<Value, String> {
     if let Some(mut cards) = read_cached_cards(&node.id) {
         cards.retain(|card| !skip_built_in_skill(&node.id, card));
-        let imported = merge_cards(store, &cards)?;
+        let imported = merge_cards(store, &node.id, &cards)?;
         return Ok(serde_json::json!({
             "node": node.id, "imported": imported, "rejected": [], "via": "cache"
         }));
@@ -545,6 +554,7 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
                         .iter()
                         .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
                     {
+                        Some(_) if is_builtin_node(&node.id) => continue,
                         Some(index) => state.cards[index] = card,
                         None => state.cards.push(card),
                     }
@@ -626,6 +636,7 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
             .iter()
             .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
         {
+            Some(_) if is_builtin_node(&node.id) => continue,
             Some(index) => state.cards[index] = card,
             None => state.cards.push(card),
         }

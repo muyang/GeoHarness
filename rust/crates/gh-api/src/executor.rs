@@ -23,6 +23,35 @@ pub enum InputRef {
     Card(String),
 }
 
+/// Split a card reference's pinned period: `gc:data/x@2010` → (id, Some("2010")).
+pub fn card_ref_parts(reference: &str) -> (String, Option<String>) {
+    match reference.rsplit_once('@') {
+        Some((id, period)) if !id.is_empty() && !period.is_empty() => (id.to_string(), Some(period.to_string())),
+        _ => (reference.to_string(), None),
+    }
+}
+
+/// The temporal object a data read sends for a pinned period or the task period.
+fn request_temporal(task: &Value, pinned: Option<&str>) -> Option<Value> {
+    if let Some(period) = pinned {
+        if period == "latest" {
+            return None;
+        }
+        if period.len() == 4 && period.chars().all(|c| c.is_ascii_digit()) {
+            return Some(json!({ "start": format!("{period}-01-01"), "end": format!("{period}-12-31") }));
+        }
+        // `YYYY-MM-DD..YYYY-MM-DD` or a single year-like token: let the node read it as a period if it can.
+        if let Some((a, b)) = period.split_once("..") {
+            return Some(json!({ "start": a, "end": b }));
+        }
+        return None;
+    }
+    let value = task.get("time")?.get("value")?;
+    let start = value.get("start").and_then(Value::as_str)?;
+    let end = value.get("end").and_then(Value::as_str)?;
+    Some(json!({ "start": start, "end": end }))
+}
+
 pub fn parse_ref(reference: &str) -> Option<InputRef> {
     if let Some(rest) = reference.strip_prefix("step:") {
         let (step, port) = rest.split_once('.')?;
@@ -362,6 +391,7 @@ fn read_data_card(
     task: &Value,
     checks: &mut Vec<Value>,
     run_id: &str,
+    pinned: Option<&str>,
 ) -> Result<Value, String> {
     let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let node = node_of(card);
@@ -381,10 +411,9 @@ fn read_data_card(
         call.insert("spatial".into(), request_spatial(&bbox, crs.as_deref()));
     }
     let mut params = Map::new();
-    if let Some(period) = task.get("time").and_then(|t| t.get("value")) {
-        if !period.is_null() {
-            params.insert("period".into(), period.clone());
-        }
+    if let Some(period) = request_temporal(task, pinned) {
+        call.insert("temporal".into(), period.clone());
+        params.insert("period".into(), period);
     }
     call.insert("params".into(), Value::Object(params));
     let outcome = crate::node::execute(&config, Value::Object(call));
@@ -461,7 +490,8 @@ fn run_step(
                         None => missing.push(name.clone()),
                     }
                 }
-                Some(InputRef::Card(id)) => {
+                Some(InputRef::Card(raw_id)) => {
+                    let (id, pinned) = card_ref_parts(&raw_id);
                     match card_by_id(store, &id) {
                         // A card whose file is on this server is read here, so the
                         // operator receives the data itself rather than a name.
@@ -497,7 +527,7 @@ fn run_step(
                         Some(referenced)
                             if referenced.get("type").and_then(Value::as_str) == Some("data") =>
                         {
-                            match read_data_card(&referenced, task, &mut checks, run_id) {
+                            match read_data_card(&referenced, task, &mut checks, run_id, pinned.as_deref()) {
                                 Ok(artifact) => {
                                     resolved.insert(name.clone(), artifact);
                                 }

@@ -2,7 +2,7 @@
 
 GeoHarness is a decentralized platform for collaborating on geospatial data and models. It is built on GeoNexus-SDK 1.2.0 (github.com/muyang/GeoNexus-SDK) and follows `GeoHarness-Design-EN.docx`.
 
-> **Delivery baseline (2026-12-17).** The supported server is the **Rust** implementation (`rust/`, cargo) with the React app and the Python GeoNodes. `npm run dev` builds and runs it; a Rust toolchain (cargo) is required. The TypeScript server (`server/`) is kept as the reference implementation — use `npm run dev:ts` / `npm run start:ts` for it. Scope, verification, benchmark results and open parity gaps: [docs/DELIVERY.md](docs/DELIVERY.md); deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Current gaps:** composite task shapes now parse, but the deterministic planner is not ported yet — plan-only discovery is 17/30 and composability 23/30 against the TypeScript reference's 24/30 each; the node file handoff is fixed and verified, but the automatic execution spot check still fails because the template plan is wrong. The TypeScript reference is available with `npm run dev:ts`.
+> **Delivery baseline (2026-12-17).** The supported server is the **Rust** implementation (`rust/`, cargo) with the React app and the Python GeoNodes. `npm run dev` builds and runs it; a Rust toolchain (cargo) is required. The TypeScript server (`server/`) is kept as the reference implementation — use `npm run dev:ts` / `npm run start:ts` for it. Scope, verification, benchmark results and open parity gaps: [docs/DELIVERY.md](docs/DELIVERY.md); deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Current status:** the deterministic chain planner now covers indicator plans and composite `ratio` / `change` / `trend` / `score` chains, period groups, fallbacks and honest gap refusals. The 30-case plan-only benchmark is **30/30 discovery and 30/30 composability** (TypeScript reference 24/30 each). The node file handoff is fixed, and automatic execution spot checks pass (including a remote GGPG composite and a fallback plan). Still open: the TypeScript model-first interpreter, executor support for plan loops and fallback selection, the local raster adapter, storage quota, guest persistence, the board and placement gaps, and the full 30-case `--run` execution/acceptance suite. The TypeScript reference is available with `npm run dev:ts`.
 
 ## Setup
 
@@ -149,6 +149,8 @@ One page: chat and canvas together.
 ```bash
 GH_BENCH_URL=http://127.0.0.1:8787 GH_BENCH_USER=you GH_BENCH_PASSWORD=… npm run bench -- --run
 ```
+
+Current Rust (2026-12-17, plan-only): **30/30 discovery, 30/30 composability**. TypeScript reference: 24/30 each. Evidence: `docs/evidence/bench-rust-2026-12-17-final.json`, summary in `docs/DELIVERY.md`.
 
 ## Expert skills (fields of GIS application)
 

@@ -870,7 +870,7 @@ async fn a_task_with_a_blocking_gap_is_asked_about_instead_of_planned() {
 }
 
 #[tokio::test]
-async fn an_indicator_task_plans_three_steps_over_the_catalogue() {
+async fn an_indicator_task_plans_a_zone_statistic_over_the_catalogue() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let task = parse(
@@ -893,15 +893,15 @@ async fn an_indicator_task_plans_three_steps_over_the_catalogue() {
     assert_eq!(steps.len(), 3, "{steps:?}");
     assert_eq!(steps[0]["cardId"], "gc:operator/zonal-density");
     assert_eq!(steps[0]["inputs"]["values"], "card:gc:data/worldpop-2020");
+    assert_eq!(steps[0]["inputs"]["zones"], "card:gc:data/admin-districts");
     assert_eq!(steps[1]["cardId"], "gc:operator/choropleth");
     assert_eq!(steps[1]["inputs"]["features"], "step:s1.table");
     // The report reads the table, not the map drawn from it.
     assert_eq!(steps[2]["inputs"]["result"], "step:s1.table");
 
-    // The zones input has no card to bind, so the plan is returned but not ok.
-    assert_eq!(body["status"], "failed");
-    let issues = body["report"]["issues"].as_array().unwrap();
-    assert!(issues.iter().any(|i| i["input"] == "zones" && i["severity"] == "error"));
+    // The new deterministic planner binds the zones too, so the plan is valid.
+    assert_eq!(body["status"], "planned", "{body}");
+    assert_eq!(body["report"]["ok"], true);
 }
 
 // ── runs ────────────────────────────────────────────────────────────────
@@ -1021,11 +1021,29 @@ async fn a_finished_run_is_listed_and_can_be_reviewed() {
 // ── validation and diagnosis ────────────────────────────────────────────
 
 #[tokio::test]
-async fn validating_reports_the_unconnected_input_the_planner_left() {
+async fn validating_reports_an_unconnected_required_input() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
-    let (task, plan) = planned(&f.app, &cookie).await;
-
+    let task = parse(
+        &f.app,
+        &cookie,
+        serde_json::json!({
+            "utterance": "population density in 2023",
+            "map": { "bbox": [114.2, 30.5, 114.4, 30.66], "selection": "Central Wuhan" }
+        }),
+    )
+    .await;
+    // The values are bound, the zones are not: a required input the validator
+    // must report (the planner now binds both, so this is a manual plan).
+    let plan = serde_json::json!({
+        "id": "p_unconnected", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [
+            { "id": "s1", "cardId": "gc:operator/zonal-density",
+              "inputs": { "values": "card:gc:data/worldpop-2020" }, "params": {} },
+            { "id": "s2", "cardId": "gc:operator/choropleth",
+              "inputs": { "features": "step:s1.table" }, "params": {} }
+        ]
+    });
     let (status, _, report) = send(
         &f.app,
         with_cookie("POST", "/api/plan/validate", &cookie, Some(serde_json::json!({

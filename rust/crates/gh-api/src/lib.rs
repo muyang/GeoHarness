@@ -1152,7 +1152,14 @@ async fn plan_task(
         .and_then(|r| r.get("ok"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !contract_ok && llm::enabled(&store) {
+    // An honest gap says the quantity cannot be read here; a model must not
+    // paper over it with a different quantity.
+    let honest_gap = view
+        .get("gaps")
+        .and_then(Value::as_array)
+        .map(|g| !g.is_empty())
+        .unwrap_or(false);
+    if !contract_ok && !honest_gap && llm::enabled(&store) {
         let task_id = task.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let project = project_context(&store, &headers);
         let outcome = tokio::task::spawn_blocking({
@@ -4064,11 +4071,18 @@ async fn kg_bridges(State(store): State<Shared>, headers: HeaderMap) -> Result<J
                 .cloned()
                 .unwrap_or_default();
             let (cross, entities) = bridges::edges_for(&types, 5);
-            Ok(Json(json!({
+            let no_cross = cross.is_empty();
+            let mut out = json!({
                 "cross": cross,
                 "entities": entities,
                 "stats": { "cross": cross.len(), "entities": entities.len() },
-            })))
+            });
+            if no_cross {
+                out["reason"] = json!(
+                    "the GeoKG node answered but reported no entity types that map to a platform concept"
+                );
+            }
+            Ok(Json(out))
         }
         Err(error) => Ok(Json(json!({
             "cross": [],

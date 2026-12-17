@@ -131,8 +131,25 @@ impl State {
         // overwritten.
         for card in &seed.cards {
             let id = card.get("id").and_then(Value::as_str).unwrap_or("");
-            if !id.is_empty() && !self.cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
-                self.cards.push(card.clone());
+            if id.is_empty() {
+                continue;
+            }
+            match self.cards.iter().position(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
+                None => self.cards.push(card.clone()),
+                Some(index) => {
+                    // A previous Rust build let the built-in GeoNodes' generic
+                    // conversions overwrite seed cards (all quantities became
+                    // data.generic). Restore a seed card whose stored copy is bound
+                    // to a built-in node; user/third-party cards are left alone.
+                    let bound = self.cards[index]
+                        .pointer("/invocable/binding/uri")
+                        .and_then(Value::as_str)
+                        .map(|uri| uri.starts_with("geomcp://gh-data-01/") || uri.starts_with("geomcp://gh-compute-01/"))
+                        .unwrap_or(false);
+                    if bound {
+                        self.cards[index] = card.clone();
+                    }
+                }
             }
         }
     }

@@ -153,6 +153,11 @@ pub fn validate_plan(store: &Shared, plan: &Value, task: Option<&Value>) -> Valu
                 }
                 for port in ports(card, "inputs") {
                     let Some(name) = port.get("name").and_then(Value::as_str) else { continue };
+                    if port.get("required") == Some(&Value::Bool(false)) {
+                        // Optional ports (zone-score c3..c6, uncertainty-note headline …)
+                        // may stay unbound; the card fills their defaults.
+                        continue;
+                    }
                     let reference = bound
                         .iter()
                         .find(|(n, _)| n == name)
@@ -188,7 +193,9 @@ pub fn validate_plan(store: &Shared, plan: &Value, task: Option<&Value>) -> Valu
                                 let _ = from_port;
                             }
                             Some(crate::executor::InputRef::Card(id)) => {
-                                if card_of(&cards, &id).is_some() {
+                                // card refs may be pinned to a period: card:<id>@2010 / @latest.
+                                let base_id = id.split('@').next().unwrap_or(&id).to_string();
+                                if card_of(&cards, &base_id).is_some() {
                                     edges.insert(format!("{step_id}.{name}"), json!("valid"));
                                 } else {
                                     issues.push(at(
