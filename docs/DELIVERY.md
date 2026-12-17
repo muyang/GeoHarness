@@ -18,18 +18,16 @@ complete at the configuration, default and documentation level. The plan-only pa
 30/30 discovery and 30/30 composability against the TypeScript reference's 24/30 each — but the Rust baseline
 is not yet delivery-ready.** The deterministic chain planner now covers indicator plans, composite
 ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
-is fixed; automatic execution spot checks pass on several plans, and `cargo test --workspace` is 312 passing
-(§7). The
-executor now expands plan loop groups, selects planned fallbacks when their primary step fails, applies node
-checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the HTTP handler. The
-full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution 19/29, acceptance
-18/29** (the expected-gap case is excluded from the execution denominator; §7). Most failures are external
-data-service/node-quality failures (WorldPop, World Bank, Overpass, cop-dem transfer, `points.assigned`,
-`mass.conserved`). `world-default-zh` executed but its task acceptance still carries `checks:ratio.bounded`
-from the landcover template, so its composite acceptance is false; that task-construction mismatch is open.
-The TypeScript model-first interpreter, runtime replanning and parallel independent-step execution are not
-ported. The other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the
-fallback while those are closed.
+is fixed; automatic execution spot checks pass. The phase-2 work below adds model-first reading of new
+tasks, runtime replanning, node job polling and independent-root concurrency. `cargo test --workspace` is
+322 passing (§7). The executor now expands plan loop groups, selects planned fallbacks when their primary
+step fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off
+the HTTP handler. The full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution
+29/29, acceptance 29/29** (the expected-gap case is excluded from the execution denominator; §7). The
+remaining planner/runtime gaps are the follow-up/query/retrieval branches of the TypeScript model-first
+interpreter, a general DAG scheduler for every ready step and the local raster adapter. The other delivery
+gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
+closed.
 
 ## 2. What changed for the switch
 
@@ -51,7 +49,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **312 passing** (60 gh-core, 116 gh-api lib, 123 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **322 passing** (60 gh-core, 124 gh-api lib, 125 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -126,12 +124,14 @@ data, not committed); record them with the environment.
 ## 5. Open parity gaps
 
 1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
-   reference (30/30 vs 24/30), and the executor now expands loop groups and selects planned fallbacks on
-   failure. Remaining: the TypeScript model-first interpreter and runtime replanning are not ported; the
-   executor still runs independent steps sequentially (so multi-period remote reads are slow); and the chain
-   planner is specialised to the covered shapes. A completed 30-case `--run` is now recorded at 19/29
-   execution and 18/29 acceptance; one composite task's acceptance criteria are still built from the wrong
-   template (`world-default-zh`).
+   reference (30/30 vs 24/30); the executor expands loop groups, selects planned fallbacks on failure, applies
+   node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
+   another public source, and runs independent root steps concurrently. The 30-case `--run` completes at
+   **29/29 execution and 29/29 acceptance** (expected-gap case excluded). Remaining: the
+   follow-up/query/retrieval branches of the TypeScript model-first interpreter are not ported (new-task
+   model-first reading is); the executor still has no general DAG scheduler for every ready step (it
+   prefetches independent roots, not arbitrary ready steps); and the chain planner is specialised to the
+   covered shapes.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -145,8 +145,8 @@ data, not committed); record them with the environment.
    projects, settings and sessions in one live store, not every historical state shape.
 10. **Node data handoff — fixed in the follow-up.** Blob links, a `/api/blob/{token}` endpoint,
     `/artifact` bring-back and period-pinned card reads are now implemented and verified (§7). Automatic
-    execution spot checks pass; the one remaining change-case failure is an external WorldPop download
-    refusal, not handoff.
+    execution spot checks pass; the phase-2 final run executed all 29 runnable cases, including the
+    previously failing period and transfer cases.
 
 ## 6. Acceptance checklist for a pilot
 
@@ -158,10 +158,9 @@ data, not committed); record them with the environment.
       `wuhan-followup`, `gdp-sea`, `mcda-africa-health` and `fallback-wuhan`, plus the runtime loop/fallback
       checks in `docs/evidence/runtime-feature-checks.json`. The report and manifest open.
 - [x] A full 30-case `--run` completed and was recorded: discovery 30/30, composability 30/30, execution
-      19/29, acceptance 18/29. Failures are mostly external data-service or node-quality checks; one
-      acceptance false (`world-default-zh`) is a task-acceptance construction defect. Rows:
-      `docs/evidence/bench-rust-2026-12-18-run.json`; see §7 for the classification. A future run should
-      recheck after fixing that acceptance construction and when the data services are stable.
+      **29/29**, acceptance **29/29** (expected-gap case excluded). Rows:
+      `docs/evidence/bench-rust-2026-12-18-run-final.json`; phase-2 changes and data-service probes:
+      `docs/evidence/2026-12-18-phase2.md`.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -190,9 +189,9 @@ panic inside Tokio. Verification:
 - `composite.score` for multi-criteria questions, including criteria with `change` (e.g. population growth
   since 2010 + low transit coverage).
 
-The TypeScript model-first interpreter is still not ported. At that point the deterministic plan builder
-was not ported either: Rust used its simple chain builder (or the small LLM planner), which is why
-composability dropped while discovery rose. The final planner round below supersedes the plan result.
+At that point the TypeScript model-first interpreter was not yet ported. The deterministic plan builder was
+not ported either then: Rust used its simple chain builder (or the small LLM planner), which is why
+composability dropped while discovery rose. The later planner and phase-2 rounds below supersede the plan result.
 
 Intermediate plan-only benchmark (30 cases, no `--run`, superseded): **discovery 17/30, composability
 23/30**; raw rows `docs/evidence/bench-rust-2026-12-17-after-composite-parse.json`, comparison in
@@ -247,34 +246,38 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
   ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
   ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
-- `cargo test --workspace`: **312 passing** (60 + 116 + 123 + 4 + 7 + 2). Tests cover loop expansion,
+- `cargo test --workspace`: **312 passing at that point** (now 322; 60 + 124 + 125 + 4 + 7 + 2). Tests cover loop expansion,
   `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
   zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
   transient transport failures twice with backoff (`GH_RETRY_BASE_MS`, default 2 s). This addresses the
   local `Resource temporarily unavailable` failures observed in the first full run.
 
-Final full run (`--run`, 2026-12-18): **discovery 30/30, composability 30/30, execution 19/29,
-acceptance 18/29**. Rows: `docs/evidence/bench-rust-2026-12-18-run.json`. The expected-gap case is deliberately
-not executed and is excluded from the execution denominator. The 10 runnable execution failures are:
-`yunnan-elev` (cop-dem transfer), `japan-quakes`/`vietnam-plants`/`rate-hospitals-wuhan` (node
-`points.assigned`), `sa-logistics`/`change-africa-forest` (World Bank API 502), `tiled-kenya-hospitals`
-(Overpass mirrors), `change-kenya-pop`/`trend-kenya-pop`/`trend-zh-kenya` (WorldPop downloads, some also
-transient transport errors). `world-default-zh` executed successfully but acceptance is false because its
-task acceptance still inherited `checks:ratio.bounded` from the landcover template instead of the composite
-checks; that is a planner task-construction mismatch, not an executor failure. The earlier partial runs are
-kept as historical evidence in the round-4 report. The synthetic fallback/loop checks and the unit tests are
-additional evidence for the new runtime paths.
+Phase-2 commits add composite acceptance built from the method and criteria (fixing `world-default-zh`),
+node job polling, runtime replanning with a public same-semantic source, independent-root parallel reads,
+model-first reading of new tasks, and a China four-part area guard. The earlier build's full run
+(`2026-12-18`, 19/29 execution and 18/29 acceptance) is kept as `docs/evidence/bench-rust-2026-12-18-run.json`;
+its 10 failures were traced to external data services/node quality, and its acceptance false to the
+composite-acceptance bug, all of which pass on the final build. The phase-2 build's final full run
+(`--run`, 2026-12-18) records **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29**;
+the expected-gap case is deliberately not executed and excluded from the execution denominator. Rows:
+`docs/evidence/bench-rust-2026-12-18-run-final.json`. The data-service probe before that run found WorldPop
+2010/2020 and World Bank LPI/forest reads responsive (World Bank forest engaged the job protocol), and the
+final run exercised the previously failing services and node checks successfully. The 28/29 intermediate run
+is `docs/evidence/bench-rust-2026-12-18-run-phase2.json`; it exposed a model-first area regression
+(`china-maize` reduced to Hong Kong) that the rules/gazetteer-area guard fixed. See
+`docs/evidence/2026-12-18-phase2.md` for the phase-2 record.
 
 ## 8. Residual work before external production
 
-1. Close the remaining planner/runtime gaps above (model-first interpreter, runtime replanning, parallel
-   independent-step execution, and composite acceptance-criterion construction). Keep the 30-case plan-only
-   benchmark at parity while generalising; do not call the whole pipeline at parity on that basis alone.
-   The completed full `--run` is recorded; rerun it after the acceptance fix and in a stable network window.
+1. Close the remaining planner/runtime gaps above: the TypeScript model-first follow-up/query/retrieval
+   branches and a general DAG scheduler for every ready step. Keep the 30-case plan-only benchmark and the
+   final 29/29 `--run` green while generalising; do not call the whole pipeline at parity on that basis
+   alone. The completed full `--run` is recorded (29/29 execution and acceptance).
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
-4. Complete the full benchmark with `--run` in a stable network window; record execution and acceptance
-   rates for both servers.
+4. Re-run the full benchmark with `--run` after any further planner/runtime change; the current final build
+   records 29/29 execution and 29/29 acceptance on the Rust server. The TypeScript reference was not re-run
+   in this phase.
 5. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
    `docs/DEPLOYMENT.md`.
