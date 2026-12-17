@@ -1735,6 +1735,99 @@ fn wave_levels(
     Some(groups.into_values().collect())
 }
 
+/// Run the steps a triggered fallback needs, dependency level by dependency
+/// level, so independent standby inputs are prepared concurrently. Steps that
+/// already ran or were produced by the main plan are skipped. This mirrors the
+/// plan-level scheduler for the fallback closure.
+#[allow(clippy::too_many_arguments)]
+fn run_needed_steps(
+    store: &Shared,
+    task: &Value,
+    run_id: &str,
+    nodes: &[String],
+    by_id: &std::collections::HashMap<String, Value>,
+    ordered: &[String],
+    deps: &std::collections::HashMap<String, Vec<String>>,
+    need: &std::collections::HashSet<String>,
+    exclude: Option<&str>,
+    produced: &mut std::collections::HashMap<String, Map<String, Value>>,
+    executed: &mut std::collections::HashSet<String>,
+    evidence: &mut Vec<Value>,
+    parallel: usize,
+) -> usize {
+    use std::collections::{HashMap, HashSet};
+    let pending: Vec<String> = ordered
+        .iter()
+        .filter(|id| {
+            need.contains(*id)
+                && Some(id.as_str()) != exclude
+                && !executed.contains(*id)
+                && !produced.contains_key(*id)
+        })
+        .cloned()
+        .collect();
+    if pending.is_empty() {
+        return 1;
+    }
+    let pending_set: HashSet<&str> = pending.iter().map(String::as_str).collect();
+    let mut local_deps: HashMap<String, Vec<String>> = HashMap::new();
+    for id in &pending {
+        let ds: Vec<String> = deps
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|dep| pending_set.contains(dep.as_str()))
+            .cloned()
+            .collect();
+        local_deps.insert(id.clone(), ds);
+    }
+    let levels = match wave_levels(&pending, &local_deps) {
+        Some(levels) => levels,
+        None => return 1,
+    };
+    let mut peak = 1usize;
+    for level in levels {
+        let steps: Vec<Value> = level
+            .iter()
+            .filter_map(|id| by_id.get(id).cloned())
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        let (mut outcomes, level_peak) = if parallel > 1 && steps.len() > 1 {
+            run_steps_parallel(
+                store.clone(),
+                task.clone(),
+                run_id.to_string(),
+                nodes.to_vec(),
+                steps,
+                produced.clone(),
+                parallel,
+            )
+        } else {
+            let mut outcomes = HashMap::new();
+            for step in steps {
+                let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, produced));
+            }
+            (outcomes, 1)
+        };
+        peak = peak.max(level_peak);
+        for id in &level {
+            if executed.contains(id) {
+                continue;
+            }
+            let Some(mut outcome) = outcomes.remove(id) else { continue };
+            if outcome.ok {
+                produced.insert(id.clone(), outcome.ports.clone());
+            }
+            executed.insert(id.clone());
+            evidence.push(outcome.evidence);
+        }
+    }
+    peak
+}
+
 /// Execute a plan level by level, running every ready primary step in a level
 /// concurrently. Fallback chains are still handled inline by the master (with
 /// their standby steps), and dependency levels include the primary steps a
@@ -1860,21 +1953,22 @@ fn run_wave_plan(
                 if fallback_is_due(f, &outcome) {
                     if let Some(use_id) = f.get("use").and_then(Value::as_str).map(str::to_string) {
                         let need = dependency_closure(&[use_id.clone()], deps);
-                        for sid in ordered {
-                            if !need.contains(sid) || executed.contains(sid) || produced.contains_key(sid) {
-                                continue;
-                            }
-                            if sid == id {
-                                continue;
-                            }
-                            let Some(fstep) = by_id.get(sid) else { continue };
-                            let sub = run_step(store, fstep, task, run_id, nodes, &produced);
-                            if sub.ok {
-                                produced.insert(sid.clone(), sub.ports.clone());
-                            }
-                            executed.insert(sid.clone());
-                            evidence.push(sub.evidence);
-                        }
+                        let chain_peak = run_needed_steps(
+                            store,
+                            task,
+                            run_id,
+                            nodes,
+                            by_id,
+                            ordered,
+                            deps,
+                            &need,
+                            Some(id),
+                            &mut produced,
+                            &mut executed,
+                            &mut evidence,
+                            parallel,
+                        );
+                        parallel_peak = parallel_peak.max(chain_peak);
                         if produced.contains_key(&use_id) {
                             replaced_by = Some(use_id.clone());
                         }
@@ -2190,22 +2284,22 @@ pub fn execute_plan(
                     // Run the fallback and whatever standby steps it needs. Steps of
                     // the main plan it also needs are normally already produced.
                     let need = dependency_closure(&[use_id.clone()], &deps);
-                    for sid in &ordered {
-                        if !need.contains(sid) || executed.contains(sid) || produced.contains_key(sid) {
-                            continue;
-                        }
-                        if sid == id {
-                            // The primary failed and cannot serve as its own fallback input.
-                            continue;
-                        }
-                        let Some(fstep) = by_id.get(sid) else { continue };
-                        let sub = run_step(store, fstep, task, &run_id, &nodes, &produced);
-                        if sub.ok {
-                            produced.insert(sid.clone(), sub.ports.clone());
-                        }
-                        executed.insert(sid.clone());
-                        evidence.push(sub.evidence);
-                    }
+                    let chain_peak = run_needed_steps(
+                        store,
+                        task,
+                        &run_id,
+                        &nodes,
+                        &by_id,
+                        &ordered,
+                        &deps,
+                        &need,
+                        Some(id),
+                        &mut produced,
+                        &mut executed,
+                        &mut evidence,
+                        parallel,
+                    );
+                    parallel_peak = parallel_peak.max(chain_peak);
                     if produced.contains_key(&use_id) {
                         replaced_by = Some(use_id.clone());
                     }

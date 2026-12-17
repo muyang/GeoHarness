@@ -1780,6 +1780,125 @@ async fn a_model_that_answers_nonsense_leaves_the_rules_task_untouched() {
 }
 
 #[tokio::test]
+async fn a_model_first_question_is_answered_without_a_task() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(
+        r#"{"kind":"query","topic":"population density","answer":"Population density is people per square kilometre.","followUps":["Population by district in Wuhan"]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "What is population density?", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "a question must not be forced into a task: {body}");
+    assert_eq!(body["answer"]["intent"], "query", "{body}");
+    assert_eq!(body["answer"]["by"], "llm", "{body}");
+    assert_eq!(body["answer"]["text"], "Population density is people per square kilometre.");
+    assert_eq!(body["answer"]["followUps"][0], "Population by district in Wuhan");
+}
+
+fn previous_population_task() -> serde_json::Value {
+    serde_json::json!({
+        "id": "t_previous_population",
+        "lang": "en",
+        "utterance": "Population by district in Wuhan",
+        "goal": { "value": "indicator.population", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Wuhan", "bbox": [113.6967, 29.9731, 115.0769, 31.3622] }, "status": "assumption", "source": "gazetteer", "blocking": false },
+        "time": { "value": null, "status": "assumption", "source": "default", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "params": { "value": {}, "status": "missing", "blocking": false }
+    })
+}
+
+#[tokio::test]
+async fn a_model_first_follow_up_can_change_only_the_view() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(r#"{"kind":"view_only"}"#).await;
+    enable_mock_model(&f, &admin, &url).await;
+    let previous = previous_population_task();
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "only show these on the map", "prev": previous, "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["followUp"], true, "{body}");
+    assert_eq!(body["view"], "selection", "{body}");
+    assert_eq!(body["task"]["id"], "t_previous_population", "{body}");
+    assert!(body.get("question").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn a_model_first_follow_up_can_restate_the_task() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(
+        r#"{"kind":"follow_up","canonical":"Population by district in Wuhan for 2020","goal":"indicator.population","criteria":[],"area":{"kind":"previous_area","name":"","countries":[]},"level":"auto","assumptions":["Only the period changes."]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+    let previous = previous_population_task();
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "now only for 2020", "prev": previous, "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["followUp"], true, "{body}");
+    assert_eq!(body["refined"], true, "{body}");
+    assert_eq!(body["task"]["goal"]["value"], "indicator.population", "{body}");
+    assert_eq!(body["task"]["time"]["value"]["start"], "2020-01-01", "{body}");
+    assert_eq!(body["task"]["area"]["value"]["name"], "Wuhan", "{body}");
+    assert_eq!(body["task"]["interpretation"]["by"], "llm", "{body}");
+}
+
+#[tokio::test]
+async fn a_model_first_ambiguous_request_asks_a_question() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(r#"{"kind":"clarify","question":"Which area should the map cover?"}"#).await;
+    enable_mock_model(&f, &admin, &url).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "make a map", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["question"], "Which area should the map cover?", "{body}");
+    assert_eq!(body["refined"], true, "{body}");
+    assert!(body["task"].is_object(), "a clarification keeps the rules task it could not finish: {body}");
+}
+
+#[tokio::test]
 async fn a_model_that_is_off_stays_off() {
     let f = fixture();
     let admin = sign_in(&f.app, "ann").await;
@@ -4098,6 +4217,82 @@ async fn independent_steps_in_a_later_level_also_run_concurrently() {
     assert_eq!(run["status"], "succeeded", "{run}");
     assert_eq!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, true, "{}", run["timing"]);
     assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "later independent steps were not concurrent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fallback_chain_runs_its_ready_steps_concurrently() {
+    let _guard = lock_secrets();
+    let fail_url = mock_failover_node().await;
+    let (slow_url, peak) = mock_slow_node().await;
+    let _peers = set_peers(format!("failover={fail_url},slow={slow_url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let make_data = |id: &str, node: &str| serde_json::json!({
+        "id": id, "version": "1.0.0", "type": "data", "source": "local",
+        "discoverable": { "name": { "en": "Mock layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+        "invocable": { "binding": { "protocol": "geomcp", "uri": format!("geomcp://{node}/layer.get") }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] }
+    });
+    for (id, node) in [
+        ("gc:data/chain-primary", "failover"),
+        ("gc:data/chain-a", "slow"),
+        ("gc:data/chain-b", "slow"),
+    ] {
+        let (status, _, made) = send(&f.app, with_cookie("POST", "/api/cards", &cookie, Some(make_data(id, node)))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+    }
+    let make_operator = |id: &str, node: &str, pair: bool| {
+        let mut inputs = vec![serde_json::json!({ "name": "features", "kind": "vector" })];
+        if pair {
+            inputs.push(serde_json::json!({ "name": "other", "kind": "vector" }));
+        }
+        serde_json::json!({
+            "id": id, "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": format!("geomcp://{node}/compose") },
+                "auth": "public", "inputs": inputs,
+                "outputs": [{ "name": "composite", "kind": "vector" }]
+            }
+        })
+    };
+    for (id, node, pair) in [
+        ("gc:operator/chain-fail", "failover", false),
+        ("gc:operator/chain-slow", "slow", false),
+        ("gc:operator/chain-pair", "slow", true),
+    ] {
+        let (status, _, made) = send(&f.app, with_cookie("POST", "/api/cards", &cookie, Some(make_operator(id, node, pair)))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+    }
+    let task = serde_json::json!({
+        "id": "t_chain", "utterance": "compose two standby layers",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_chain", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [
+            { "id": "s1", "cardId": "gc:operator/chain-fail", "inputs": { "features": "card:gc:data/chain-primary" }, "params": {} },
+            { "id": "s3", "cardId": "gc:operator/chain-slow", "inputs": { "features": "card:gc:data/chain-a" }, "params": {} },
+            { "id": "s4", "cardId": "gc:operator/chain-slow", "inputs": { "features": "card:gc:data/chain-b" }, "params": {} },
+            { "id": "s5", "cardId": "gc:operator/chain-pair", "inputs": { "features": "step:s3.composite", "other": "step:s4.composite" }, "params": {} }
+        ],
+        "fallbacks": [{ "step": "s1", "use": "s5", "when": ["failed"], "note": "both standby inputs are ready" }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, true, "{}", run["timing"]);
+    assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "the fallback chain's independent inputs were not prepared concurrently");
+    let evidence = run["evidence"].as_array().unwrap();
+    assert!(evidence.iter().any(|e| e["stepId"] == "s5" && e["status"] == "ok"), "{evidence:?}");
+    assert_eq!(evidence.iter().find(|e| e["stepId"] == "s1").unwrap()["replacedBy"], "s5");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

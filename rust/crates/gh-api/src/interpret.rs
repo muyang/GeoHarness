@@ -392,16 +392,31 @@ fn model_first_system_prompt(goals: &[(String, String)], experts: &[(String, Str
 Read the user's request and answer with one JSON object, nothing else.
 
 Fields:
-  "kind"        "new" for a computation on data; "other" for a definition, a question answerable
-                without computing, a request to list data, or anything that is not a new computation task
+  "kind"        "new" for a new computation on data;
+                "follow_up" for a variation or completion of the previous task (other area, period,
+                    count, indicator, or the part it was missing);
+                "view_only" when only how the current result is shown changes (e.g. "only show these
+                    on the map"), nothing is recomputed; only valid with a previous task;
+                "clarify" when a decision that would change the result is missing and cannot
+                    reasonably be assumed;
+                "query" for a question answered from knowledge or platform lists, with no computation
+                    on data (definitions, which countries belong to a group, how something works,
+                    what a result means);
+                "retrieval" when the user asks what data, layers, operators or models exist
+  "topic"       for query or retrieval: what is asked about, as short search words in English
+                (e.g. "Belt and Road countries", "rainfall data Kenya"); otherwise empty
+  "question"    for clarify: the one question to ask the user, in the user's language; otherwise empty
   "canonical"   the request restated as one complete standalone question in English, keeping every
-                explicit constraint (area, zone level, period, top-N, result form, indicator direction)
+                explicit constraint (area, zone level, period, top-N, result form, indicator direction).
+                For a follow-up, include the previous task's context so the restatement stands alone
   "goal"        one goal id from the list below, or "unknown"; use "criteria" when several indicators
                 are combined to rank or select zones
   "criteria"    array of {{"goal": goal id, "direction": "high"|"low"}} for combined indicators;
                 otherwise empty
-  "area"        {{"kind": "place"|"region"|"group"|"countries"|"none", "name": string,
-                 "countries": [ISO3 codes]}}; kind "none" when no area is named.
+  "area"        {{"kind": "place"|"region"|"group"|"countries"|"previous_area"|"previous_selection"|"none",
+                 "name": string, "countries": [ISO3 codes]}}; kind "none" when no area is named.
+                 previous_area reuses the previous task's area; previous_selection reuses the zones
+                 the previous answer selected; use them only for a follow-up.
                  For a named place, province, city or district give "name" (and leave
                  countries empty); use countries only for an explicit list or for a
                  country group the gazetteer does not know
@@ -421,7 +436,12 @@ Rules:
   iso:CHN,TWN,HKG,MAC and never omit the four parts from ADM or boundary data.
 - Keep explicit constraints exactly: a year, a top-N, a zone level, an output form, a low/high direction.
 - A change or trend of one indicator is still one goal; put the indicator in "goal".
-- Answer "kind": "other" for questions that do not ask for a data computation.
+- Use "kind": "new" for a new computation. Use "follow_up" when the message varies or completes the
+  previous task; restate the whole follow-up task in "canonical", including what it keeps from the
+  previous task. Use "view_only" only when the result itself would not change. Use "clarify" only when
+  no reasonable default exists and the choice would change the result. Use "query" for a definition or
+  a question answerable from knowledge or the platform's lists; use "retrieval" for a search for data,
+  layers, operators or models. Questions that do not ask for a data computation must not get "new".
 
 Goals (ids for this platform):
 {goal_lines}
@@ -429,6 +449,287 @@ Goals (ids for this platform):
 Expert fields:
 {expert_lines}"#
     )
+}
+
+/// A model-first message can be a task, a view-only change, a clarification, or
+/// a question/search answered without a task.
+#[derive(Debug, Clone)]
+pub enum BuiltMessage {
+    Task { task: Value, follow_up: bool },
+    View,
+    Clarify(String),
+    Answer { intent: String, topic: String },
+}
+
+fn model_first_followup_user_prompt(
+    utterance: &str,
+    rules: &Value,
+    previous: &Value,
+    history: &[Value],
+) -> String {
+    let reference = json!({
+        "goal": rules.pointer("/goal/value").cloned().unwrap_or(Value::Null),
+        "area": rules.pointer("/area/value").cloned().unwrap_or(Value::Null),
+        "time": rules.pointer("/time/value").cloned().unwrap_or(Value::Null),
+    });
+    let recent: Vec<String> = history
+        .iter()
+        .rev()
+        .take(12)
+        .rev()
+        .filter_map(|turn| {
+            let role = turn.get("role").and_then(Value::as_str)?;
+            let text = turn.get("text").and_then(Value::as_str)?;
+            Some(format!(
+                "{}: {}",
+                if role == "user" { "User" } else { "Agent" },
+                text.chars().take(500).collect::<String>()
+            ))
+        })
+        .collect();
+    format!(
+        "## Conversation so far\n{}\n\n## Previous task\n{}\n\n## What keyword rules read in the latest message alone (often wrong for follow-ups)\n{}\n\n## Latest message\n{}\n\nAnswer with the JSON object.",
+        if recent.is_empty() { "(none)".to_string() } else { recent.join("\n") },
+        previous,
+        reference,
+        utterance
+    )
+}
+
+/// Build a follow-up task from the model's standalone restatement, carrying the
+/// previous task's area when the restatement leaves it open. A composite
+/// previous goal is rebuilt only when the rules still read a composite from the
+/// restatement; a single indicator may not silently replace a ratio or trend.
+fn build_model_first_followup(
+    store: &Shared,
+    previous: &Value,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    reply: &Value,
+) -> Option<BuiltMessage> {
+    let prev_goal = previous
+        .pointer("/goal/value")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if prev_goal.is_empty() {
+        return None;
+    }
+    let prev_composite = prev_goal.starts_with("composite.");
+    let (_, goal_ids) = model_first_goal_ids(store);
+    // Multi-criteria goals need the full guard set; leave those to the rules.
+    if !prev_composite && model_criteria(reply, &goal_ids).len() >= 2 {
+        return None;
+    }
+    let canonical = reply
+        .get("canonical")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(utterance)
+        .to_string();
+    let model_goal = reply
+        .get("goal")
+        .and_then(Value::as_str)
+        .filter(|g| goal_ids.iter().any(|id| id == g))
+        .map(str::to_string);
+    let goal = model_goal.clone().unwrap_or_else(|| prev_goal.to_string());
+    let mut task = if prev_composite {
+        // A ratio/change/trend must remain one; parse the model's standalone
+        // restatement with the rules instead of letting its single goal drop it.
+        let parsed = planner::parse_task_rules(store, &canonical, map, Some(lang));
+        if !parsed
+            .pointer("/goal/value")
+            .and_then(Value::as_str)
+            .map(|g| g.starts_with("composite."))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        parsed
+    } else {
+        planner::parse_task_rules_goal(store, &canonical, map, Some(lang), &goal)
+    };
+    if task
+        .pointer("/goal/value")
+        .map(Value::is_null)
+        .unwrap_or(true)
+    {
+        return None;
+    }
+    let _ = places::fill_area(store, &mut task, &canonical, lang);
+    let area_kind = reply
+        .pointer("/area/kind")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // "The same area as before" is a choice the model can make explicitly; the
+    // canonical restatement normally already carries the place.
+    let area_open = task
+        .pointer("/area/value")
+        .map(Value::is_null)
+        .unwrap_or(true)
+        || matches!(
+            task.pointer("/area/source").and_then(Value::as_str),
+            Some("default")
+        );
+    if area_kind == "previous_area" || area_open {
+        if let Some(area) = previous.get("area") {
+            task["area"] = area.clone();
+        }
+    } else if let Some(area) = model_area(store, utterance, map, reply, lang) {
+        task["area"] = area;
+    }
+    // A period explicitly set for the previous task is context the restatement
+    // should carry; when the restatement names none, the model's field is the
+    // authority (it would have asked for the previous period in "canonical").
+    if task
+        .pointer("/time/value")
+        .map(Value::is_null)
+        .unwrap_or(true)
+    {
+        if let Some(time) = previous.get("time") {
+            task["time"] = time.clone();
+        }
+    }
+    // Preserve parameters the new wording did not mention.
+    if task
+        .pointer("/params/value")
+        .and_then(Value::as_object)
+        .map(|p| p.is_empty())
+        .unwrap_or(true)
+    {
+        if let Some(params) = previous.get("params") {
+            task["params"] = params.clone();
+        }
+    }
+    if let Some(field) = reply.get("field").and_then(Value::as_str) {
+        let experts = candidate_experts(store);
+        if experts.iter().any(|(id, _)| id == field) {
+            task["expertise"] = json!([field]);
+        } else if let Some(expertise) = previous.get("expertise") {
+            task["expertise"] = expertise.clone();
+        }
+    } else if let Some(expertise) = previous.get("expertise") {
+        task["expertise"] = expertise.clone();
+    }
+    if let Some(level) = reply.get("level").and_then(Value::as_str) {
+        let group_by = match level {
+            "country" => Some("admin.boundary.l0"),
+            "province" => Some("admin.boundary.l1"),
+            _ => None,
+        };
+        if let Some(group_by) = group_by {
+            if let Some(outputs) = task.pointer_mut("/outputs/value").and_then(Value::as_array_mut) {
+                for output in outputs {
+                    if output.get("groupBy").is_some() {
+                        output["groupBy"] = json!(group_by);
+                    }
+                }
+            }
+        }
+    }
+    task["id"] = json!(gh_core::new_id("task"));
+    task["lang"] = json!(lang);
+    task["utterance"] = json!(format!(
+        "{} → {}",
+        previous.get("utterance").and_then(Value::as_str).unwrap_or(""),
+        utterance
+    ));
+    task["followUp"] = json!(true);
+    let mut applied: Vec<Value> = vec![json!("canonical")];
+    if !prev_composite && model_goal.is_some() {
+        applied.push(json!("goal"));
+    }
+    if area_kind == "previous_area" {
+        applied.push(json!("area"));
+    }
+    let assumptions: Vec<Value> = reply
+        .get("assumptions")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).take(8).map(|s| json!(s)).collect())
+        .unwrap_or_default();
+    task["interpretation"] = json!({
+        "by": "llm",
+        "canonical": canonical,
+        "assumptions": assumptions,
+        "checks": ["model-first", "follow_up", "goal:catalogue", "area:gazetteer"],
+        "applied": applied,
+    });
+    Some(BuiltMessage::Task { task, follow_up: true })
+}
+
+/// Build a non-task branch or a task from the model reply.
+pub fn build_model_first_message(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    rules: &Value,
+    previous: Option<&Value>,
+    reply: &Value,
+) -> Option<BuiltMessage> {
+    let kind = reply.get("kind").and_then(Value::as_str).unwrap_or("new");
+    if kind == "view_only" {
+        return previous.map(|_| BuiltMessage::View);
+    }
+    if kind == "clarify" {
+        let question = reply.get("question").and_then(Value::as_str).unwrap_or("").trim();
+        if !question.is_empty() {
+            return Some(BuiltMessage::Clarify(question.to_string()));
+        }
+        return None;
+    }
+    if kind == "query" || kind == "retrieval" {
+        return Some(BuiltMessage::Answer {
+            intent: kind.to_string(),
+            topic: reply.get("topic").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+        });
+    }
+    if kind == "new" && previous.is_none() {
+        return build_model_first(store, utterance, map, lang, rules, reply)
+            .map(|task| BuiltMessage::Task { task, follow_up: false });
+    }
+    if kind == "follow_up" {
+        if let Some(previous) = previous {
+            return build_model_first_followup(store, previous, utterance, map, lang, reply);
+        }
+        return None;
+    }
+    None
+}
+
+/// Ask the configured model to read a message first, then either build a new
+/// task or return the view / clarification / answer branch it identified.
+pub fn model_first_message(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    rules: &Value,
+    previous: Option<&Value>,
+    history: &[Value],
+) -> Result<Option<BuiltMessage>, String> {
+    if !llm::enabled(store) {
+        return Err("the model is switched off in settings".into());
+    }
+    let provider_id = llm::active_provider_id(store).unwrap_or_else(|| "anthropic".into());
+    let provider = llm::provider(&provider_id).ok_or_else(|| format!("unknown provider {provider_id}"))?;
+    let model = llm::model_of(store, provider);
+    let (goals, _) = model_first_goal_ids(store);
+    let experts = candidate_experts(store);
+    let user = match previous {
+        Some(previous) => model_first_followup_user_prompt(utterance, rules, previous, history),
+        None => model_first_user_prompt(utterance, rules),
+    };
+    let reply = llm::chat(
+        store,
+        provider_id.as_str(),
+        &model,
+        &model_first_system_prompt(&goals, &experts),
+        &user,
+    )?;
+    let answer = parse_reply(&reply).ok_or_else(|| "the model did not answer with a JSON object".to_string())?;
+    Ok(build_model_first_message(store, utterance, map, lang, rules, previous, &answer))
 }
 
 fn model_first_user_prompt(utterance: &str, rules: &Value) -> String {
@@ -982,6 +1283,134 @@ mod tests {
         let applied = merge(&mut task, &answer, &["indicator.population".to_string()], &[]);
         assert_eq!(applied, vec!["goal".to_string()]);
         assert_eq!(task["goal"]["source"], "llm");
+    }
+
+    #[test]
+    fn a_model_first_reply_can_be_an_answer_a_clarification_or_a_view() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-branches.json"),
+        ));
+        let map = MapContext::default();
+        let rules = rules_task();
+        let answer = build_model_first_message(
+            &store,
+            "What is population density?",
+            &map,
+            "en",
+            &rules,
+            None,
+            &json!({ "kind": "query", "topic": "population density" }),
+        )
+        .expect("an answer branch");
+        match answer {
+            BuiltMessage::Answer { intent, topic } => {
+                assert_eq!(intent, "query");
+                assert_eq!(topic, "population density");
+            }
+            other => panic!("expected an answer, got {other:?}"),
+        }
+        let clarify = build_model_first_message(
+            &store,
+            "Map the population",
+            &map,
+            "en",
+            &rules,
+            None,
+            &json!({ "kind": "clarify", "question": "Which area?" }),
+        )
+        .expect("a clarification branch");
+        assert!(matches!(clarify, BuiltMessage::Clarify(q) if q == "Which area?"));
+        let prev = json!({ "id": "t_prev" });
+        let view = build_model_first_message(
+            &store,
+            "only show these",
+            &map,
+            "en",
+            &rules,
+            Some(&prev),
+            &json!({ "kind": "view_only" }),
+        )
+        .expect("a view branch");
+        assert!(matches!(view, BuiltMessage::View));
+    }
+
+    #[test]
+    fn a_model_first_follow_up_restates_the_previous_task() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-followup.json"),
+        ));
+        let map = MapContext::default();
+        let rules = rules_task();
+        let previous = json!({
+            "id": "t_prev", "lang": "en", "utterance": "Population by district in Wuhan",
+            "goal": { "value": "indicator.population", "status": "explicit", "source": "user", "blocking": false },
+            "area": { "value": { "name": "Wuhan", "bbox": [113.6967, 29.9731, 115.0769, 31.3622] }, "status": "assumption", "source": "gazetteer", "blocking": false },
+            "time": { "value": null, "status": "assumption", "source": "default", "blocking": false },
+            "outputs": { "value": [], "status": "missing", "blocking": false },
+            "params": { "value": {}, "status": "missing", "blocking": false },
+        });
+        let reply = json!({
+            "kind": "follow_up",
+            "canonical": "Population by district in Wuhan for 2020",
+            "goal": "indicator.population",
+            "criteria": [],
+            "area": { "kind": "previous_area", "name": "", "countries": [] },
+            "level": "auto",
+            "assumptions": ["Only the period changes."],
+        });
+        let built = build_model_first_message(&store, "now only for 2020", &map, "en", &rules, Some(&previous), &reply)
+            .expect("a follow-up task");
+        match built {
+            BuiltMessage::Task { task, follow_up } => {
+                assert!(follow_up);
+                assert_eq!(task["goal"]["value"], "indicator.population");
+                assert_eq!(task["time"]["value"]["start"], "2020-01-01");
+                assert_eq!(task["area"]["value"]["name"], "Wuhan");
+                assert_eq!(task["interpretation"]["by"], "llm");
+                assert_eq!(task["utterance"], "Population by district in Wuhan → now only for 2020");
+            }
+            other => panic!("expected a follow-up task, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_model_first_follow_up_keeps_a_composite_ratio() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-followup-ratio.json"),
+        ));
+        let map = MapContext::default();
+        let rules = rules_task();
+        let previous = json!({
+            "id": "t_prev", "lang": "en", "utterance": "hospitals per 100,000 people by county in Kenya",
+            "goal": { "value": "composite.ratio", "status": "explicit", "source": "user", "blocking": false },
+            "area": { "value": { "name": "Kenya", "bbox": [33.9, -4.7, 41.9, 5.0] }, "status": "assumption", "source": "gazetteer", "blocking": false },
+            "time": { "value": null, "status": "assumption", "source": "default", "blocking": false },
+            "outputs": { "value": [], "status": "missing", "blocking": false },
+            "params": { "value": {}, "status": "missing", "blocking": false },
+        });
+        let reply = json!({
+            "kind": "follow_up",
+            "canonical": "hospitals per 100,000 people by county in Kenya for 2020",
+            "goal": "unknown",
+            "criteria": [],
+            "area": { "kind": "previous_area", "name": "", "countries": [] },
+            "level": "auto",
+            "assumptions": [],
+        });
+        let built = build_model_first_message(&store, "now only for 2020", &map, "en", &rules, Some(&previous), &reply)
+            .expect("a composite follow-up");
+        match built {
+            BuiltMessage::Task { task, follow_up } => {
+                assert!(follow_up);
+                assert_eq!(task["goal"]["value"], "composite.ratio");
+                assert_eq!(task["area"]["value"]["name"], "Kenya");
+                assert_eq!(task["time"]["value"]["start"], "2020-01-01");
+            }
+            other => panic!("expected a composite follow-up, got {other:?}"),
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod board;
 pub mod bridges;
 pub mod collab;
 pub mod interpret;
+pub mod intent;
 pub mod kg;
 pub mod llm;
 pub mod knowledge;
@@ -963,17 +964,55 @@ fn project_context(store: &Shared, headers: &HeaderMap) -> Option<String> {
         .map(|p| p.id.clone())
 }
 
-/// `POST /api/tasks/parse`, rules only.
-///
-/// The TypeScript server tries a language model first and falls back to these
-/// rules; this port has no model configured, so it takes the same fallback path
-/// and marks the task `interpretation.by = "rules"`.
+/// The result of one model-first call in the parse handler: either a branch the
+/// interpreter identified (task / view / clarification / answer), or the older
+/// field-refinement result used when the model cannot read the message as a task.
+enum ParseModelCall {
+    Built(interpret::BuiltMessage),
+    Refined(Vec<String>, Value),
+}
+
+/// Answer a question/search for `/api/tasks/parse` on the blocking pool, with
+/// the same project context as the task interpreter.
+async fn answer_message(
+    store: Shared,
+    project: Option<String>,
+    user: gh_core::User,
+    intent: String,
+    utterance: String,
+    lang: String,
+    history: Vec<Value>,
+    topic: String,
+) -> Value {
+    let intent_label = intent.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        llm::with_project(project.as_deref(), || {
+            crate::intent::answer(
+                &store, &intent, &utterance, &lang, &history, &topic, Some(&user),
+            )
+        })
+    })
+    .await;
+    joined.unwrap_or_else(|_| {
+        json!({
+            "intent": intent_label,
+            "text": "The answer could not be prepared.",
+            "by": "rules",
+            "places": [],
+            "followUps": [],
+        })
+    })
+}
+
+/// `POST /api/tasks/parse`: the model reads the message first when one is
+/// configured; the rules build and check the task, and also answer/follow up
+/// when the model is absent or cannot be checked.
 async fn parse_task(
     State(store): State<Shared>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    caller(&store, &headers)?;
+    let user = caller(&store, &headers)?;
     let utterance = body
         .get("utterance")
         .and_then(Value::as_str)
@@ -985,6 +1024,12 @@ async fn parse_task(
     }
     let map = planner::MapContext::from_json(body.get("map"));
     let lang = body.get("lang").and_then(Value::as_str);
+    let history: Vec<Value> = body
+        .get("history")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut llm_error: Option<String> = None;
     let session_id = body
         .get("sessionId")
         .and_then(Value::as_str)
@@ -999,18 +1044,103 @@ async fn parse_task(
         .cloned()
         .or_else(|| session_id.as_deref().and_then(|id| session_task(&store, id)));
 
-    // A follow-up edits the previous task instead of starting a new one: same
-    // goal, one field replaced, everything else carried over.
+    // A follow-up first goes to the model, which can say that the message only
+    // changes the view, asks for clarification, is a question/search, or is a
+    // task. The verified follow-up parser below remains the fallback and the
+    // checked builder for follow-up tasks.
     if let Some(previous) = previous.as_ref() {
+        if llm::enabled(&store) {
+            let project = project_context(&store, &headers);
+            let rules = planner::parse_task_rules(&store, &utterance, &map, lang);
+            let follow_lang = lang
+                .map(str::to_string)
+                .or_else(|| previous.get("lang").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_else(|| "en".to_string());
+            let outcome = tokio::task::spawn_blocking({
+                let store = store.clone();
+                let utterance = utterance.clone();
+                let map = map.clone();
+                let previous = previous.clone();
+                let history = history.clone();
+                let lang = follow_lang.clone();
+                move || {
+                    llm::with_project(project.as_deref(), || {
+                        interpret::model_first_message(
+                            &store,
+                            &utterance,
+                            &map,
+                            &lang,
+                            &rules,
+                            Some(&previous),
+                            &history,
+                        )
+                    })
+                }
+            })
+            .await;
+            match outcome {
+                Ok(Ok(Some(interpret::BuiltMessage::View))) => {
+                    return Ok(Json(json!({
+                        "task": previous,
+                        "followUp": true,
+                        "view": "selection",
+                        "refined": true,
+                    })));
+                }
+                Ok(Ok(Some(interpret::BuiltMessage::Clarify(question)))) => {
+                    return Ok(Json(json!({
+                        "task": previous,
+                        "followUp": true,
+                        "question": question,
+                        "refined": true,
+                    })));
+                }
+                Ok(Ok(Some(interpret::BuiltMessage::Answer { intent, topic }))) => {
+                    let answer = answer_message(
+                        store.clone(),
+                        project_context(&store, &headers),
+                        user.clone(),
+                        intent,
+                        utterance.clone(),
+                        follow_lang.clone(),
+                        history.clone(),
+                        topic,
+                    )
+                    .await;
+                    return Ok(Json(json!({ "answer": answer, "refined": true })));
+                }
+                Ok(Ok(Some(interpret::BuiltMessage::Task { task, .. }))) => {
+                    if let Some(id) = &session_id {
+                        remember_session_task(&store, id, &task)?;
+                    }
+                    let mut view = json!({
+                        "task": task,
+                        "followUp": true,
+                        "refined": true,
+                    });
+                    if let Some(error) = llm_error {
+                        view["llmError"] = json!(error);
+                    }
+                    return Ok(Json(view));
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => llm_error = Some(error),
+                Err(_) => llm_error = Some("the model call could not be scheduled".into()),
+            }
+        }
         if let Some((task, changed)) = followup::apply(&store, previous, &utterance, lang, &map) {
             if let Some(id) = &session_id {
                 remember_session_task(&store, id, &task)?;
             }
-            return Ok(Json(json!({
+            let mut view = json!({
                 "task": task,
                 "followUp": true,
                 "changed": changed,
-            })));
+            });
+            if let Some(error) = llm_error {
+                view["llmError"] = json!(error);
+            }
+            return Ok(Json(view));
         }
     }
 
@@ -1083,7 +1213,6 @@ async fn parse_task(
     // A configured model may fill what the rules left open. It runs on the
     // blocking pool (it is a blocking HTTP call) and every failure is reported
     // rather than swallowed: the task then stays exactly as the rules left it.
-    let mut llm_error: Option<String> = None;
     if llm::enabled(&store) {
         let project = project_context(&store, &headers);
         // A new question is read by the model first. The model's reading is checked
@@ -1096,6 +1225,7 @@ async fn parse_task(
             let utterance = utterance.clone();
             let map = map.clone();
             let rules = task.clone();
+            let history = history.clone();
             move || {
                 llm::with_project(project.as_deref(), || {
                     if model_first {
@@ -1104,19 +1234,71 @@ async fn parse_task(
                             .and_then(Value::as_str)
                             .unwrap_or("en")
                             .to_string();
-                        if let Some(task) = interpret::model_first(&store, &utterance, &map, &lang, &rules)? {
-                            return Ok((vec!["model-first".to_string()], task));
+                        if let Some(built) = interpret::model_first_message(
+                            &store,
+                            &utterance,
+                            &map,
+                            &lang,
+                            &rules,
+                            None,
+                            &history,
+                        )? {
+                            return Ok(ParseModelCall::Built(built));
                         }
                     }
                     let mut probe = rules;
                     let applied = interpret::refine(&store, &mut probe, &utterance)?;
-                    Ok((applied, probe))
+                    Ok(ParseModelCall::Refined(applied, probe))
                 })
             }
         })
         .await;
         match outcome {
-            Ok(Ok((applied, refined))) => {
+            Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Task { task: model_task, .. }))) => {
+                task = model_task;
+                if let Some(interpretation) = task.get_mut("interpretation") {
+                    if interpretation.get("applied").is_none() {
+                        interpretation["applied"] = json!(["model-first"]);
+                    }
+                }
+            }
+            Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Clarify(question)))) => {
+                let mut view = json!({
+                    "task": task,
+                    "followUp": false,
+                    "question": question,
+                    "refined": true,
+                });
+                if let Some(error) = llm_error {
+                    view["llmError"] = json!(error);
+                }
+                return Ok(Json(view));
+            }
+            Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Answer { intent, topic }))) => {
+                let model_lang = task
+                    .get("lang")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| lang.unwrap_or("en"))
+                    .to_string();
+                let answer = answer_message(
+                    store.clone(),
+                    project_context(&store, &headers),
+                    user.clone(),
+                    intent,
+                    utterance.clone(),
+                    model_lang,
+                    history.clone(),
+                    topic,
+                )
+                .await;
+                let mut view = json!({ "answer": answer, "refined": true });
+                if let Some(error) = llm_error {
+                    view["llmError"] = json!(error);
+                }
+                return Ok(Json(view));
+            }
+            Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::View))) => {}
+            Ok(Ok(ParseModelCall::Refined(applied, refined))) => {
                 task = refined;
                 if let Some(interpretation) = task.get_mut("interpretation") {
                     if interpretation.get("applied").is_none() {
