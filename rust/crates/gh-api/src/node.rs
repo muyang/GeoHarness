@@ -361,14 +361,43 @@ pub fn execute_run(node: &Node, mut params: Value, timeout_s: u64) -> CallResult
     CallResult { ok: true, result, error: None, job }
 }
 
+/// One HTTP attempt at a result file a node kept on its own host.
+fn fetch_artifact_once(
+    client: &reqwest::blocking::Client,
+    url: &reqwest::Url,
+    key: Option<&str>,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    let mut req = client.get(url.clone());
+    if let Some(key) = key {
+        req = req.header("x-api-key", key);
+    }
+    let response = req.send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        let status = response.status();
+        return Err(format!(
+            "fetching {} from {} -> HTTP {status}: {}",
+            path.rsplit('/').next().unwrap_or(path),
+            url,
+            response.text().unwrap_or_default().chars().take(160).collect::<String>()
+        ));
+    }
+    response.bytes().map(|b| b.to_vec()).map_err(|e| e.to_string())
+}
+
 /// Copy a result file a node kept on its own host (`GET /artifact`, with the
 /// node's key when it has one). Mirrors the TypeScript adapter's fetchArtifact.
+///
+/// Artifact downloads are retried on their own: a node can close a result
+/// transfer mid-body while it is busy, and the caller would otherwise carry a
+/// remote path into a local operator that cannot read it. This is separate from
+/// the authored `call` retry policy because no card is involved here.
 pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result<u64, String> {
     // reqwest's blocking client owns a runtime; creating/dropping it on a Tokio
     // worker panics ("Cannot drop a runtime in a context where blocking is not
     // allowed"). The executor calls us from async handlers, so the whole fetch
     // moves to a plain OS thread (the same is true for registry writes).
-    let url = node.url.clone();
+    let base_url = node.url.clone();
     let key = node.key.clone();
     let path = path.to_string();
     let dest = dest.to_path_buf();
@@ -377,43 +406,51 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
             .timeout(Duration::from_secs(600))
             .build()
             .map_err(|e| e.to_string())?;
-        let mut url = reqwest::Url::parse(&format!("{}/artifact", url.trim_end_matches('/')))
+        let mut url = reqwest::Url::parse(&format!("{}/artifact", base_url.trim_end_matches('/')))
             .map_err(|e| e.to_string())?;
         url.query_pairs_mut().append_pair("path", &path);
-        let mut req = client.get(url.clone());
-        if let Some(key) = &key {
-            req = req.header("x-api-key", key);
+        let attempts = std::env::var("GH_ARTIFACT_ATTEMPTS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(3)
+            .clamp(1, 6);
+        let base_ms: u64 = std::env::var("GH_RETRY_BASE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2000);
+        let mut last_error = String::new();
+        for attempt in 1..=attempts {
+            if attempt > 1 {
+                let wait = base_ms.saturating_mul(1u64 << (attempt - 2).min(4));
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            match fetch_artifact_once(&client, &url, key.as_deref(), &path) {
+                Ok(bytes) => {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    // Two steps may race to bring the same artifact back. Write
+                    // a private temp file first and rename it into place, so no
+                    // reader can observe a partially written file.
+                    static NEXT_TMP: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(0);
+                    let temp = dest.with_file_name(format!(
+                        ".{}.{}.{}.tmp",
+                        dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                        std::process::id(),
+                        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ));
+                    std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
+                    if let Err(error) = std::fs::rename(&temp, &dest) {
+                        let _ = std::fs::remove_file(&temp);
+                        return Err(error.to_string());
+                    }
+                    return Ok(bytes.len() as u64);
+                }
+                Err(error) => last_error = error,
+            }
         }
-        let response = req.send().map_err(|e| e.to_string())?;
-        if !response.status().is_success() {
-            let status = response.status();
-            return Err(format!(
-                "fetching {} from {} -> HTTP {status}: {}",
-                path.rsplit('/').next().unwrap_or(&path),
-                url,
-                response.text().unwrap_or_default().chars().take(160).collect::<String>()
-            ));
-        }
-        let bytes = response.bytes().map_err(|e| e.to_string())?;
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        // Two steps may race to bring the same artifact back. Write a private
-        // temp file first and rename it into place, so no reader can observe a
-        // partially written file.
-        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let temp = dest.with_file_name(format!(
-            ".{}.{}.{}.tmp",
-            dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-            std::process::id(),
-            NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
-        if let Err(error) = std::fs::rename(&temp, &dest) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(error.to_string());
-        }
-        Ok(bytes.len() as u64)
+        Err(format!("{last_error} (after {attempts} artifact fetch attempts)"))
     })
     .join()
     .map_err(|_| "artifact fetch thread panicked".to_string())?
@@ -876,6 +913,61 @@ mod tests {
             "invocable": { "binding": { "protocol": "local", "uri": "local://x" } }
         });
         assert_eq!(skill_of(&card), None);
+    }
+
+    #[test]
+    fn a_transient_artifact_transfer_is_retried() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+        let _guard = crate::test_env::lock();
+        let previous = std::env::var("GH_RETRY_BASE_MS").ok();
+        std::env::set_var("GH_RETRY_BASE_MS", "10");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let client_started = Instant::now();
+            let mut served = 0usize;
+            while served < 2 && client_started.elapsed() < Duration::from_secs(5) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0u8; 2048];
+                        let _ = stream.read(&mut request);
+                        if served == 0 {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
+                            );
+                        }
+                        served += 1;
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let node = Node {
+            id: "retry".into(),
+            url: format!("http://{addr}"),
+            label: "retry".into(),
+            key: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("artifact.bin");
+        let bytes = fetch_artifact(&node, "remote/result.bin", &dest).expect("retried fetch");
+        assert_eq!(bytes, 4);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"body");
+        server.join().unwrap();
+        match previous {
+            Some(value) => std::env::set_var("GH_RETRY_BASE_MS", value),
+            None => std::env::remove_var("GH_RETRY_BASE_MS"),
+        }
     }
 
     #[test]
