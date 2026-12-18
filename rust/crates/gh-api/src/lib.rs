@@ -1005,8 +1005,9 @@ async fn answer_message(
 }
 
 /// `POST /api/tasks/parse`: the model reads the message first when one is
-/// configured; the rules build and check the task, and also answer/follow up
-/// when the model is absent or cannot be checked.
+/// configured and can return a task, follow-up, clarification, view change, or
+/// question/search answer. Without a usable model reading, the rules build and
+/// check a task and handle explicit follow-ups.
 async fn parse_task(
     State(store): State<Shared>,
     headers: HeaderMap,
@@ -1109,13 +1110,13 @@ async fn parse_task(
                     .await;
                     return Ok(Json(json!({ "answer": answer, "refined": true })));
                 }
-                Ok(Ok(Some(interpret::BuiltMessage::Task { task, .. }))) => {
+                Ok(Ok(Some(interpret::BuiltMessage::Task { task, follow_up }))) => {
                     if let Some(id) = &session_id {
                         remember_session_task(&store, id, &task)?;
                     }
                     let mut view = json!({
                         "task": task,
-                        "followUp": true,
+                        "followUp": follow_up,
                         "refined": true,
                     });
                     if let Some(error) = llm_error {

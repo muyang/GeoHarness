@@ -25,8 +25,8 @@ fn hits(pattern: &str, text: &str) -> bool {
 }
 
 /// The rules' reading of the kind of message, given only what they parsed.
-/// Mirrors the TypeScript `intentOf` so a query is answered rather than forced
-/// into a task when no model is configured.
+/// Mirrors the TypeScript `intentOf`; the model-first parse path uses the model's
+/// `kind` first, so this remains available as a rules-only fallback.
 pub fn intent_of(utterance: &str, rules: &Value) -> &'static str {
     let u = utterance.trim();
     let goal = rules

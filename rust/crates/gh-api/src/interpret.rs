@@ -13,9 +13,11 @@
 //!   the agreed JSON, the task stays exactly as the rules left it — a failed
 //!   refinement must never produce a worse task than no refinement.
 //!
-//! This is a subset of the TypeScript interpreter (no gazetteer lookups, no
-//! composite questions, no follow-ups); what it does it does under the same
-//! contract, and it says so in `interpretation.by`.
+//! The Rust interpreter now covers the task-building path and the model-first
+//! branches for follow-ups, query/retrieval (through `crate::intent`),
+//! clarification and view-only changes. Some TypeScript edge cases — splitting
+//! a message into several tasks and carrying a previous run's selected zones —
+//! still use their checked fallbacks.
 
 use serde_json::{json, Value};
 
@@ -392,7 +394,8 @@ fn model_first_system_prompt(goals: &[(String, String)], experts: &[(String, Str
 Read the user's request and answer with one JSON object, nothing else.
 
 Fields:
-  "kind"        "new" for a new computation on data;
+  "kind"        "new" for a new computation on data (including a different question after
+                a previous task);
                 "follow_up" for a variation or completion of the previous task (other area, period,
                     count, indicator, or the part it was missing);
                 "view_only" when only how the current result is shown changes (e.g. "only show these
@@ -413,10 +416,9 @@ Fields:
                 are combined to rank or select zones
   "criteria"    array of {{"goal": goal id, "direction": "high"|"low"}} for combined indicators;
                 otherwise empty
-  "area"        {{"kind": "place"|"region"|"group"|"countries"|"previous_area"|"previous_selection"|"none",
+  "area"        {{"kind": "place"|"region"|"group"|"countries"|"previous_area"|"none",
                  "name": string, "countries": [ISO3 codes]}}; kind "none" when no area is named.
-                 previous_area reuses the previous task's area; previous_selection reuses the zones
-                 the previous answer selected; use them only for a follow-up.
+                 previous_area reuses the previous task's area; use it only for a follow-up.
                  For a named place, province, city or district give "name" (and leave
                  countries empty); use countries only for an explicit list or for a
                  country group the gazetteer does not know
@@ -562,6 +564,9 @@ fn build_model_first_followup(
         .pointer("/area/kind")
         .and_then(Value::as_str)
         .unwrap_or("");
+    if area_kind == "previous_selection" {
+        return None;
+    }
     // "The same area as before" is a choice the model can make explicitly; the
     // canonical restatement normally already carries the place.
     let area_open = task
@@ -685,7 +690,7 @@ pub fn build_model_first_message(
             topic: reply.get("topic").and_then(Value::as_str).unwrap_or("").trim().to_string(),
         });
     }
-    if kind == "new" && previous.is_none() {
+    if kind == "new" {
         return build_model_first(store, utterance, map, lang, rules, reply)
             .map(|task| BuiltMessage::Task { task, follow_up: false });
     }
@@ -1410,6 +1415,39 @@ mod tests {
                 assert_eq!(task["time"]["value"]["start"], "2020-01-01");
             }
             other => panic!("expected a composite follow-up, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_task_after_a_previous_task_is_not_made_a_follow_up() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-new-in-conversation.json"),
+        ));
+        let map = MapContext {
+            bbox: Some([36.0, -2.0, 38.0, 0.0]),
+            selection: Some("drawn".into()),
+            iso3: Some("KEN".into()),
+        };
+        let rules = planner::parse_task_rules(&store, "elevation by province", &map, Some("en"));
+        let reply = json!({
+            "kind": "new",
+            "canonical": "population by province",
+            "goal": "indicator.population",
+            "criteria": [],
+            "area": { "kind": "place", "name": "Kenya", "countries": [] },
+            "level": "province",
+            "assumptions": [],
+        });
+        let previous = json!({ "id": "t_previous", "goal": { "value": "indicator.elevation" } });
+        let built = build_model_first_message(&store, "population by province", &map, "en", &rules, Some(&previous), &reply)
+            .expect("a new task in the conversation");
+        match built {
+            BuiltMessage::Task { task, follow_up } => {
+                assert!(!follow_up, "a new question is not a follow-up");
+                assert_eq!(task["goal"]["value"], "indicator.population");
+            }
+            other => panic!("expected a new task, got {other:?}"),
         }
     }
 
