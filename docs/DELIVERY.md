@@ -21,16 +21,14 @@ ratio/change/score/trend chains, period groups, fallbacks and honest gap refusal
 is fixed; automatic execution spot checks pass. Phase-2 added model-first reading of new tasks, runtime replanning, node job polling and root concurrency;
 phase-3 added the model-first follow-up/query/retrieval/clarify/view-only branches and level scheduling of
 triggered fallback chains; phase-4 adds rules-only question/search routing when no model is configured,
-model-first multi-task parts, previous-selected zones and artifact download retries. `cargo test --workspace`
-is 338 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
+artifact downloads under a per-read timeout. `cargo test --workspace` is 338 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
-HTTP handler. The phase-3 full 30-case `--run` completed **discovery 30/30, composability 30/30, execution
-29/29, acceptance 29/29**; the phase-4 build's plan-only run is likewise 30/30, but its first full `--run`
-recorded **27/29 execution and acceptance** because two cases failed at external nodes (both pass on targeted
-reruns), and later reruns/preflights hit further GGPG artifact-transfer/node failures. A clean full run on
-this build is pending stable external services (§7). Remaining planner/runtime gaps: that clean full rerun,
-rules-only routing after a configured model fails, and the thinner answer content relative to the TypeScript
-answer. Plans with workspace-private cards or cyclic fallback graphs use the guarded sequential path. The
+HTTP handler. The phase-5 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
+execution 29/29, acceptance 29/29** (§7). The phase-4 build had first reached 27/29 because slow GGPG artifact
+transfers hit the old whole-body download timeout; streaming downloads fixed that path. Remaining
+planner/runtime gaps: rules-only routing after a configured model fails, and the thinner answer content
+relative to the TypeScript answer. Plans with workspace-private cards or cyclic fallback graphs use the guarded sequential path. The
 local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`)
 remains the comparison target while those are closed.
 
@@ -131,12 +129,11 @@ data, not committed); record them with the environment.
 1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
    reference (30/30 vs 24/30); the executor expands loop groups, selects planned fallbacks on failure, applies
    node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
-   another public source, runs the plan's ready levels and triggered fallback closures concurrently, retries
-   transient artifact downloads, and keeps independent-root prefetch for guarded paths. The phase-3 full
-   `--run` completed at **29/29 execution and 29/29 acceptance**. The phase-4 parser build's plan-only run is
-   30/30, but its first full `--run` was **27/29** because two cases failed at external GGPG/Overpass nodes;
-   both pass on targeted reruns. A clean 29/29 on the phase-4 build is pending stable external services.
-   Remaining: that clean rerun, rules-only routing after a configured model fails, the thinner answer content
+   another public source, runs the plan's ready levels and triggered fallback closures concurrently, streams remote
+   artifact downloads under per-read timeouts and retries them, and keeps independent-root prefetch for guarded paths. The phase-5 full
+   `--run` completed at **29/29 execution and 29/29 acceptance**. The phase-4 parser features remain; remote
+   artifact downloads now stream through a per-read timeout and retry, which resolved the phase-4 transfer
+   timeouts. Remaining: rules-only routing after a configured model fails, the thinner answer content
    relative to TypeScript (no GeoKG citations or discovery leads), and the chain planner's specialised
    shapes; plans with workspace-private cards or cyclic fallback dependency graphs still use the guarded
    sequential path.
@@ -288,15 +285,22 @@ parts, previous-selected zones, and transient artifact download retries. Its pla
 Overpass mirrors failed`) and `trend-kenya-pop` lost several GGPG artifacts on transfer (`error decoding
 response body`). Both pass on targeted reruns (2/2). A second full run failed at `yunnan-elev` on the same
 artifact-transfer path, and a preflight after adding three-attempt artifact retries still failed because
-`cop-dem-90` could not be transferred. A clean full run on this build therefore remains blocked by external
-node service; see `docs/evidence/2026-12-18-phase4.md`.
+`cop-dem-90` could not be transferred. At that stage a clean full run on this build remained blocked by
+external node service; see `docs/evidence/2026-12-18-phase4.md`.
+
+The phase-5 build adds streaming artifact downloads. The old fetch used `reqwest`'s blocking `.bytes()`, which
+applied the 600 s client timeout to the whole response body; a 28.8 MB `cop-dem-90` DEM arriving at a few tens
+of KB/s exceeded that even though data was still arriving, and each retry started over. The fetch now streams
+each response through `std::io::copy` into a temp file (timeout per read), retries transient failures, and
+still sends the node's `x-api-key` (unauthenticated `/artifact` returns 401). `yunnan-elev` passed at 1606.5 s,
+and the full 30-case `--run` completed **discovery 30/30, composability 30/30, execution 29/29, acceptance
+29/29** (rows `docs/evidence/bench-rust-2026-12-19-run-phase5.json`, narrative
+`docs/evidence/2026-12-19-phase5.md`). `cargo test --workspace` is still 338 passing.
 
 ## 8. Residual work before external production
 
-1. Get a clean full 30-case `--run` on the phase-4 build when the external GGPG/Overpass nodes are stable.
-   The plan-only benchmark is 30/30 and the feature tests pass; the prior clean full run is 29/29 on the
-   phase-3 build. Do not claim the phase-4 full run at parity until that rerun is clean. Then close the
-   remaining rules-only-after-model-failure and answer-content gaps.
+1. Close the remaining interpreter/answer gaps: rules-only routing after a configured model fails, and
+   the thinner answer content relative to TypeScript (no GeoKG citations or discovery leads).
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Re-run the full benchmark with `--run` after any further planner/runtime change; the current final build
