@@ -1899,6 +1899,70 @@ async fn a_model_first_ambiguous_request_asks_a_question() {
 }
 
 #[tokio::test]
+async fn a_rules_only_question_is_answered_without_a_model() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "What is population density?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "a question must not be forced into a task: {body}");
+    assert_eq!(body["answer"]["intent"], "query", "{body}");
+    assert_eq!(body["answer"]["by"], "rules", "{body}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "Is there rainfall data for Kenya?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "a data search must not be forced into a task: {body}");
+    assert_eq!(body["answer"]["intent"], "retrieval", "{body}");
+    assert_eq!(body["answer"]["by"], "rules", "{body}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "Population by district in Wuhan", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["task"].is_object(), "a computation still becomes a task: {body}");
+}
+
+#[tokio::test]
+async fn a_model_first_reply_can_split_separate_questions() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let url = mock_model(
+        r#"{"kind":"new","canonical":"Population and elevation by province in Kenya","parts":["Population by province in Kenya","Elevation by province in Kenya"],"goal":"unknown","criteria":[],"area":{"kind":"place","name":"Kenya","countries":[]},"level":"province","assumptions":[]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "Please answer two separate questions", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parts = body["parts"].as_array().expect("parts should be returned");
+    assert_eq!(parts.len(), 2, "{body}");
+    assert_eq!(body["task"]["id"], parts[0]["id"], "{body}");
+    assert!(parts.iter().all(|part| part["goal"]["value"].is_string()), "{body}");
+}
+
+#[tokio::test]
 async fn a_model_that_is_off_stays_off() {
     let f = fixture();
     let admin = sign_in(&f.app, "ann").await;

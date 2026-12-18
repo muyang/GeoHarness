@@ -13,11 +13,10 @@
 //!   the agreed JSON, the task stays exactly as the rules left it — a failed
 //!   refinement must never produce a worse task than no refinement.
 //!
-//! The Rust interpreter now covers the task-building path and the model-first
-//! branches for follow-ups, query/retrieval (through `crate::intent`),
-//! clarification and view-only changes. Some TypeScript edge cases — splitting
-//! a message into several tasks and carrying a previous run's selected zones —
-//! still use their checked fallbacks.
+//! The Rust interpreter covers the task-building path and the model-first
+//! branches for follow-ups, multi-task parts, query/retrieval (through
+//! `crate::intent`), clarification and view-only changes, including a previous
+//! run's selected zones.
 
 use serde_json::{json, Value};
 
@@ -412,13 +411,17 @@ Fields:
   "canonical"   the request restated as one complete standalone question in English, keeping every
                 explicit constraint (area, zone level, period, top-N, result form, indicator direction).
                 For a follow-up, include the previous task's context so the restatement stands alone
+  "parts"       only when the message asks several separate questions: each restated as a standalone
+                question in English; otherwise empty. Several indicators combined in one ranking are
+                criteria, not separate parts.
   "goal"        one goal id from the list below, or "unknown"; use "criteria" when several indicators
                 are combined to rank or select zones
   "criteria"    array of {{"goal": goal id, "direction": "high"|"low"}} for combined indicators;
                 otherwise empty
-  "area"        {{"kind": "place"|"region"|"group"|"countries"|"previous_area"|"none",
+  "area"        {{"kind": "place"|"region"|"group"|"countries"|"previous_area"|"previous_selection"|"none",
                  "name": string, "countries": [ISO3 codes]}}; kind "none" when no area is named.
-                 previous_area reuses the previous task's area; use it only for a follow-up.
+                 previous_area reuses the previous task's area; previous_selection reuses the zones the
+                 previous answer selected; use them only for a follow-up.
                  For a named place, province, city or district give "name" (and leave
                  countries empty); use countries only for an explicit list or for a
                  country group the gazetteer does not know
@@ -438,6 +441,8 @@ Rules:
   iso:CHN,TWN,HKG,MAC and never omit the four parts from ADM or boundary data.
 - Keep explicit constraints exactly: a year, a top-N, a zone level, an output form, a low/high direction.
 - A change or trend of one indicator is still one goal; put the indicator in "goal".
+- Put parts only for genuinely separate questions; do not split one combined ranking, change or trend
+  into parts.
 - Use "kind": "new" for a new computation. Use "follow_up" when the message varies or completes the
   previous task; restate the whole follow-up task in "canonical", including what it keeps from the
   previous task. Use "view_only" only when the result itself would not change. Use "clarify" only when
@@ -458,6 +463,7 @@ Expert fields:
 #[derive(Debug, Clone)]
 pub enum BuiltMessage {
     Task { task: Value, follow_up: bool },
+    Parts(Vec<Value>),
     View,
     Clarify(String),
     Answer { intent: String, topic: String },
@@ -468,6 +474,7 @@ fn model_first_followup_user_prompt(
     rules: &Value,
     previous: &Value,
     history: &[Value],
+    selection: Option<&crate::selection::Selection>,
 ) -> String {
     let reference = json!({
         "goal": rules.pointer("/goal/value").cloned().unwrap_or(Value::Null),
@@ -489,10 +496,26 @@ fn model_first_followup_user_prompt(
             ))
         })
         .collect();
+    let selected = selection
+        .map(|selection| {
+            let mut parts: Vec<String> = Vec::new();
+            if !selection.countries.is_empty() {
+                parts.push(format!("ISO3: {}", selection.countries.join(", ")));
+            }
+            if let Some(bbox) = selection.bbox {
+                parts.push(format!("bbox: {bbox:?}"));
+            }
+            if let Some(from) = &selection.from {
+                parts.push(format!("from: {from}"));
+            }
+            format!("## Zones the previous answer selected\n{}", parts.join("; "))
+        })
+        .unwrap_or_default();
     format!(
-        "## Conversation so far\n{}\n\n## Previous task\n{}\n\n## What keyword rules read in the latest message alone (often wrong for follow-ups)\n{}\n\n## Latest message\n{}\n\nAnswer with the JSON object.",
+        "## Conversation so far\n{}\n\n## Previous task\n{}\n\n{}\n## What keyword rules read in the latest message alone (often wrong for follow-ups)\n{}\n\n## Latest message\n{}\n\nAnswer with the JSON object.",
         if recent.is_empty() { "(none)".to_string() } else { recent.join("\n") },
         previous,
+        selected,
         reference,
         utterance
     )
@@ -508,6 +531,7 @@ fn build_model_first_followup(
     utterance: &str,
     map: &MapContext,
     lang: &str,
+    selection: Option<&crate::selection::Selection>,
     reply: &Value,
 ) -> Option<BuiltMessage> {
     let prev_goal = previous
@@ -564,9 +588,6 @@ fn build_model_first_followup(
         .pointer("/area/kind")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if area_kind == "previous_selection" {
-        return None;
-    }
     // "The same area as before" is a choice the model can make explicitly; the
     // canonical restatement normally already carries the place.
     let area_open = task
@@ -577,7 +598,21 @@ fn build_model_first_followup(
             task.pointer("/area/source").and_then(Value::as_str),
             Some("default")
         );
-    if area_kind == "previous_area" || area_open {
+    let selection_area = if area_kind == "previous_selection" {
+        let picked = selection?;
+        Some(crate::selection::area(store, picked, lang)?)
+    } else {
+        None
+    };
+    if let Some(area) = selection_area {
+        task["area"] = area;
+        if let Some(picked) = selection {
+            task["selectionFrom"] = json!({
+                "card": picked.from,
+                "countries": picked.countries,
+            });
+        }
+    } else if area_kind == "previous_area" || area_open {
         if let Some(area) = previous.get("area") {
             task["area"] = area.clone();
         }
@@ -645,7 +680,7 @@ fn build_model_first_followup(
     if !prev_composite && model_goal.is_some() {
         applied.push(json!("goal"));
     }
-    if area_kind == "previous_area" {
+    if area_kind == "previous_area" || area_kind == "previous_selection" {
         applied.push(json!("area"));
     }
     let assumptions: Vec<Value> = reply
@@ -663,7 +698,8 @@ fn build_model_first_followup(
     Some(BuiltMessage::Task { task, follow_up: true })
 }
 
-/// Build a non-task branch or a task from the model reply.
+/// Build a non-task branch or a task from the model reply, without previous-run
+/// selection context.
 pub fn build_model_first_message(
     store: &Shared,
     utterance: &str,
@@ -671,6 +707,21 @@ pub fn build_model_first_message(
     lang: &str,
     rules: &Value,
     previous: Option<&Value>,
+    reply: &Value,
+) -> Option<BuiltMessage> {
+    build_model_first_message_with_selection(store, utterance, map, lang, rules, previous, None, reply)
+}
+
+/// Build a non-task branch or a task from the model reply, with the countries
+/// the previous answer selected when the reply asks for `previous_selection`.
+pub fn build_model_first_message_with_selection(
+    store: &Shared,
+    utterance: &str,
+    map: &MapContext,
+    lang: &str,
+    rules: &Value,
+    previous: Option<&Value>,
+    selection: Option<&crate::selection::Selection>,
     reply: &Value,
 ) -> Option<BuiltMessage> {
     let kind = reply.get("kind").and_then(Value::as_str).unwrap_or("new");
@@ -690,13 +741,48 @@ pub fn build_model_first_message(
             topic: reply.get("topic").and_then(Value::as_str).unwrap_or("").trim().to_string(),
         });
     }
+    if let Some(items) = reply.get("parts").and_then(Value::as_array) {
+        if (2..=6).contains(&items.len()) {
+            let mut parts: Vec<Value> = Vec::new();
+            for item in items {
+                let Some(question) = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|question| !question.is_empty())
+                else {
+                    continue;
+                };
+                let mut part = planner::parse_task_rules(store, question, map, Some(lang));
+                let _ = places::fill_area(store, &mut part, question, lang);
+                part["interpretation"] = json!({
+                    "by": "llm",
+                    "canonical": question,
+                    "assumptions": [],
+                    "checks": ["model-first", "part"],
+                    "applied": ["canonical"],
+                });
+                parts.push(part);
+            }
+            let with_goal = parts
+                .iter()
+                .filter(|part| {
+                    part.pointer("/goal/value")
+                        .map(Value::is_string)
+                        .unwrap_or(false)
+                })
+                .count();
+            if parts.len() >= 2 && with_goal >= 2 {
+                return Some(BuiltMessage::Parts(parts));
+            }
+        }
+    }
     if kind == "new" {
         return build_model_first(store, utterance, map, lang, rules, reply)
             .map(|task| BuiltMessage::Task { task, follow_up: false });
     }
     if kind == "follow_up" {
         if let Some(previous) = previous {
-            return build_model_first_followup(store, previous, utterance, map, lang, reply);
+            return build_model_first_followup(store, previous, utterance, map, lang, selection, reply);
         }
         return None;
     }
@@ -713,6 +799,7 @@ pub fn model_first_message(
     rules: &Value,
     previous: Option<&Value>,
     history: &[Value],
+    selection: Option<&crate::selection::Selection>,
 ) -> Result<Option<BuiltMessage>, String> {
     if !llm::enabled(store) {
         return Err("the model is switched off in settings".into());
@@ -723,7 +810,7 @@ pub fn model_first_message(
     let (goals, _) = model_first_goal_ids(store);
     let experts = candidate_experts(store);
     let user = match previous {
-        Some(previous) => model_first_followup_user_prompt(utterance, rules, previous, history),
+        Some(previous) => model_first_followup_user_prompt(utterance, rules, previous, history, selection),
         None => model_first_user_prompt(utterance, rules),
     };
     let reply = llm::chat(
@@ -734,7 +821,9 @@ pub fn model_first_message(
         &user,
     )?;
     let answer = parse_reply(&reply).ok_or_else(|| "the model did not answer with a JSON object".to_string())?;
-    Ok(build_model_first_message(store, utterance, map, lang, rules, previous, &answer))
+    Ok(build_model_first_message_with_selection(
+        store, utterance, map, lang, rules, previous, selection, &answer,
+    ))
 }
 
 fn model_first_user_prompt(utterance: &str, rules: &Value) -> String {
@@ -1448,6 +1537,91 @@ mod tests {
                 assert_eq!(task["goal"]["value"], "indicator.population");
             }
             other => panic!("expected a new task, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_model_first_follow_up_can_reuse_the_selected_zones() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-selection.json"),
+        ));
+        let map = MapContext::default();
+        let rules = rules_task();
+        let previous = json!({
+            "id": "t_prev", "lang": "en", "utterance": "Population of the selected countries",
+            "goal": { "value": "indicator.population", "status": "explicit", "source": "user", "blocking": false },
+            "area": { "value": { "name": "Previous extent", "bbox": [20.0, -10.0, 40.0, 10.0] }, "status": "assumption", "source": "selection", "blocking": false },
+            "time": { "value": null, "status": "assumption", "source": "default", "blocking": false },
+            "outputs": { "value": [], "status": "missing", "blocking": false },
+            "params": { "value": {}, "status": "missing", "blocking": false },
+        });
+        let selection = crate::selection::Selection {
+            countries: vec![],
+            bbox: Some([30.0, -5.0, 35.0, 1.0]),
+            from: Some("gc:data/run-output".into()),
+        };
+        let reply = json!({
+            "kind": "follow_up",
+            "canonical": "Population by district for 2020",
+            "goal": "indicator.population",
+            "criteria": [],
+            "area": { "kind": "previous_selection", "name": "", "countries": [] },
+            "level": "auto",
+            "assumptions": [],
+        });
+        let built = build_model_first_message_with_selection(
+            &store,
+            "these countries in 2020",
+            &map,
+            "en",
+            &rules,
+            Some(&previous),
+            Some(&selection),
+            &reply,
+        )
+        .expect("a follow-up using the selection");
+        match built {
+            BuiltMessage::Task { task, follow_up } => {
+                assert!(follow_up);
+                assert_eq!(task["area"]["source"], "selection");
+                assert_eq!(task["area"]["value"]["bbox"], json!([30.0, -5.0, 35.0, 1.0]));
+                assert_eq!(task["selectionFrom"]["card"], "gc:data/run-output");
+                assert_eq!(task["time"]["value"]["start"], "2020-01-01");
+            }
+            other => panic!("expected a selection follow-up, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_model_first_reply_can_split_separate_questions() {
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-model-first-parts.json"),
+        ));
+        let map = MapContext::default();
+        let rules = rules_task();
+        let reply = json!({
+            "kind": "new",
+            "canonical": "Population and elevation by province in Kenya",
+            "parts": [
+                "Population by province in Kenya",
+                "Elevation by province in Kenya"
+            ],
+            "goal": "unknown",
+            "criteria": [],
+            "area": { "kind": "place", "name": "Kenya", "countries": [] },
+            "level": "province",
+            "assumptions": [],
+        });
+        let built = build_model_first_message(&store, "population and elevation in Kenya", &map, "en", &rules, None, &reply)
+            .expect("two parts");
+        match built {
+            BuiltMessage::Parts(parts) => {
+                assert_eq!(parts.len(), 2);
+                assert!(parts.iter().all(|p| p["goal"]["value"].is_string()), "{parts:?}");
+            }
+            other => panic!("expected parts, got {other:?}"),
         }
     }
 

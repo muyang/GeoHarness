@@ -1044,6 +1044,18 @@ async fn parse_task(
         .filter(|p| p.is_object())
         .cloned()
         .or_else(|| session_id.as_deref().and_then(|id| session_task(&store, id)));
+    // What the last answer covered, when the client tells us which run it is
+    // showing. The model can use this for "these countries" in a follow-up.
+    let selection = body
+        .get("lastRunId")
+        .and_then(Value::as_str)
+        .and_then(|run_id| {
+            runs_of(&store)
+                .into_iter()
+                .find(|run| run.get("id").and_then(Value::as_str) == Some(run_id))
+                .map(|run| selection::from_run(&run))
+        })
+        .filter(|picked| !picked.is_empty());
 
     // A follow-up first goes to the model, which can say that the message only
     // changes the view, asks for clarification, is a question/search, or is a
@@ -1064,6 +1076,7 @@ async fn parse_task(
                 let previous = previous.clone();
                 let history = history.clone();
                 let lang = follow_lang.clone();
+                let selected = selection.clone();
                 move || {
                     llm::with_project(project.as_deref(), || {
                         interpret::model_first_message(
@@ -1074,6 +1087,7 @@ async fn parse_task(
                             &rules,
                             Some(&previous),
                             &history,
+                            selected.as_ref(),
                         )
                     })
                 }
@@ -1123,6 +1137,14 @@ async fn parse_task(
                         view["llmError"] = json!(error);
                     }
                     return Ok(Json(view));
+                }
+                Ok(Ok(Some(interpret::BuiltMessage::Parts(parts)))) => {
+                    let first = parts.first().cloned().unwrap_or(Value::Null);
+                    return Ok(Json(json!({
+                        "task": first,
+                        "parts": parts,
+                        "refined": true,
+                    })));
                 }
                 Ok(Ok(None)) => {}
                 Ok(Err(error)) => llm_error = Some(error),
@@ -1243,6 +1265,7 @@ async fn parse_task(
                             &rules,
                             None,
                             &history,
+                            None,
                         )? {
                             return Ok(ParseModelCall::Built(built));
                         }
@@ -1262,6 +1285,14 @@ async fn parse_task(
                         interpretation["applied"] = json!(["model-first"]);
                     }
                 }
+            }
+            Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Parts(parts)))) => {
+                let first = parts.first().cloned().unwrap_or(Value::Null);
+                return Ok(Json(json!({
+                    "task": first,
+                    "parts": parts,
+                    "refined": true,
+                })));
             }
             Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Clarify(question)))) => {
                 let mut view = json!({
@@ -1309,6 +1340,31 @@ async fn parse_task(
             }
             Ok(Err(error)) => llm_error = Some(error),
             Err(_) => llm_error = Some("the model call could not be scheduled".into()),
+        }
+    }
+    // With no model configured, the rules' reading of the kind of message is
+    // authoritative: a question or data search is answered from the platform
+    // facts, and only a computation becomes a task.
+    if !llm::enabled(&store) {
+        let intent_kind = crate::intent::intent_of(&utterance, &task);
+        if intent_kind != "compute" {
+            let answer_lang = task
+                .get("lang")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| lang.unwrap_or("en"))
+                .to_string();
+            let answer = answer_message(
+                store.clone(),
+                project_context(&store, &headers),
+                user.clone(),
+                intent_kind.to_string(),
+                utterance.clone(),
+                answer_lang,
+                history.clone(),
+                String::new(),
+            )
+            .await;
+            return Ok(Json(json!({ "answer": answer, "refined": false })));
         }
     }
     if let Some(id) = &session_id {
