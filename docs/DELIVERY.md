@@ -18,15 +18,15 @@ complete at the configuration, default and documentation level. The plan-only pa
 30/30 discovery and 30/30 composability against the TypeScript reference's 24/30 each — but the Rust baseline
 is not yet delivery-ready.** The deterministic chain planner now covers indicator plans, composite
 ratio/change/score/trend chains, period groups, fallbacks and honest gap refusals; the node artifact handoff
-is fixed; automatic execution spot checks pass. The phase-2 work below adds model-first reading of new
-tasks, runtime replanning, node job polling and independent-root concurrency. `cargo test --workspace` is
-323 passing (§7). The executor now expands plan loop groups, selects planned fallbacks when their primary
+is fixed; automatic execution spot checks pass. Phase-2 added model-first reading of new tasks, runtime replanning, node job polling and root concurrency;
+phase-3 adds the model-first follow-up/query/retrieval/clarify/view-only branches and level scheduling of
+triggered fallback chains. `cargo test --workspace` is 333 passing (§7). The executor now expands plan loop groups, selects planned fallbacks when their primary
 step fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off
 the HTTP handler. The full 30-case `--run` now completes: **discovery 30/30, composability 30/30, execution
 29/29, acceptance 29/29** (the expected-gap case is excluded from the execution denominator; §7). The
-remaining planner/runtime gaps are the follow-up/query/retrieval branches of the TypeScript model-first
-interpreter. Plans with workspace-private cards or cyclic fallback graphs use the guarded sequential path;
-triggered fallback chains run step-by-step. The local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
+remaining planner/runtime gaps are rules-only query/retrieval routing and the model-first parts and
+previous-selection branches. Plans with workspace-private cards or cyclic fallback graphs use the guarded
+sequential path. The local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`) remains the comparison target while those are
 closed.
 
 ## 2. What changed for the switch
@@ -49,7 +49,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **323 passing** (60 gh-core, 124 gh-api lib, 126 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **333 passing** (60 gh-core, 129 gh-api lib, 131 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -126,13 +126,12 @@ data, not committed); record them with the environment.
 1. **Planner/runtime parity beyond the plan-only suite.** The 30-case plan-only benchmark is at/above the
    reference (30/30 vs 24/30); the executor expands loop groups, selects planned fallbacks on failure, applies
    node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
-   another public source, runs each ready level of fallback-free plans concurrently, and prefetches independent
-   roots in fallback plans. The 30-case `--run` completes at
-   **29/29 execution and 29/29 acceptance** (expected-gap case excluded). Remaining: the
-   follow-up/query/retrieval branches of the TypeScript model-first interpreter are not ported (new-task
-   model-first reading is); plans with workspace-private cards or cyclic fallback dependency graphs still use
-   the guarded sequential path, and triggered fallback chains themselves run step-by-step; and the chain
-   planner is specialised to the covered shapes.
+   another public source, runs the plan's ready levels and triggered fallback closures concurrently, and keeps
+   independent-root prefetch for guarded paths. The 30-case `--run` completes at **29/29 execution and 29/29
+   acceptance** (expected-gap case excluded). Remaining: rules-only query/retrieval routing when no model is
+   configured, the model-first parts and previous-selection branches, and the chain planner's specialised
+   shapes; plans with workspace-private cards or cyclic fallback dependency graphs still use the guarded
+   sequential path.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -247,7 +246,7 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
   ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
   ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
-- `cargo test --workspace`: **312 passing at that point** (now 323; 60 + 124 + 126 + 4 + 7 + 2). Tests cover loop expansion,
+- `cargo test --workspace`: **312 passing at that point** (now 333; 60 + 129 + 131 + 4 + 7 + 2). Tests cover loop expansion,
   `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
   zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
@@ -267,12 +266,17 @@ the expected-gap case is deliberately not executed and excluded from the executi
 final run exercised the previously failing services and node checks successfully. The 28/29 intermediate run
 is `docs/evidence/bench-rust-2026-12-18-run-phase2.json`; it exposed a model-first area regression
 (`china-maize` reduced to Hong Kong) that the rules/gazetteer-area guard fixed. See
-`docs/evidence/2026-12-18-phase2.md` for the phase-2 record.
+`docs/evidence/2026-12-18-phase2.md` for the phase-2 record. The phase-3 build adds the model-first
+interpreter's follow-up, query/retrieval, clarification and view-only branches (with a new answer endpoint
+shape in the Rust API) and schedules triggered fallback closures by dependency level. Its final full run
+(`--run`, 2026-12-18) also records **discovery 30/30, composability 30/30, execution 29/29, acceptance
+29/29**; rows are in `docs/evidence/bench-rust-2026-12-18-run-phase3.json` and the narrative is in
+`docs/evidence/2026-12-18-phase3.md`. `cargo test --workspace` is 333 passing (60 + 129 + 131 + 4 + 7 + 2).
 
 ## 8. Residual work before external production
 
-1. Close the remaining planner/runtime gap above: the TypeScript model-first follow-up/query/retrieval
-   branches. Keep the 30-case plan-only benchmark and the
+1. Close the remaining planner/runtime gap above: rules-only query/retrieval routing and the model-first
+   parts/previous-selection branches. Keep the 30-case plan-only benchmark and the
    final 29/29 `--run` green while generalising; do not call the whole pipeline at parity on that basis
    alone. The completed full `--run` is recorded (29/29 execution and acceptance).
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
