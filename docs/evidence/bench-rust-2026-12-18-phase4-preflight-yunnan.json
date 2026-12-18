@@ -1,0 +1,29 @@
+{
+  "summary": {
+    "at": "2026-12-18T15:04:04.566Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "1/1",
+    "composability": "1/1",
+    "execution": "0/1",
+    "acceptance": "0/1"
+  },
+  "rows": [
+    {
+      "id": "yunnan-elev",
+      "discovery": true,
+      "composability": true,
+      "ms": 1859724,
+      "note": "[2003] Skill 'zonal-mean' failed: input dem-de4b44432bc79e54.tif is not on this node and the caller sent no URL for it",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": false,
+      "acceptance": false
+    }
+  ]
+}

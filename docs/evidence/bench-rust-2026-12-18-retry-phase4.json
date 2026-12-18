@@ -1,0 +1,49 @@
+{
+  "summary": {
+    "at": "2026-12-18T13:56:47.140Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "2/2",
+    "composability": "2/2",
+    "execution": "2/2",
+    "acceptance": "2/2"
+  },
+  "rows": [
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 91256,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-ratio",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "trend-kenya-pop",
+      "discovery": true,
+      "composability": true,
+      "ms": 824009,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zone-trend",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    }
+  ]
+}

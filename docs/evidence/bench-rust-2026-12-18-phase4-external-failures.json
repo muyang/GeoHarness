@@ -1,0 +1,286 @@
+[
+  {
+    "run": "run_ed511687",
+    "taskId": "task_b51db542",
+    "utterance": "Hospitals per 100,000 people by district in Wuhan",
+    "goal": "composite.ratio",
+    "area": "Wuhan",
+    "planId": "plan_8d2ff08f",
+    "steps": [
+      [
+        "s1",
+        "gc:operator/point-count"
+      ],
+      [
+        "s2",
+        "gc:operator/zonal-stats"
+      ],
+      [
+        "s3",
+        "gc:operator/zone-ratio"
+      ],
+      [
+        "s4",
+        "gc:operator/choropleth"
+      ],
+      [
+        "s5",
+        "gc:skill/uncertainty-note"
+      ],
+      [
+        "s6",
+        "gc:operator/zonal-stats"
+      ]
+    ],
+    "failedSteps": [
+      {
+        "stepId": "s1",
+        "cardId": "gc:operator/point-count",
+        "error": "Required input not connected: points",
+        "checks": [
+          {
+            "detail": "job 5c99cecfe8f64577 polling on ggpg failed: [2003] Skill 'job.status' failed: all Overpass mirrors failed: Expecting value: line 1 column 1 (char 0)",
+            "name": "read:gc:data/ggpg.osm-hospitals",
+            "ok": false
+          },
+          {
+            "detail": "missing: points",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:operator/zone-ratio",
+        "error": "Required input not connected: numerator",
+        "checks": [
+          {
+            "detail": "missing: numerator",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:operator/choropleth",
+        "error": "Required input not connected: features",
+        "checks": [
+          {
+            "detail": "missing: features",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s5",
+        "cardId": "gc:skill/uncertainty-note",
+        "error": "Required input not connected: result",
+        "checks": [
+          {
+            "detail": "missing: result",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      }
+    ],
+    "timing": {
+      "criticalMs": 307571,
+      "criticalPath": [
+        "s1",
+        "s2",
+        "s6",
+        "s3",
+        "s4",
+        "s5"
+      ],
+      "parallel": 2,
+      "wallMs": 307571,
+      "workMs": 307571
+    }
+  },
+  {
+    "run": "run_3c2b9596",
+    "taskId": "task_6836ee3c",
+    "utterance": "Population trend by county in Kenya 2000–2020",
+    "goal": "composite.trend",
+    "area": "Kenya",
+    "planId": "plan_9ea1e093",
+    "steps": [
+      [
+        "s1",
+        "gc:operator/zonal-stats"
+      ],
+      [
+        "s2",
+        "gc:operator/zone-trend"
+      ],
+      [
+        "s3",
+        "gc:operator/choropleth"
+      ],
+      [
+        "s4",
+        "gc:skill/uncertainty-note"
+      ]
+    ],
+    "failedSteps": [
+      {
+        "stepId": "s1-2011",
+        "cardId": "gc:operator/zonal-stats",
+        "error": "[2003] Skill 'zonal-stats' failed: input adm1-d4f24f7c0b01e89f.geojson is not on this node and the caller sent no URL for it",
+        "checks": [
+          {
+            "detail": "adm1-d4f24f7c0b01e89f.geojson: error decoding response body",
+            "name": "transfer",
+            "ok": false
+          },
+          {
+            "detail": "[2003] Skill 'zonal-stats' failed: input adm1-d4f24f7c0b01e89f.geojson is not on this node and the caller sent no URL for it",
+            "name": "execute",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s1-2013",
+        "cardId": "gc:operator/zonal-stats",
+        "error": "[2003] Skill 'zonal-stats' failed: input adm1-d4f24f7c0b01e89f.geojson is not on this node and the caller sent no URL for it",
+        "checks": [
+          {
+            "detail": "adm1-d4f24f7c0b01e89f.geojson: error decoding response body",
+            "name": "transfer",
+            "ok": false
+          },
+          {
+            "detail": "[2003] Skill 'zonal-stats' failed: input adm1-d4f24f7c0b01e89f.geojson is not on this node and the caller sent no URL for it",
+            "name": "execute",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s1-2016",
+        "cardId": "gc:operator/zonal-stats",
+        "error": "[2003] Skill 'zonal-stats' failed: input worldpop-2016-7a1dc45ff21a9915.tif is not on this node and the caller sent no URL for it",
+        "checks": [
+          {
+            "detail": "worldpop-2016-7a1dc45ff21a9915.tif: error decoding response body",
+            "name": "transfer",
+            "ok": false
+          },
+          {
+            "detail": "[2003] Skill 'zonal-stats' failed: input worldpop-2016-7a1dc45ff21a9915.tif is not on this node and the caller sent no URL for it",
+            "name": "execute",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s1-2017",
+        "cardId": "gc:operator/zonal-stats",
+        "error": "[2003] Skill 'zonal-stats' failed: input worldpop-2017-8a9cc4308000fc61.tif is not on this node and the caller sent no URL for it",
+        "checks": [
+          {
+            "detail": "worldpop-2017-8a9cc4308000fc61.tif: error decoding response body",
+            "name": "transfer",
+            "ok": false
+          },
+          {
+            "detail": "[2003] Skill 'zonal-stats' failed: input worldpop-2017-8a9cc4308000fc61.tif is not on this node and the caller sent no URL for it",
+            "name": "execute",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s1-2018",
+        "cardId": "gc:operator/zonal-stats",
+        "error": "[2003] Skill 'zonal-stats' failed: input worldpop-2018-991fe478834ef14d.tif is not on this node and the caller sent no URL for it",
+        "checks": [
+          {
+            "detail": "worldpop-2018-991fe478834ef14d.tif: error decoding response body",
+            "name": "transfer",
+            "ok": false
+          },
+          {
+            "detail": "[2003] Skill 'zonal-stats' failed: input worldpop-2018-991fe478834ef14d.tif is not on this node and the caller sent no URL for it",
+            "name": "execute",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/zone-trend",
+        "error": "Required input not connected: series#11, series#13, series#16, series#17, series#18",
+        "checks": [
+          {
+            "detail": "missing: series#11, series#13, series#16, series#17, series#18",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:operator/choropleth",
+        "error": "Required input not connected: features",
+        "checks": [
+          {
+            "detail": "missing: features",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:skill/uncertainty-note",
+        "error": "Required input not connected: result",
+        "checks": [
+          {
+            "detail": "missing: result",
+            "name": "inputs:connected",
+            "ok": false
+          }
+        ]
+      }
+    ],
+    "timing": {
+      "criticalMs": 772218,
+      "criticalPath": [
+        "s1-2000",
+        "s1-2001",
+        "s1-2002",
+        "s1-2003",
+        "s1-2004",
+        "s1-2005",
+        "s1-2006",
+        "s1-2007",
+        "s1-2008",
+        "s1-2009",
+        "s1-2010",
+        "s1-2011",
+        "s1-2012",
+        "s1-2013",
+        "s1-2014",
+        "s1-2015",
+        "s1-2016",
+        "s1-2017",
+        "s1-2018",
+        "s1-2019",
+        "s1-2020",
+        "s2",
+        "s3",
+        "s4"
+      ],
+      "parallel": 6,
+      "wallMs": 772218,
+      "workMs": 772218
+    }
+  }
+]
