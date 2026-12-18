@@ -361,32 +361,71 @@ pub fn execute_run(node: &Node, mut params: Value, timeout_s: u64) -> CallResult
     CallResult { ok: true, result, error: None, job }
 }
 
-/// One HTTP attempt at a result file a node kept on its own host.
+/// One HTTP attempt at a result file a node kept on its own host, streaming
+/// the body into a private temp file and renaming it into place only after a
+/// complete read.
+///
+/// Streaming matters for slow peers: reqwest's blocking `.bytes()` applies the
+/// client timeout to the whole body, so a large raster that is still arriving
+/// after 600 s fails with "error decoding response body". `Read` applies that
+/// timeout to each read instead, allowing a transfer above 600 s as long as
+/// bytes keep arriving. The caller still retries outright failures.
 fn fetch_artifact_once(
     client: &reqwest::blocking::Client,
     url: &reqwest::Url,
     key: Option<&str>,
     path: &str,
-) -> Result<Vec<u8>, String> {
+    dest: &std::path::Path,
+) -> Result<u64, String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
     let mut req = client.get(url.clone());
     if let Some(key) = key {
         req = req.header("x-api-key", key);
     }
-    let response = req.send().map_err(|e| e.to_string())?;
+    let mut response = req
+        .send()
+        .map_err(|e| format!("fetching {name} from {url} failed: {e}"))?;
     if !response.status().is_success() {
         let status = response.status();
         return Err(format!(
-            "fetching {} from {} -> HTTP {status}: {}",
-            path.rsplit('/').next().unwrap_or(path),
-            url,
+            "fetching {name} from {url} -> HTTP {status}: {}",
             response.text().unwrap_or_default().chars().take(160).collect::<String>()
         ));
     }
-    response.bytes().map(|b| b.to_vec()).map_err(|e| e.to_string())
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    // Two steps may race to bring the same artifact back. Write a private temp
+    // file first and rename it into place, so no reader can observe a partially
+    // written file.
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = dest.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = std::fs::File::create(&temp).map_err(|e| e.to_string())?;
+    match std::io::copy(&mut response, &mut file) {
+        Ok(bytes) => {
+            drop(file);
+            if let Err(error) = std::fs::rename(&temp, dest) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(error.to_string());
+            }
+            Ok(bytes)
+        }
+        Err(error) => {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            Err(format!("fetching {name} from {url} failed while streaming: {error}"))
+        }
+    }
 }
 
 /// Copy a result file a node kept on its own host (`GET /artifact`, with the
-/// node's key when it has one). Mirrors the TypeScript adapter's fetchArtifact.
+/// node's key when it has one). Mirrors the TypeScript adapter's fetchArtifact
+/// but streams the body instead of buffering it.
 ///
 /// Artifact downloads are retried on their own: a node can close a result
 /// transfer mid-body while it is busy, and the caller would otherwise carry a
@@ -402,8 +441,13 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
     let path = path.to_string();
     let dest = dest.to_path_buf();
     std::thread::spawn(move || -> Result<u64, String> {
+        let timeout_s = std::env::var("GH_ARTIFACT_TIMEOUT_S")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| *v > 0.0)
+            .unwrap_or(600.0);
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(600))
+            .timeout(Duration::from_secs_f64(timeout_s))
             .build()
             .map_err(|e| e.to_string())?;
         let mut url = reqwest::Url::parse(&format!("{}/artifact", base_url.trim_end_matches('/')))
@@ -424,29 +468,8 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
                 let wait = base_ms.saturating_mul(1u64 << (attempt - 2).min(4));
                 std::thread::sleep(Duration::from_millis(wait));
             }
-            match fetch_artifact_once(&client, &url, key.as_deref(), &path) {
-                Ok(bytes) => {
-                    if let Some(parent) = dest.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    // Two steps may race to bring the same artifact back. Write
-                    // a private temp file first and rename it into place, so no
-                    // reader can observe a partially written file.
-                    static NEXT_TMP: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    let temp = dest.with_file_name(format!(
-                        ".{}.{}.{}.tmp",
-                        dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                        std::process::id(),
-                        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    ));
-                    std::fs::write(&temp, &bytes).map_err(|e| e.to_string())?;
-                    if let Err(error) = std::fs::rename(&temp, &dest) {
-                        let _ = std::fs::remove_file(&temp);
-                        return Err(error.to_string());
-                    }
-                    return Ok(bytes.len() as u64);
-                }
+            match fetch_artifact_once(&client, &url, key.as_deref(), &path, &dest) {
+                Ok(bytes) => return Ok(bytes),
                 Err(error) => last_error = error,
             }
         }
