@@ -147,6 +147,10 @@ Each issue carries a `code` and `params`: the UI localizes them, and the LLM rec
 | POST | `/api/jobs/:id/resume` | Re-run what an interrupted, failed or cancelled job left unfinished (409 if not resumable) |
 | POST | `/api/runs/:id/review` | Accept, or reject with a failure class |
 | POST | `/api/runs/:id/publish` | Publish the reusable method as a Workflow GeoCard (`review`) |
+| GET | `/api/runs/:id/case-draft` | What the case-study form starts from: narrative drafted from the run's report, values a reader could change, input cards and whether readers can use them (`visibility`: `public` or `project`) |
+| `POST /api/runs/:id/case-draft/translate` | Put the foreign-language parts of a case draft into the form's language (needs a configured model); identifiers and figures stay |  |
+| POST | `/api/runs/:id/publish-case` | `{title, question, findings, limits, method?, references?, license?, params?[], lang}` → case study + its Workflow GeoCard, in `review` (or kept in the project); accepted runs only |
+| DELETE | `/api/cases/:id` | The author withdraws a case study; its method card stays |
 | GET/POST | `/api/nodes`, `/api/nodes/broadcast` | Query, onboard, broadcast (through the Geonexus adapter) |
 | GET/PUT | `/api/settings` | LLM, planning rules, map, locale |
 | GET | `/api/metrics` | Four success rates + failures |
@@ -163,8 +167,8 @@ Project-scoped calls send the `x-gh-project` header; the server checks membershi
 
 | Route | Purpose |
 |---|---|
-| `GET /api/cases` | case studies (currently `nino-crop-risk`): chapters, parameters, node status, panel choices |
-| `POST /api/cases/:id/task` | `{params, lang}` → TaskSpec for the case goal; `/api/plan` then instantiates the published workflow |
+| `GET /api/cases` | case studies the user may see: the built-in `nino-crop-risk` (chapters, parameters, node status, panel choices) and those published from accepted runs (`kind: published`: narrative, parameters, the original run; `shared/schema/casestudy.ts`) |
+| `POST /api/cases/:id/task` | built-in case: `{params, lang}` → TaskSpec for the case goal; `/api/plan` then instantiates the published workflow. Published case: `{params, area?}` → `{task, plan}`: the frozen TaskSpec with the values its author opened, and the plan that ran |
 | `GET /api/cards/:id/preview` | map preview of a card: raster/GeoJSON, regions, live 12-row sample from its node and a region choropleth when the table has a `region` column; catalog note otherwise (cached 10 min) |
 | `GET/PUT /api/settings` | `llm.provider`, `llm.model`, `llm.baseUrls`; response lists providers with `configured` (never the key) |
 
@@ -220,6 +224,84 @@ JSON-call cards (`extensions['geonexus/json']`) map ports to a peer skill's JSON
   enter the RAG context.
 - **Goals** for case studies carry `method: true`, so they win over keyword-built open goals; their acceptance checks:
   `ratio.bounded` (shares), `supply.conserved` (2SFCA), `points.present` (relative wealth).
+
+## Analysis operators: what a card may declare
+
+Twenty operator cards (`analysisCards()` in `server/seed.ts`, skills in `geonode/analysis.py`) extend the planner's
+reach to imagery, change, hazards and siting. They are planned from their contracts like any card; three
+declarations in `extensions` say what a contract of ports cannot.
+
+- **`pair: { before, after, quantity? }`**: the card compares two states of one thing. The two inputs are wired to
+  the task's two periods (`task.params.before` / `after`, from "between June and August 2023", two years, or one
+  date with the months either side). When a data card provides `quantity`, the inputs are that card at the two
+  periods; when a step makes it, that step is planned once and looped over the two periods, and the inputs read
+  `[0]` and `[-1]` of the loop.
+- **`seasons: { input, of, months }`**: an optional input that is the same data as `of`, `months` away. The planner
+  fills it when the task period is a season (at most 186 days), the data's record holds the other season and it is
+  not in the future; the plan says so in its assumptions. Land-cover classification reads winter beside summer.
+- **`reach: { input, km }`**: the input is read for the task's area widened by `km` (a number, or the name of a
+  parameter) and not cut to the place's outline. Exposure by nearness reads epicentres and tracks this way; the
+  read's evidence says so.
+
+**Data reads and the study area's boundary.** `layer.get` is called with `spatial.bbox` and, when the area has a
+boundary, `params.place` (gazetteer key) with `params.place_name`, or `params.clip` (the GeoJSON in
+`area.value.geojson`: a polygon, or a boundary as a closed line). A node that honours them filters vectors to the
+boundary and cuts rasters to it: cells outside are no-data, cells the boundary crosses are kept whole, the output says
+`clipped: { to, share }`, the read carries the check `clip.outline` and the GeoTIFF the tag `outline_share`
+(0–1, the part of the grid inside the boundary). Operators copy that tag to what they derive and divide by it when
+they report the share of cells with a value (`valid.cells`, `pixels.valid`). A node that ignores the parameters
+returns the box as before; the map still draws the boundary over the result. The step cache key holds the boundary.
+
+Other rules these cards rely on:
+
+- **Change inside the zones.** When a change by zone was read from rasters made in a loop, the planner adds the
+  comparison of the two rasters cell by cell: `extent-change` for yes/no rasters (lost, kept, gained), `change-map`
+  for continuous ones (against the scene's median change; at least 0.05 for an index).
+- **Acceptance** `output:<semantic>` passes when an ok step produced an output with exactly that meaning on a port.
+  A composite does not carry over the raster-picture item of its criteria.
+- **Styles.** A raster output may carry `style.classes` (value, label, label_zh, color) or `style.ramp`, and
+  `style.title` / `title_zh`. The web draws any such output as a layer with its legend; one picture is on at a time.
+- **Tables.** An output's `table` is `{ columns, rows }` with one list of cells per row. `shared/table.ts`
+  (`asTable`) also reads rows as records and a plain list of records, so a node that sends another shape does not
+  break a page.
+- **Gaps.** When nothing produces what a task needs, the answer names the data upstream that misses the area or
+  exceeds a card's `invocable.maxAreaDeg2` (imagery), instead of only the missing output.
+- **A particular event is never replaced by a scenario.** "People exposed to flooding" is answered from the
+  100-year hazard map, as an assumption; "the flood", "were exposed", 这场洪水 without a date ask for the date.
+
+## Accounts, points, membership (`server/auth.ts`, `points.ts`, `plans.ts`, `routes-account.ts`)
+
+- `GET/PUT /api/me`, `POST /api/me/password`, `POST /api/me/recovery`, `GET/DELETE /api/me/sessions…`,
+  `DELETE /api/me` (close the account); `GET /api/me/points`, `POST /api/me/checkin`, `POST /api/me/redeem`,
+  `GET /api/me/contributions`.
+- Administration: `GET /api/users`, `PUT /api/users/:id` (role), `PUT /api/users/:id/plan`,
+  `POST /api/users/:id/disable|enable|reset`, `DELETE /api/users/:id/sessions`, `GET/POST /api/users/:id/points`,
+  `GET/PUT /api/admin/accounts` (registration), `POST/DELETE /api/admin/invites`, `GET /api/admin/audit`,
+  `GET /api/admin/system`, `POST /api/admin/backups`.
+- Points are a ledger of entries (who, delta, reason, reference); the balance is their sum, the level follows what
+  was earned (grants excluded). A plan is the highest of: the role's, one set or redeemed (with an end date), and
+  the one held by providing a healthy admitted GeoNode. Limits are the plan's plus the level's bonus.
+- Every administrative act is written to the activity record.
+
+## Community GeoNodes (`server/community.ts`, `routes-community.ts`, `relay.ts`, `geonode/kit.py`)
+
+- Life of a node: registered (id + connect token `ghn_…`, shown once) → connected (`POST …/connect`, then
+  heartbeats) → submitted → admitted or refused by an administrator → withdrawn by its owner at any time.
+- `GET/POST /api/community/nodes`, `GET/PATCH/DELETE /api/community/nodes/:id`, `POST …/token`, `…/check`,
+  `…/submit`, `…/decision`, `…/ack`; for the node itself `POST …/connect`, `…/heartbeat`, `GET …/kit`,
+  `GET …/relay/next`, `POST …/relay/:rid`.
+- The hub calls a node only at the address it registered, within `GH_NODE_NET` / `GH_NODE_ALLOW`
+  (`server/netguard.ts`), or through the relay (`relay://<id>`: the node polls, nothing listens on its side).
+- A node that carries the platform's operators states the version of the library (the first 16 hex digits of the
+  sha256 over `geonode/skills.py` and `geonode/analysis.py`). Only the same version stands in for the platform's
+  node. `Evidence.replica = { home, why: own | offline | busy | failover }` records that a step ran elsewhere than
+  its card's home. The hub checks the output's contract and plausibility; it does not compute it a second time.
+
+## Backups (`server/backup.ts`)
+
+A copy of the store next to it (`store-backup-<UTC>.json`, mode 0600) when the newest is older than
+`GH_BACKUP_HOURS` (24), the newest `GH_BACKUP_KEEP` (14) kept. Keys are not in the store. Restoring is done by hand
+with the server stopped (`docs/deployment.md`).
 
 ## Not yet verified
 

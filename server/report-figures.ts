@@ -146,12 +146,15 @@ function choropleth(features: Feature[], fr: Frame, value: (p: Props) => number 
 }
 /** Gradient ids are unique across the figures of one report (they share the page). */
 let gradients = 0;
-function legend(x: number, y: number, lo: number, hi: number, fmt: (v: number) => string, title: string, none: string | null): string {
+function gradient(colors: string[]): { id: string; defs: string } {
   const id = `gh-ramp-${++gradients}`;
-  const stops = RAMP.map((c, i) => `<stop offset="${(i / (RAMP.length - 1)) * 100}%" stop-color="${c}"/>`).join('');
-  return `<g transform="translate(${x},${y})"><defs><linearGradient id="${id}">${stops}</linearGradient></defs>`
+  return { id, defs: `<defs><linearGradient id="${id}">${colors.map((c, i) => `<stop offset="${(i / Math.max(1, colors.length - 1)) * 100}%" stop-color="${c}"/>`).join('')}</linearGradient></defs>` };
+}
+function legend(x: number, y: number, lo: number, hi: number, fmt: (v: number) => string, title: string, none: string | null): string {
+  const g = gradient(RAMP);
+  return `<g transform="translate(${x},${y})">${g.defs}`
     + `<text x="0" y="0" fill="${C.ink2}">${esc(clip(title, 60))}</text>`
-    + `<rect x="0" y="6" width="160" height="9" rx="2" fill="url(#${id})"/>`
+    + `<rect x="0" y="6" width="160" height="9" rx="2" fill="url(#${g.id})"/>`
     + `<text x="0" y="28" fill="${C.ink}">${esc(fmt(lo))}</text><text x="160" y="28" text-anchor="end" fill="${C.ink}">${esc(fmt(hi))}</text>`
     + (none ? `<rect x="176" y="6" width="12" height="9" rx="2" fill="${NONE}"/><text x="193" y="14" fill="${C.ink2}">${esc(none)}</text>` : '')
     + '</g>';
@@ -169,27 +172,193 @@ function scaleBar(fr: Frame, x: number, y: number): string {
 }
 const north = (x: number, y: number) => `<g transform="translate(${x},${y})"><path d="M0,-12L5,2L0,-1L-5,2Z" fill="${C.ink}"/><text x="0" y="13" text-anchor="middle" font-weight="600" fill="${C.ink}">N</text></g>`;
 
-function mainMap(m: ResultModel, fmt: (v: number) => string, title: string, l: Lang): string | null {
-  const feats = (m.geojson?.features ?? []) as Feature[];
-  const W = 720;
-  const fr = fit(feats, W, 440);
-  if (!fr) return null;
-  const vals = m.zones.map((z) => z.value).filter((v): v is number => v !== null);
-  if (!vals.length) return null;
-  const lo = Math.min(...vals), hi = Math.max(...vals);
-  const H = fr.h + 48;
-  const val = (p: Props) => (typeof p.value === 'number' && Number.isFinite(p.value) ? p.value : null);
-  // The three highest zones are named, as the story's first points do.
-  const top = m.zones.filter((z) => z.value !== null).slice(0, 3);
-  const names = top.map((z) => {
-    const f = feats.find((x) => zoneId(x.properties ?? {}) === z.id);
+// ── The map of a result: every layer the run made, with what a reader needs to read it ──────────────────────────
+/** A picture a step made from a grid (PNG with its corners TL, TR, BR, BL), and how to read its colours. */
+interface Picture { label: string; href: string; corners: number[][]; ramp?: { lo: number; hi: number; colors: string[]; unit?: string }; swatches?: { color: string; label: string }[] }
+/** Features a step made that carry no value of their own: points, lines or areas drawn over the result. */
+interface Overlay { label: string; features: Feature[]; kind: 'point' | 'line' | 'area'; color: string }
+interface Zones { features: Feature[]; lo: number; hi: number; fmt: (v: number) => string; title: string; names: { id: string; name: string }[]; gaps: boolean }
+export interface MapSources {
+  /** The study area's own boundary (a place's outline, or the polygon or line given with the task) and its name. */
+  outline?: { geojson: unknown; name: string } | null;
+  /** What to put in the figure for a picture's address: the image itself (a data URI) or a link; null leaves it out. */
+  image?: (url: string) => string | null;
+}
+const OVERLAY = ['#1e4fa0', '#6d28d9', '#be185d', '#0e7490', '#374151'];
+const AREA = '#0f766e';
+const asFeatures = (g: unknown): Feature[] => {
+  const x = g as { type?: string; features?: Feature[]; coordinates?: unknown; geometries?: unknown } | null | undefined;
+  if (!x) return [];
+  if (x.type === 'FeatureCollection') return x.features ?? [];
+  if (x.type === 'Feature') return [x as Feature];
+  return x.coordinates || x.geometries ? [{ geometry: x as Geometry }] : [];
+};
+/** Width of a text in pixels, near enough to lay out a legend (CJK characters are square). */
+const textW = (s: string, size = 11) => [...s].reduce((a, ch) => a + (ch.charCodeAt(0) > 0x2e7f ? size : size * 0.56), 0);
+const lonOf = (fr: Frame, x: number) => x / fr.k + fr.x0;
+const latOf = (fr: Frame, y: number) => ((2 * Math.atan(Math.exp((-(y / fr.k + fr.y0) * Math.PI) / 180)) - Math.PI / 2) * 180) / Math.PI;
+/** Longitude and latitude along the top and left edges: where on Earth the map is. */
+function graticule(fr: Frame): string {
+  const out: string[] = [];
+  const deg = (v: number, pos: string, neg: string) => `${Math.abs(Math.round(v * 1000) / 1000)}°${v === 0 ? '' : v > 0 ? pos : neg}`;
+  const halo = `stroke="#ffffff" stroke-width="2.5" paint-order="stroke" font-size="9" fill="${C.ink2}"`;
+  for (const lon of ticks(lonOf(fr, 0), lonOf(fr, fr.w), 4)) {
+    const x = (lon - fr.x0) * fr.k;
+    if (x < 26 || x > fr.w - 60) continue;
+    out.push(`<path d="M${f1(x)},0v5" stroke="${C.ink2}" stroke-width="0.8"/><text x="${f1(x)}" y="15" text-anchor="middle" ${halo}>${deg(lon, 'E', 'W')}</text>`);
+  }
+  for (const lat of ticks(latOf(fr, fr.h), latOf(fr, 0), 4)) {
+    const y = (merc(0, lat)[1] - fr.y0) * fr.k;
+    if (y < 24 || y > fr.h - 14) continue;
+    out.push(`<path d="M0,${f1(y)}h5" stroke="${C.ink2}" stroke-width="0.8"/><text x="8" y="${f1(y + 3)}" ${halo}>${deg(lat, 'N', 'S')}</text>`);
+  }
+  return out.join('');
+}
+/** Names of zones, highest value first, as many as fit without touching each other. */
+function zoneNames(z: Zones, fr: Frame): string {
+  const placed: [number, number, number, number][] = [];
+  const out: string[] = [];
+  for (const { id, name } of z.names.slice(0, 400)) {
+    if (out.length >= 40) break;
+    const f = z.features.find((x) => zoneId(x.properties ?? {}) === id);
     const a = f ? anchor(f, fr) : null;
-    return a ? `<text x="${f1(a[0])}" y="${f1(a[1])}" text-anchor="middle" font-weight="600" fill="${C.ink}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${esc(clip(z.name, 28))}</text>` : '';
-  }).join('');
-  const hasNone = m.zones.some((z) => z.value === null);
-  return svgOpen(W, H, title) + `<rect width="${W}" height="${f1(fr.h)}" fill="#f6f8f7" rx="6"/>`
-    + choropleth(feats, fr, val, lo, hi, 0.7) + names + north(W - 18, 22) + scaleBar(fr, W - 12, fr.h - 12)
-    + legend(4, fr.h + 16, lo, hi, fmt, title, hasNone ? (l === 'zh-CN' ? '无值' : 'no value') : null) + '</svg>';
+    if (!a) continue;
+    const text = clip(name, 24), w = textW(text, 10) + 6;
+    const box: [number, number, number, number] = [a[0] - w / 2, a[1] - 9, a[0] + w / 2, a[1] + 5];
+    if (box[0] < 2 || box[2] > fr.w - 2 || box[1] < 16 || box[3] > fr.h - 2) continue;
+    if (placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+    placed.push(box);
+    out.push(`<text x="${f1(a[0])}" y="${f1(a[1])}" text-anchor="middle" font-size="10" font-weight="${out.length < 3 ? 600 : 400}" fill="${C.ink}" stroke="#ffffff" stroke-width="3" paint-order="stroke">${esc(text)}</text>`);
+  }
+  return out.join('');
+}
+function overlays(layers: Overlay[], fr: Frame, tint: boolean): string {
+  const out: string[] = [];
+  // Areas under lines under points, so nothing small is covered.
+  for (const kind of ['area', 'line', 'point'] as const) for (const l of layers.filter((x) => x.kind === kind)) {
+    const r = l.features.length > 1500 ? 1.4 : l.features.length > 300 ? 2.2 : 3.2;
+    for (const f of l.features) {
+      const { d, dots } = pathOf(f, fr, 0.6);
+      if (d) out.push(kind === 'area' ? `<path d="${d}" fill="${tint ? l.color : 'none'}" fill-opacity="0.2" stroke="${l.color}" stroke-width="${tint ? 1 : 1.2}" stroke-linejoin="round"/>` : `<path d="${d}" fill="none" stroke="${l.color}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`);
+      for (const [x, y] of dots) out.push(`<circle cx="${f1(x)}" cy="${f1(y)}" r="${r}" fill="${l.color}"${r > 2 ? ' stroke="#ffffff" stroke-width="0.7"' : ''}/>`);
+    }
+  }
+  return out.join('');
+}
+/** The legend under the map: one entry per thing drawn, wrapped into rows. Returns the drawing and its height. */
+function mapLegend(W: number, items: { w: number; h: number; svg: string }[]): { svg: string; h: number } {
+  let x = 4, y = 0, row = 0;
+  const out: string[] = [];
+  for (const it of items) {
+    if (x > 4 && x + it.w > W - 4) { x = 4; y += row + 8; row = 0; }
+    out.push(`<g transform="translate(${f1(x)},${y})">${it.svg}</g>`);
+    x += it.w + 18; row = Math.max(row, it.h);
+  }
+  return { svg: out.join(''), h: y + row };
+}
+const scaleItem = (title: string, lo: string, hi: string, colors: string[], none: string | null) => {
+  const g = gradient(colors), t = clip(title, 70);
+  return { w: Math.max(none ? 196 + textW(none) : 160, textW(t)), h: 40,
+    svg: `${g.defs}<text x="0" y="10" fill="${C.ink2}">${esc(t)}</text><rect x="0" y="16" width="160" height="9" rx="2" fill="url(#${g.id})"/>`
+      + `<text x="0" y="38" fill="${C.ink}">${esc(lo)}</text><text x="160" y="38" text-anchor="end" fill="${C.ink}">${esc(hi)}</text>`
+      + (none ? `<rect x="176" y="16" width="12" height="9" rx="2" fill="${NONE}"/><text x="193" y="24" fill="${C.ink2}">${esc(none)}</text>` : '') };
+};
+const keyItem = (mark: string, label: string, bold = false) => {
+  const t = clip(label, 60);
+  return { w: (mark ? 20 : 0) + textW(t) + (bold ? 4 : 0), h: 16, svg: `${mark}<text x="${mark ? 20 : 0}" y="11" fill="${bold ? C.ink2 : C.ink}">${esc(t)}</text>` };
+};
+
+/**
+ * One map of a result: the picture of a grid (when the run made one) or the zones coloured by their value, every
+ * other layer the run made drawn over it (areas, lines, points), and the study area's boundary on top. Around it:
+ * a north arrow, a scale bar, longitude and latitude along the edges, and a legend with an entry for each layer.
+ */
+function layerMap(o: { title: string; zones?: Zones | null; picture?: Picture | null; borders?: Feature[]; over: Overlay[]; outline?: { features: Feature[]; name: string } | null; l: Lang }): string | null {
+  const W = 720, zh = o.l === 'zh-CN';
+  const corners: Feature[] = o.picture ? [{ geometry: { type: 'Polygon', coordinates: [o.picture.corners] } }] : [];
+  // The frame holds the result; the boundary and the other layers are drawn where they fall inside it.
+  const main = [...(o.zones?.features ?? []), ...corners];
+  const fr = fit(main.length ? main : [...o.over.flatMap((x) => x.features), ...(o.outline?.features ?? [])], W, 460);
+  if (!fr) return null;
+  const clipId = `gh-map-${++gradients}`;
+  const body: string[] = [`<rect width="${W}" height="${f1(fr.h)}" fill="#f6f8f7" rx="6"/>`];
+  if (o.picture) {
+    const [tl, , br] = o.picture.corners;
+    const a = px(fr, tl[0], tl[1]), b = px(fr, br[0], br[1]);
+    body.push(`<image href="${esc(o.picture.href)}" x="${f1(a[0])}" y="${f1(a[1])}" width="${f1(b[0] - a[0])}" height="${f1(b[1] - a[1])}" preserveAspectRatio="none"/>`);
+    // The zones of the result, as lines: which part of the picture belongs to which zone.
+    for (const f of o.borders ?? []) { const { d } = pathOf(f, fr, 0.8); if (d) body.push(`<path d="${d}" fill="none" stroke="${C.ink}" stroke-opacity="0.45" stroke-width="0.6" stroke-linejoin="round"/>`); }
+  }
+  if (o.zones) body.push(choropleth(o.zones.features, fr, (p) => (typeof p.value === 'number' && Number.isFinite(p.value) ? p.value : null), o.zones.lo, o.zones.hi, 0.7));
+  // Areas over a coloured result are drawn as lines only: a tint would change the colours the legend explains.
+  const tint = !o.zones && !o.picture;
+  body.push(overlays(o.over, fr, tint));
+  for (const f of o.outline?.features ?? []) { const { d } = pathOf(f, fr, 0.5); if (d) body.push(`<path d="${d}" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-opacity="0.8" stroke-linejoin="round"/><path d="${d}" fill="none" stroke="${AREA}" stroke-width="1.6" stroke-linejoin="round"/>`); }
+  if (o.zones) body.push(zoneNames(o.zones, fr));
+  body.push(graticule(fr));
+
+  const items: { w: number; h: number; svg: string }[] = [];
+  if (o.zones) items.push(scaleItem(o.zones.title, o.zones.fmt(o.zones.lo), o.zones.fmt(o.zones.hi), RAMP, o.zones.gaps ? (zh ? '无值' : 'no value') : null));
+  const p = o.picture;
+  if (p?.ramp) {
+    const n = (v: number) => new Intl.NumberFormat(o.l, { maximumFractionDigits: Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2 }).format(v);
+    items.push(scaleItem(p.label, n(p.ramp.lo), n(p.ramp.hi), p.ramp.colors, null));
+  } else if (p?.swatches?.length) {
+    items.push(keyItem('', `${p.label}:`, true));
+    for (const s of p.swatches) items.push(keyItem(`<rect x="0" y="2" width="14" height="11" rx="2" fill="${esc(s.color)}" stroke="${C.axis}" stroke-width="0.5"/>`, s.label));
+  } else if (p) items.push(keyItem(`<rect x="0" y="2" width="14" height="11" rx="2" fill="${C.ctx}"/>`, p.label));
+  if (p && o.borders?.length) items.push(keyItem(`<rect x="1" y="3" width="12" height="9" fill="none" stroke="${C.ink}" stroke-opacity="0.55" stroke-width="0.8"/>`, zh ? `区域界线（${o.borders.length}）` : `Zone borders (${o.borders.length})`));
+  for (const x of o.over) {
+    const mark = x.kind === 'point' ? `<circle cx="7" cy="8" r="3.4" fill="${x.color}" stroke="#ffffff" stroke-width="0.7"/>`
+      : x.kind === 'line' ? `<path d="M0,11L5,5L9,9L14,4" fill="none" stroke="${x.color}" stroke-width="1.6" stroke-linejoin="round"/>`
+      : `<rect x="0" y="2" width="14" height="11" rx="2" fill="${tint ? x.color : 'none'}" fill-opacity="0.2" stroke="${x.color}"/>`;
+    items.push(keyItem(mark, x.features.length > 1 ? `${x.label} (${x.features.length.toLocaleString('en')})` : x.label));
+  }
+  if (o.outline?.features.length) items.push(keyItem(`<rect x="1" y="3" width="12" height="9" rx="2" fill="none" stroke="${AREA}" stroke-width="1.6"/>`, zh ? `研究区边界：${o.outline.name}` : `Study area boundary: ${o.outline.name}`));
+  const lg = mapLegend(W, items);
+  const H = Math.round(fr.h + 12 + lg.h + 4);
+  return svgOpen(W, H, o.title) + `<defs><clipPath id="${clipId}"><rect width="${W}" height="${f1(fr.h)}" rx="6"/></clipPath></defs>`
+    + `<g clip-path="url(#${clipId})">${body.join('')}</g>` + north(W - 20, 26) + scaleBar(fr, W - 12, fr.h - 12)
+    + `<g transform="translate(0,${f1(fr.h + 12)})">${lg.svg}</g></svg>`;
+}
+
+/** What a run drew besides its zones: the pictures of its grids and the features without a value of their own. */
+function drawn(run: Run, plan: Plan | null | undefined, mainStep: string | null, l: Lang, src: MapSources, cardName: (id: string) => string): { pictures: Picture[]; over: Overlay[] } {
+  const zh = l === 'zh-CN';
+  type Styled = { classes?: { label: string; label_zh?: string; color: string }[]; ramp?: { lo: number; hi: number; colors: string[]; unit?: string; name?: string }; title?: string; title_zh?: string };
+  // A step of a loop ran once per period: its pictures say which.
+  const period = (stepId: string): string => {
+    for (const g of plan?.groups ?? []) for (const t of g.steps) if (stepId.startsWith(`${t}-`)) {
+      const v = g.values.find((x) => String(x).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) === stepId.slice(t.length + 1));
+      if (v !== undefined) return String(v).replace('/', ' – ');
+    }
+    return '';
+  };
+  const pictures: (Picture & { looped: boolean })[] = [];
+  const over: Overlay[] = [];
+  for (const e of run.evidence.filter((x) => !x.replacedBy && x.status === 'ok')) for (const o of Object.values(e.outputs)) {
+    const st = o.style as Styled | undefined;
+    const pic = o.raster as { url: string; coordinates: number[][] } | undefined;
+    if (pic?.url && pic.coordinates?.length === 4) {
+      const href = src.image?.(pic.url);
+      if (href) {
+        const what = (zh ? st?.title_zh ?? st?.title : st?.title) || cardName(e.cardId), when = period(e.stepId);
+        const label = `${/^[a-z][a-z]/.test(what) ? what.charAt(0).toUpperCase() + what.slice(1) : what}${st?.ramp?.name && !new RegExp(st.ramp.name, 'i').test(what) ? ` · ${st.ramp.name.toUpperCase()}` : ''}${when ? ` · ${when}` : ''}${st?.ramp?.unit ? ` (${st.ramp.unit})` : ''}`;
+        pictures.push({ label, href, corners: pic.coordinates, looped: !!when,
+          ...(st?.classes?.length ? { swatches: st.classes.map((c) => ({ color: c.color, label: zh ? c.label_zh ?? c.label : c.label })) }
+            : st?.ramp?.colors?.length ? { ramp: st.ramp } : e.cardId.includes('exposure-overlay') ? { swatches: [{ color: '#E5834F', label: what }] } : {}) });
+      }
+    }
+    const feats = ((o.geojson as { features?: Feature[] } | undefined)?.features ?? []).filter((f) => f.geometry);
+    if (!feats.length || e.cardId === 'gc:operator/choropleth' || e.stepId === mainStep) continue;
+    // Zones with values of an earlier step are that step's result, not a layer of this map.
+    if (feats.some((f) => typeof f.properties?.value === 'number')) continue;
+    const type = feats[0].geometry?.type ?? '';
+    over.push({ label: cardName(e.cardId), features: feats, kind: /Point/.test(type) ? 'point' : /Line/.test(type) ? 'line' : 'area', color: OVERLAY[Math.min(over.length, OVERLAY.length - 1)] });
+  }
+  // The picture that answers the question first: the last one made outside a loop.
+  const lead = [...pictures].reverse().find((x) => !x.looped);
+  return { pictures: lead ? [lead, ...pictures.filter((x) => x !== lead)] : pictures, over };
 }
 
 /** The map at a few periods on one colour scale: what the map's time player plays. */
@@ -317,11 +486,13 @@ function lineChart(d: ChartData, fmt: (v: number) => string, title: string, seri
 }
 
 // ── The whole Story panel of one run ───────────────────────────────────────────
-export function runFigures(run: Run, plan: Plan | null | undefined, opts: { lang?: string; cardName?: (id: string) => string; checks?: { ok: number; total: number; criteria?: string } }): ResultFigures | null {
+export function runFigures(run: Run, plan: Plan | null | undefined, opts: { lang?: string; cardName?: (id: string) => string; checks?: { ok: number; total: number; criteria?: string } } & MapSources): ResultFigures | null {
   const l: Lang = opts.lang === 'zh-CN' ? 'zh-CN' : 'en';
   const zh = l === 'zh-CN';
   const m = resultModel(run, plan ?? null, { zh, cardName: opts.cardName });
-  if (!m.zones.length && !m.charts.length) return null;
+  const layers = drawn(run, plan, m.stepId, l, opts, (id) => opts.cardName?.(id) || id.split('/').pop() || id);
+  const outline = opts.outline && asFeatures(opts.outline.geojson).length ? { features: asFeatures(opts.outline.geojson), name: opts.outline.name } : null;
+  if (!m.zones.length && !m.charts.length && !layers.pictures.length && !layers.over.length) return null;
   // Number formats as on the dashboard (useFormats).
   const nf = (o: Intl.NumberFormatOptions) => new Intl.NumberFormat(l, o);
   const plain = (v: number) => nf({ maximumFractionDigits: Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2 }).format(v);
@@ -353,7 +524,15 @@ export function runFigures(run: Run, plan: Plan | null | undefined, opts: { lang
   const figures: Figure[] = [];
   const add = (kind: Figure['kind'], title: string, sub: string | undefined, svg: string | null) => { if (svg) figures.push({ id: `${run.id}-${figures.length + 1}`, kind, title, sub, svg }); };
   const mapTitle = what || tr(l, 'ac.value');
-  add('map', zh ? '地图' : 'Map', mapTitle, mainMap(m, value, mapTitle, l));
+  // The map by zone, then a map for each picture of a grid: every layer the run made is on one of them.
+  const zoneFeats = ((m.geojson?.features ?? []) as Feature[]).filter((x) => x.geometry);
+  const zoneVals = ranked.map((z) => z.value);
+  const zones: Zones | null = zoneFeats.length && zoneVals.length
+    ? { features: zoneFeats, lo: Math.min(...zoneVals), hi: Math.max(...zoneVals), fmt: value, title: mapTitle, names: ranked.map((z) => ({ id: z.id, name: z.name })), gaps: m.zones.some((z) => z.value === null) } : null;
+  if (zones) add('map', zh ? '地图' : 'Map', mapTitle, layerMap({ title: mapTitle, zones, over: layers.over, outline, l }));
+  const MAX_PICTURES = 8;
+  for (const p of layers.pictures.slice(0, MAX_PICTURES)) add('map', zh ? '地图' : 'Map', p.label, layerMap({ title: p.label, picture: p, borders: zoneFeats, over: layers.over, outline, l }));
+  if (!zones && !layers.pictures.length && layers.over.length) add('map', zh ? '地图' : 'Map', layers.over.map((x) => x.label).join(' · '), layerMap({ title: mapTitle, over: layers.over, outline, l }));
   const f = m.frames;
   if (f && f.labels.length >= 2) add('maps', zh ? (f.kind === 'change' ? '两个时期的地图' : '各时期的地图') : f.kind === 'change' ? 'Map in both periods' : 'Map by period',
     [f.label, f.unit].filter(Boolean).join(' · ') + (f.labels.length > 6 ? ` · ${zh ? `${f.labels.length} 期中的 6 期` : `6 of ${f.labels.length} periods`}` : ''), periodMaps(m, axis, [f.label, f.unit].filter(Boolean).join(' · ') || mapTitle, l));

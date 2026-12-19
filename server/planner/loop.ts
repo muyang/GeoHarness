@@ -164,11 +164,30 @@ export function gapsFor(missing: string[], task: TaskSpec, ctx: ReturnType<typeo
   return [...new Set(missing)].map((sem) => {
     const has = (c: (typeof cards)[number]) => outs(c).some((o) => ['same', 'narrower'].includes(semanticRelation(o, sem, ctx)));
     const rel = (c: (typeof cards)[number]) => outs(c).find((o) => semanticRelation(o, sem, ctx) === 'related');
+    // What it would be made from: the inputs of the operators that produce it, and of those that produce these.
+    // Where that data exists but not for this area (too large for one request, or outside its coverage), that is
+    // the obstacle, and saying "no card produces it" would hide it.
+    const need = new Set<string>([sem]);
+    const makes = (c: (typeof cards)[number]) => outs(c).some((o) => [...need].some((n) => ['same', 'narrower'].includes(semanticRelation(o, n, ctx))));
+    for (let depth = 0, grew = true; depth < 4 && grew; depth++) {
+      grew = false;
+      for (const c of cards) {
+        if (!c.invocable?.inputs.length || c.invocable.binding.protocol === 'catalog' || !makes(c)) continue;
+        const pair = (c.extensions as Record<string, { quantity?: unknown }> | undefined)?.pair?.quantity;
+        for (const x of [...c.invocable.inputs.map((p) => p.semantic), typeof pair === 'string' ? pair : undefined]) if (x && x !== '*' && !need.has(x)) { need.add(x); grew = true; }
+      }
+    }
+    const obstacle = (c: (typeof cards)[number]) => misses(c.discoverable.coverage.bbox) || tooBig(c.invocable?.maxAreaDeg2);
+    const source = (c: (typeof cards)[number]) => c.invocable?.binding.protocol !== 'catalog' && c.type === 'data';
+    const direct = cards.filter((c) => source(c) && has(c) && obstacle(c));
+    // Only when nothing that covers the area provides the same input: otherwise that input is not what is missing.
+    const upstream = direct.length ? [] : cards.filter((c) => source(c) && !has(c) && makes(c) && obstacle(c)
+      && !cards.some((o) => source(o) && !obstacle(o) && outs(o).some((x) => outs(c).some((y) => ['same', 'narrower'].includes(semanticRelation(x, y, ctx))))));
     return {
       semantic: sem,
       label: getConcept(sem)?.label,
       catalogOnly: cards.filter((c) => c.invocable?.binding.protocol === 'catalog' && has(c)).slice(0, 4).map((c) => ({ id: c.id, name: nm(c) })),
-      elsewhere: cards.filter((c) => c.invocable?.binding.protocol !== 'catalog' && c.type === 'data' && has(c) && (misses(c.discoverable.coverage.bbox) || tooBig(c.invocable?.maxAreaDeg2))).slice(0, 4)
+      elsewhere: [...direct, ...upstream].slice(0, 4)
         .map((c) => ({ id: c.id, name: nm(c), coverage: c.discoverable.coverage.description?.en, ...(tooBig(c.invocable?.maxAreaDeg2) ? { maxAreaDeg2: c.invocable!.maxAreaDeg2 } : {}) })),
       related: cards.filter((c) => c.invocable?.binding.protocol !== 'catalog' && rel(c)).slice(0, 4).map((c) => ({ id: c.id, name: nm(c), semantic: rel(c)! })),
       directory: findResources({ concept: sem, limit: 8 }).map(({ concepts: _c, ...r }) => r),

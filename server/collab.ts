@@ -8,7 +8,7 @@ import { MERGES_DIR } from './paths.ts';
 import { getPlace } from './peers.ts';
 import { buildReport, nodeKind, reportMarkdown, resultGeojson, type Report } from './report.ts';
 import { validationContext } from './retrieval.ts';
-import { bindingTarget, geonexus, PRIVATE_NODES } from './sdk/geonexus.ts';
+import { bindingTarget, geonexus, PRIVATE_NODES, COMMUNITY_NODES } from './sdk/geonexus.ts';
 import { getCard, newId, save, state, type User } from './store.ts';
 import { placeArea } from './planner/taskparse.ts';
 import { contentHooks, deliver, projectWorkspace, workspaces, type Workspace } from './workspaces.ts';
@@ -167,6 +167,8 @@ export function nodeChoices(projectId: string, u: User) {
     else if (w.node && (w.ownerId === u.id || w.id === main)) list.push({ id: w.node.id, kind: 'local', label: `${w.name} (${userName(w.ownerId)}'s computer)`, online: !!w.node.online, owner: userName(w.ownerId) });
   }
   for (const n of geonexus.listNodes()) if (!n.disabled && !list.some((x) => x.id === n.id)) list.push({ id: n.id, kind: nodeKind(n.id), label: n.id + (n.org ? ` (${n.org})` : ''), online: n.status === 'online' });
+  // Community GeoNodes: the admitted ones, and the member's own whatever their status.
+  for (const [id, n] of COMMUNITY_NODES) if ((n.admitted || n.ownerId === u.id) && !list.some((x) => x.id === id)) list.push({ id, kind: 'third_party', label: `${id} (${userName(n.ownerId)})`, online: n.ok, owner: userName(n.ownerId) });
   return list;
 }
 function checkNode(projectId: string, id: string, u: User) {

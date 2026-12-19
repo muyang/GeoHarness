@@ -5,7 +5,8 @@ export type Role = 'admin' | 'reviewer' | 'member';
 export type ProjectRole = 'owner' | 'editor' | 'viewer';
 export interface Member { userId: string; name: string; role: ProjectRole }
 export interface Project { id: string; name: string; description?: string; myRole: ProjectRole; members: Member[]; createdAt: string }
-export interface Session { loaded: boolean; user: { id: string; name: string; role: Role } | null; projects: Project[]; firstRun: boolean; projectId: string }
+export interface SessionUser { id: string; name: string; role: Role; plan?: string; displayName?: string; org?: string; points?: number; level?: string }
+export interface Session { loaded: boolean; user: SessionUser | null; projects: Project[]; firstRun: boolean; projectId: string }
 
 let s: Session = { loaded: false, user: null, projects: [], firstRun: false, projectId: currentProjectId() };
 const subs = new Set<() => void>();

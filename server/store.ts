@@ -1,6 +1,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { dirname } from 'node:path';
 import { slimRuns } from './slim.ts';
+import type { CaseStudy } from '../shared/schema/casestudy.ts';
 import { randomUUID } from 'node:crypto';
 import type { GeoCard, GeoNode, KgConcept, Metrics, Plan, Run, TaskSpec } from '../shared/schema/index.ts';
 import { CARDS, CONCEPTS, NODES } from './seed.ts';
@@ -9,14 +11,38 @@ import type { PlanTier } from './plans.ts';
 
 export interface Settings {
   llm: { enabled: boolean; provider: string; model: string; effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'; maxAttempts: number; baseUrls?: Record<string, string>; models?: Record<string, string> };
-  planning: { knownCardsOnly: boolean; useKg: boolean; validateBeforeRun: boolean; askBeforeAssume: boolean; /** Deterministic contract planner first; the LLM only when it cannot plan (default true). */ contractFirst?: boolean; /** Keep a fallback step ready where another open source of the same data covers the area (default true). */ fallbacks?: boolean; /** At run time, replan a failed step with another source of the same data (default true). */ replan?: boolean };
+  planning: { knownCardsOnly: boolean; useKg: boolean; validateBeforeRun: boolean; askBeforeAssume: boolean; /** Admitted community GeoNodes that carry the platform's operators take steps when the platform's node is busy or down (default true). */ replicas?: boolean; /** Deterministic contract planner first; the LLM only when it cannot plan (default true). */ contractFirst?: boolean; /** Keep a fallback step ready where another open source of the same data covers the area (default true). */ fallbacks?: boolean; /** At run time, replan a failed step with another source of the same data (default true). */ replan?: boolean };
   map: { service: 'geolibre' | 'custom'; geomcp: string; basemap: 'osm' | 'satellite' | 'terrain'; displayCrs: 'EPSG:3857' | 'EPSG:4326' };
   locale: { replyInInputLanguage: boolean; crossLingualSearch: boolean; metadataFallback: boolean };
+  /** Who may create an account: anyone, only with an invitation code, or nobody (server/auth.ts). */
+  accounts?: { registration: 'open' | 'invite' | 'closed' };
 }
 
 export type Role = 'admin' | 'reviewer' | 'member';
-export interface User { id: string; name: string; passwordHash: string; role: Role; createdAt: string; /** Account plan, set by an admin (server/plans.ts); unset: the default for the role. */ plan?: PlanTier }
-export interface Session { tokenHash: string; userId: string; expiresAt: string }
+/** Who an account is when it provides nodes and cards: shown with what it publishes. */
+export type ProviderKind = 'individual' | 'university' | 'institute' | 'enterprise' | 'cloud';
+export interface Profile { displayName?: string; org?: string; kind?: ProviderKind; email?: string; site?: string; about?: string }
+export interface User {
+  id: string; name: string; passwordHash: string; role: Role; createdAt: string;
+  /** Account plan (server/plans.ts): set by an admin, or bought with points for a time; unset: the default for the role. */
+  plan?: PlanTier;
+  /** When the plan ends (membership time); unset: until an admin changes it. */
+  planUntil?: string;
+  planSource?: 'admin' | 'points';
+  profile?: Profile;
+  /** A disabled account cannot sign in; what it published stays. */
+  disabled?: { at: string; by: string; reason?: string };
+  /** The account's recovery code (its hash): resets the password without an administrator. Shown once. */
+  recoveryHash?: string;
+  /** A one-time reset code an administrator issued (its hash), valid for a day. */
+  reset?: { hash: string; expiresAt: string };
+  lastLoginAt?: string;
+  /** Use points for runs beyond the plan's runs per day (default: yes). */
+  spendOnRuns?: boolean;
+  /** The account was closed by its owner: profile erased, name released. */
+  closedAt?: string;
+}
+export interface Session { tokenHash: string; userId: string; expiresAt: string; id?: string; createdAt?: string; seenAt?: string; agent?: string; ip?: string }
 export type ProjectRole = 'owner' | 'editor' | 'viewer';
 export interface Project {
   id: string; name: string; description?: string; members: { userId: string; role: ProjectRole }[]; createdAt: string;
@@ -61,6 +87,8 @@ interface State {
   conversations: Conversation[];
   /** Each user's favourite cards (ids), from the market or a card page; usable as assets in any session. */
   favorites?: Record<string, string[]>;
+  /** Case studies published from accepted runs (server/casestudy.ts). */
+  cases?: CaseStudy[];
   /** Background jobs (server/jobs.ts), with the plans of unfinished ones so they can be resumed. */
   jobs?: unknown[];
   metrics: Metrics;
@@ -130,30 +158,42 @@ function load(): State {
 export const state: State = load();
 
 let timer: NodeJS.Timeout | undefined;
+let pending = false;
+function write() {
+  pending = false;
+  mkdirSync(dirname(FILE), { recursive: true });
+  // Compact JSON: indenting puts every coordinate of every map preview on its own line (≈ 6× the size).
+  let text: string;
+  try {
+    text = JSON.stringify(state);
+  } catch {
+    // Still too large: thin the previews rather than crash and lose the change.
+    slimRuns(state.runs as never);
+    try { text = JSON.stringify(state); } catch (err) { console.error('[store] not saved:', (err as Error).message); return; }
+  }
+  // Write then rename: a crash mid-write never leaves a half-written store. A failed save is logged, never fatal:
+  // it runs in a timer, where a throw would take the whole API down.
+  try {
+    writeFileSync(`${FILE}.tmp`, text, { mode: 0o600 });
+    renameSync(`${FILE}.tmp`, FILE);
+  } catch (err) {
+    console.error('[store] not saved:', (err as Error).message);
+  }
+}
 export function save() {
   if (process.env.NODE_TEST_CONTEXT) return; // tests never touch the real store
   clearTimeout(timer);
-  timer = setTimeout(() => {
-    mkdirSync(DATA, { recursive: true });
-    // Compact JSON: indenting puts every coordinate of every map preview on its own line (≈ 6× the size).
-    let text: string;
-    try {
-      text = JSON.stringify(state);
-    } catch {
-      // Still too large: thin the previews rather than crash and lose the change.
-      slimRuns(state.runs as never);
-      try { text = JSON.stringify(state); } catch (err) { console.error('[store] not saved:', (err as Error).message); return; }
-    }
-    // Write then rename: a crash mid-write never leaves a half-written store. A failed save is logged, never fatal:
-    // it runs in a timer, where a throw would take the whole API down.
-    try {
-      writeFileSync(`${FILE}.tmp`, text);
-      renameSync(`${FILE}.tmp`, FILE);
-    } catch (err) {
-      console.error('[store] not saved:', (err as Error).message);
-    }
-  }, 200);
+  pending = true;
+  timer = setTimeout(write, 200);
 }
+/** Write now what a save() is still waiting to write: called when the server stops, so the last change is not lost. */
+export function flush() {
+  if (!pending) return;
+  clearTimeout(timer);
+  write();
+}
+/** Where the store is kept (backups are written next to it: server/backup.ts). */
+export const STORE_FILE = FILE;
 
 export const newId = (prefix: string) => `${prefix}_${randomUUID().slice(0, 8)}`;
 
@@ -163,7 +203,7 @@ export function allCards(): GeoCard[] {
   return [...CARDS.filter((c) => !user.has(c.id)), ...state.userCards];
 }
 /**
- * Who may see a card. Reviewed and third-party cards: everyone. A user's own card (an upload, a workflow): its owner,
+ * Who may see a card. Reviewed and third-party cards: everyone. A community GeoNode's cards: see `communityOf`. A user's own card (an upload, a workflow): its owner,
  * the members of its project, and reviewers while it is in review. A card from a local workspace is private to the
  * owner of that workspace: not other members, not reviewers, not admins (`extensions.workspace.owner`).
  */
@@ -172,6 +212,8 @@ export function canSee(c: GeoCard, u?: Pick<User, 'id' | 'role'>): boolean {
   if (ws) return !!u && (ws.owner === u.id || inProject(lentTo(c), u.id));
   const guest = guestOf(c);
   if (guest) return !!u && Date.parse(guest.until) > Date.now() && inProject(guest.project, u.id);
+  const com = communityOf(c);
+  if (com) return com.state === 'public' || (!!u && (com.owner === u.id || (com.state === 'review' && (u.role === 'reviewer' || u.role === 'admin'))));
   if (c.source !== 'local' || c.status === 'public') return true;
   if (!u) return false;
   const own = state.ownership[c.id];
@@ -188,6 +230,11 @@ function inProject(projectId: string | undefined, userId: string): boolean {
 }
 /** A card of a guest node: it belongs to one project until the node's stay ends (server/guests.ts). */
 export const guestOf = (c?: GeoCard): { node: string; project: string; until: string; by: string } | undefined => (c?.extensions as { guest?: { node: string; project: string; until: string; by: string } } | undefined)?.guest;
+/**
+ * A card of a community GeoNode (server/community.ts): its owner's alone until the node is admitted to the network
+ * (`private`), seen by reviewers too while admission is asked for (`review`), then everyone's (`public`).
+ */
+export const communityOf = (c?: GeoCard): { node: string; owner: string; state: 'private' | 'review' | 'public' } | undefined => (c?.extensions as { community?: { node: string; owner: string; state: 'private' | 'review' | 'public' } } | undefined)?.community;
 /**
  * The project a local workspace is taking part in, while its owner lets it (`Workspace.lend`): that project's members
  * may then plan and run with its files. How each file may move is still its owner's rule (server/movement.ts).
@@ -207,7 +254,7 @@ export const privateOwner = (c?: GeoCard): string | undefined => (c?.extensions 
 export function visibleCards(): GeoCard[] {
   const id = ctxUser();
   const u = id ? state.users.find((x) => x.id === id) : undefined;
-  return allCards().filter((c) => (c.source !== 'local' && !privateOwner(c) && !guestOf(c)) || canSee(c, u) || (!id && c.source === 'local' && !privateOwner(c)));
+  return allCards().filter((c) => (c.source !== 'local' && !privateOwner(c) && !guestOf(c) && !communityOf(c)) || canSee(c, u) || (!id && c.source === 'local' && !privateOwner(c)));
 }
 export function getCard(id: string): GeoCard | undefined {
   return state.userCards.find((c) => c.id === id) ?? CARDS.find((c) => c.id === id);

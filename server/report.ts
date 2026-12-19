@@ -1,10 +1,12 @@
 import { installedSdk, SDK_BASELINE } from './sdk/cardversion.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { cardIdOf } from '../shared/ref.ts';
 import type { GeoCard, Plan, Run, TaskSpec } from '../shared/schema/index.ts';
-import { peerKnowledge } from './peers.ts';
-import { bindingTarget, PEERS, PRIVATE_NODES } from './sdk/geonexus.ts';
+import { cachedPlaceShape, peerKnowledge } from './peers.ts';
+import { DATA_DIR } from './seed.ts';
+import { bindingTarget, PEERS, PRIVATE_NODES, COMMUNITY_NODES } from './sdk/geonexus.ts';
 import { getCard, state } from './store.ts';
 import { runFigures, type ResultFigures } from './report-figures.ts';
 
@@ -22,7 +24,7 @@ const OFFICIAL = new Set(['gh-data-01', 'gh-compute-01', 'geoharness-registry'])
 export function nodeKind(id: string): NodeKind {
   if (PRIVATE_NODES.has(id) || /^local-[a-z0-9]+$/.test(id)) return 'local';
   if (OFFICIAL.has(id) || state.nodes.some((n) => n.id === id && n.role === 'owner')) return 'platform';
-  if (PEERS.some((p) => p.id === id) || state.nodes.some((n) => n.id === id)) return 'third_party';
+  if (PEERS.some((p) => p.id === id) || COMMUNITY_NODES.has(id) || state.nodes.some((n) => n.id === id)) return 'third_party';
   return 'geoharness';
 }
 const nodeOf = (c?: GeoCard) => (c ? bindingTarget(c)?.node ?? (c.invocable?.binding.uri.startsWith('upload:') || c.invocable?.binding.uri.startsWith('result:') ? 'geoharness' : c.discoverable.provider.node ?? 'geoharness') : 'geoharness');
@@ -120,7 +122,10 @@ function paperOf(cardId: string): { doi: string; title?: string } | undefined {
 
 export function buildReport(parts: Part[], opts: { lang?: string; title?: string; merged?: Report['merged']; claims?: Record<string, string[]>; plans?: Map<string, Plan>; tasks?: Map<string, TaskSpec>;
   /** Draw the Story panel's figures, maps and tables into the report (exports; not needed for citations or cards). */
-  figures?: boolean } = {}): Report {
+  figures?: boolean;
+  /** Pictures of grids in the figures: 'embed' (default) puts each image inside its figure, so an exported report
+   *  is one file; 'link' keeps its address (the report shown inside the app, which never draws them). */
+  images?: 'embed' | 'link' } = {}): Report {
   const zh = opts.lang === 'zh-CN';
   const planOf = (r: Run) => opts.plans?.get(r.planId) ?? state.plans.find((p) => p.id === r.planId);
   const taskOf = (r: Run) => opts.tasks?.get(r.taskId) ?? state.tasks.find((t) => t.id === r.taskId);
@@ -240,7 +245,10 @@ export function buildReport(parts: Part[], opts: { lang?: string; title?: string
       const task = taskOf(run);
       const met = task?.acceptance.length ? (zh ? `满足 ${task.acceptance.filter((c) => run.acceptance[c.id]).length}/${task.acceptance.length} 条验收标准` : `${task.acceptance.filter((c) => run.acceptance[c.id]).length}/${task.acceptance.length} criteria met`) : undefined;
       try {
-        figures = runFigures(run, plan, { lang: opts.lang, cardName: (id) => name(getCard(id), zh), checks: { ok: checks.filter((c) => c.ok).length, total: checks.length, criteria: met } }) ?? undefined;
+        const area = task?.area.value;
+        const shape = area?.geojson ?? (area?.place ? cachedPlaceShape(area.place) : null);
+        figures = runFigures(run, plan, { lang: opts.lang, cardName: (id) => name(getCard(id), zh), image: opts.images === 'link' ? (u) => u : embedImage,
+          outline: shape ? { geojson: shape, name: area?.name ?? area?.place ?? '' } : null, checks: { ok: checks.filter((c) => c.ok).length, total: checks.length, criteria: met } }) ?? undefined;
       } catch (e) { caveats.add(`${label ? `${label} · ` : ''}${zh ? '未能绘制图表' : 'figures could not be drawn'}: ${(e as Error).message}`); }
     }
     results.push({ label, summary, top: zones.slice(0, 5).map(({ name: n, value }) => ({ name: n, value })), bottom: zones.length > 5 ? zones.slice(-3).map(({ name: n, value }) => ({ name: n, value })) : [], zones: zones.length, unit: typeof zones[0]?.props.unit === 'string' ? zones[0].props.unit : undefined, ...(figures ? { figures } : {}) });
@@ -267,7 +275,7 @@ export function buildReport(parts: Part[], opts: { lang?: string; title?: string
     ...(inPlace.size ? { inPlace: [...inPlace.values()].map((x) => ({ node: x.node, what: [...x.what], steps: [...x.steps], insteadOf: [...x.insteadOf] })) } : {}),
     ...(kept.size ? { kept: [...kept].map(([node, steps]) => ({ node, steps: [...steps] })) } : {}),
     citations, caveats: [...caveats].slice(0, 40), assumptions: [...assumptions].slice(0, 20),
-    reproducibility: { runs: parts.map((p) => ({ id: p.run.id, manifest: `/api/runs/${p.run.id}/manifest`, plan: p.run.planId, digest: sha(runManifest(p.run)).slice(0, 16) })), software: { geoharness: APP_VERSION, 'geonexus-sdk': '1.1.4' } },
+    reproducibility: { runs: parts.map((p) => ({ id: p.run.id, manifest: `/api/runs/${p.run.id}/manifest`, plan: p.run.planId, digest: sha(runManifest(p.run)).slice(0, 16) })), software: { geoharness: APP_VERSION, 'geonexus-sdk': installedSdk() ?? SDK_BASELINE } },
   };
 }
 
@@ -359,6 +367,14 @@ export function reportMarkdown(r: Report): string {
   for (const x of r.reproducibility.runs) L.push(`- ${x.id}: ${T('manifest', '清单')} ${x.manifest} (digest ${x.digest})`);
   L.push('');
   return L.join('\n');
+}
+
+/** A picture a run made (served under /api/files/…), as a data URI; null when it is not here or too large to carry. */
+function embedImage(url: string): string | null {
+  if (!url.startsWith('/api/files/')) return null;
+  const root = resolve(DATA_DIR), file = resolve(root, ...url.slice('/api/files/'.length).split('/').map(decodeURIComponent));
+  if (!file.startsWith(root + sep) || !/\.png$/i.test(file)) return null;
+  try { const b = readFileSync(file); return b.length > 12_000_000 ? null : `data:image/png;base64,${b.toString('base64')}`; } catch { return null; }
 }
 
 /** The Story panel in Markdown: headline figures, the story, the figures (SVG as data-URI images, so report.md stays

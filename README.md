@@ -21,6 +21,10 @@ npm run fetch      # OSM, geoBoundaries, WorldPop crop, Sentinel-1 flood layer �
 ```bash
 npm run dev        # GeoNexus registry :8790 + GeoNodes :8791/:8792 + API :8787 + Vite on http://100.83.183.86:8188
 npm test           # validator, planner and (with nodes running) GeoNode integration tests
+npm run test:py    # the analysis operators on synthetic scenes with known answers
+npm run check      # typecheck + npm test + test:py
+npm run build      # the web app into dist/
+npm start          # the built app: API and web on one port, with the GeoNodes (docs/deployment.md)
 npm run schemas    # export the zod specs to schemas/*.schema.json
 npm run bench      # complex-task benchmark against a running API (see below)
 ```
@@ -101,12 +105,15 @@ One page: chat and canvas together.
 - **Fallbacks:** where another open source of the same data covers the area (WorldPop 100 m in Wuhan and WorldPop 1 km from GGPG; OSM roads and Natural Earth roads), the plan keeps a step ready that reads it instead. It runs only if the first step fails (or, when set on the canvas, if a named check fails). Its result then stands in, the run still succeeds, and the uncertainty note says which source was used. When not needed, the fallback is listed as *fallback, not needed*. The setting `planning.fallbacks` (default on) turns this off.
 - **Follow-ups** edit the open task instead of starting a new one: "now do 2023", "only for Hubei", "换成 2020 年", "那亚洲呢？" (same question, another area), "前20" (another count). "只在地图上显示这10个国家" changes only the view. "这些国家的人口呢" asks a new question about the countries the last answer selected (the area becomes that list). Something that points back but changes nothing keeps the task and asks.
 - **Areas** are places (country, province, city), regions, country groups or lists of countries. Regions are the countries in them by Natural Earth's UN region, subregion, World Bank region or continent (Asia does not reach into Africa). Groups (Belt and Road with its 150 members, G7, G20, EU, ASEAN, BRICS, OECD, SCO) come from the GGPG node with their source and date, shown in the area note. A group the gazetteer does not know is asked about, never replaced by the study area.
+- **The area's boundary comes first.** When the study area has a boundary of its own (a named place with an outline, or a boundary sent with the task as a polygon or a closed line in `area.value.geojson`), that vector is what results are cut to, not its bounding box: the outline goes with every data read (`place`, `clip`), vectors are filtered to it and rasters are cut to it by the data node (cells outside are no-data; the read carries the check `clip.outline`). Everything computed from them (water area, shares, means, class maps) is then about the area itself: surface water in Nanjing in summer 2022 is 680 km² inside the city, where its bounding box holds 1,683 km². Checks that count cells with a value count those inside the boundary. On the map the boundary stays drawn over the result, raster or zones, so a node that cannot cut its rasters is still read against the line. A read that reaches beyond the area on purpose (`reach`) is not cut. Cached results of the same box without the boundary are not reused.
+- **GDP and income below the country level.** "GDP per capita by province in China", "湖北各市人均收入", "GDP of Hubei" read the GGPG node's sub-national grids (GDP per capita and total GDP 1990–2024, income as GNI per capita and Gini 1990–2023; a year in the question picks the year). A finer unit in the question, or a place inside a country, switches from the per-country statistics to these; countries are still compared on the national figures.
 - **Keeping some zones:** "the 10 countries with the lowest GDP per capita", 人口最多的5个国家, "top 5 provinces" add `zone-select` (top N or bottom N) before the map and the note. After a run the map shows only the result the map step reads (the selection, not every scored zone) and zooms to it.
 - **Coverage:** data that does not cover the task area is refused at plan time (`OUT_OF_COVERAGE`: bus stops of one city cannot give bus coverage for 150 countries); partial coverage is a warning.
 - **Compound questions**, with parts separated by `;`, "then", "以及" or "然后", become sub-tasks. Each sub-task has its own area, period, plan and checks, and they can all run together.
 - **Runs** run in the background: the bar shows progress and a Cancel button. A plan with nothing blocking runs as soon as it is made. **Run for each year or value…** (in the Run button's menu) repeats the plan for every year in a range, or for a list of values of any numeric parameter; the results play the values on the map's time bar and chart them by zone.
 - **GeoCard pages:** every marketplace card has a *Details* button, and the card opens its page. A data card's page previews it directly: the coverage, plus a sample read over a small area for peer layers. GGPG rasters show a summary and the area read, not an image. Operators and models have *Try it with demo data*. For each input, `GET /api/cards/:id/demo` suggests runnable data that fits the port, open layers that cover the demo area first, and the catalogue-only sources. *Open demo on canvas* builds the step; a guide explains how to bring or update your own data.
 - **Canvas:** a plan reads from a **TaskSpec** card (the input: goal, where, when, result; its *area* port feeds the steps that read the task's area) to a **Report** card (the output). Outputs that answer the task (their concept matches the TaskSpec's outputs, else the last outputs) are wired to the Report card with dashed lines. Before a run the Report card says what the report will hold; after it, it counts the maps, charts, tables, notes, data sources and references, shows whether the run is accepted, and opens the report (HTML, or Markdown). Selecting it lists the report's question, data, method, results and references. The inspector and the validation list float over the board when something is selected or the validation tag is clicked. Drag from an output to an input to connect; wheel or drag pans; ⌘/Ctrl + wheel or a pinch zooms; Shift-drag selects a box; F fits the view; ⌘Z undoes; ⌘↵ runs the plan. Other features:
+- **Maps in the report:** the report draws every layer the run made. The first map shows the zones coloured by their value, with as many zone names as fit. Each picture of a grid (a classification, an index, an extent) gets a map of its own with the zone borders over it, up to eight per result. Points, lines and areas a step made are drawn on every map, and the study area's boundary lies on top. Each map has a north arrow, a scale bar, longitude and latitude along its edges, and a legend with one entry per layer. A run whose result is only a grid has a map in its report too. Exported reports (HTML, Markdown) carry the pictures inside the file; the code is `server/report-figures.ts`.
   - **Save as solution** stores the selection, or the whole board, as a workflow card.
   - Solution cards that declare outputs are added as **one step**, with their exposed inputs as ports; *Expand into its steps* in the inspector replaces the step with its steps, wired the same way. Older solution cards expand when added. Saving a selection whose steps read from outside it exposes those inputs instead of refusing.
   - **Loops:** select steps and choose *Run for each period…* (years) or enter parameter values. The steps show *× n · 2000–2020* and look stacked. Their time-indexed data reads follow the loop (*each period*). A wire from a loop to a step outside it reads all runs (thick wire, *all runs*) or one run (*first run*, *last run*). The inspector edits the values or removes the loop.
@@ -152,6 +159,42 @@ A skill says how an expert reads the field's requests (what "suitable", "coverag
 - **Choosing the field:** by the words of the message and the task's goals (`matchSkills`), and by the model, which sees the list of fields and names one. A follow-up that says nothing itself keeps the conversation's field. The field is recorded on the task (`TaskSpec.expertise`) and shown on the task card under "Read as".
 - **Where a skill is used:** the task interpreter (reading and assumptions), the planner (method, defaults, cautions as plan assumptions), chat answers, and failure diagnosis (defaults and cautions).
 - **Changing them:** edit a file or add one with the same sections; the files are read when the API starts. `GET /api/expert-skills` lists them. `server/expert/expert.test.ts` fails when a skill names a goal or operator the platform does not have.
+
+## Case studies from accepted runs
+
+An accepted run can be published as a **case study** (*Runs & acceptance → Publish as a case study*). A case
+corresponds to a TaskSpec without being one: the TaskSpec is what one person asked for once, the case is what was
+learned and how to repeat it. Its record (`shared/schema/casestudy.ts`, `server/casestudy.ts`) has three parts:
+
+- **the run as it was** (`frozen`, read-only): the TaskSpec, the plan, each step's card, version, node and checks, the
+  result summary, the acceptance criteria and whether they were met, caveats, assumptions, citations, the manifest digest;
+- **what a reader may change** (`params`): the study area, task parameters and step parameters the author ticks, with
+  this run's values as defaults and the card's own limits. Everything else repeats as it ran. Periods written into the
+  plan's data references (`card:…@2020`) are part of the method and are not parameters;
+- **the narrative**: title, question, findings, limits, method, references, licence of the text. The form starts from
+  the run's report; title, question, findings and limits are required.
+
+The case travels with a workflow card (its method) through the **review queue**, where reviewers also see the case's
+own checks: the run is accepted, every step finished, checks and acceptance criteria passed, every card is open to
+readers, input licences, what readers may change. Approving or rejecting the card decides the case. Approved, it is
+listed under *Marketplace → Cases & solutions*, its card page shows the narrative, the original run and
+**Reproduce in the workbench** (`POST /api/cases/:id/task` returns the published TaskSpec with the reader's values and
+the plan that ran; the plan is checked against today's catalogue before it opens), and it becomes a `CaseStudy` in the
+knowledge graph (answers its concept, uses its data, is implemented by its method, cites the DOIs among its references).
+
+A case that rests on cards people outside the project cannot use (a local workspace, a guest node, an unreviewed
+upload) is **kept inside its project** and is not submitted. A rejected case goes back to its author, who can change
+it and submit again; the author can withdraw a case, and its method stays as a plain solution.
+
+API: `GET /api/runs/:id/case-draft`, `POST /api/runs/:id/publish-case`, `GET /api/cases`, `POST /api/cases/:id/task`,
+`DELETE /api/cases/:id`. The built-in ENSO crop-risk case is still defined in `server/cases/nino.ts`.
+
+### Checking a build beside the dev stack
+
+`API_PORT=8797 PORT=8198 npm run preview` builds the web app into a temporary folder and serves it on
+`127.0.0.1:8198`, forwarding `/api` to the API on `API_PORT`. Use it to look at a production build, or to point a
+browser at a test API with its own store (`GH_STORE_FILE`, `GH_SECRETS_DIR` …) while `npm run dev` keeps running:
+Vite allows one dev server per project, and this is not one.
 
 ## Layout
 
@@ -376,11 +419,147 @@ API: `GET /api/search` (above), `GET /api/kg/graph` (the overview, or `?q=` the 
 - Running needs an OGE account. Enter it under *Settings → OGE*, set `OGE_USERNAME`/`OGE_PASSWORD`, or create `~/.config/geonexus/oge-account.json` (mode 0600). Without an account, OGE steps still validate and compile.
 - Cards that need access granted (`auth: request`) rank below open data covering the same area, so indicator plans keep using GGPG unless OGE is chosen on the canvas.
 
-## Accounts, projects, review
+## Analysis from imagery, change, hazards and siting
 
-- Accounts use scrypt-hashed passwords and an HttpOnly session cookie. Site roles: admin, reviewer, member.
+Beyond statistics by zone, the workbench plans and runs these kinds of task from a sentence. Each is a chain of
+public operator cards (20 of them, `gc:operator/…`, on the compute node) that the planner assembles from their
+contracts; none is a fixed recipe.
+
+| Ask | What is planned | Result |
+|---|---|---|
+| "Surface water extent in Wuhan in summer 2023" | reflectance → MNDWI → threshold by Otsu's method | a yes/no raster, its area, the threshold and how well it separates |
+| "Water extent change in Wuhan between 2019 and 2023" | the same chain at both periods (a loop), share by zone, change by zone, and the two extents compared cell by cell | change by zone, and a raster of lost / kept / gained |
+| "NDVI change by district between 2019 and 2023" | NDVI by zone at both periods, change by zone, and the two rasters differenced | change by zone, and a raster of decrease / increase judged against the scene's own median change |
+| "Burn severity between June and August 2023" | the image before and the image after → NBR of each → dNBR, water left out | USGS severity classes, burned area, dNBR |
+| "Detect buildings from satellite imagery" | reflectance → built-up rule (NDBI − NDVI, not water, not vegetated) | built-up raster and area, with the confusion warning |
+| "Unsupervised classification into 5 classes" | k-means on the bands | spectral classes, numbered by greenness, with suggested names |
+| "Classify land cover from Sentinel-2 imagery" | reflectance of the season and of the opposite season + a reference land-cover map → a small neural network | classes, area per class, agreement on held-back cells (overall, per class, kappa) |
+| "Population exposed to earthquakes by prefecture since 2020" | epicentres of M ≥ 6 buffered 50 km, people inside counted | share by zone; events just outside the area (offshore) are read too |
+| "Population exposed to typhoons by province in 2023" | tracks buffered 100 km | share by zone |
+| "Best counties for a solar farm: high radiation, low slope, close to power plants. Top 5" | one chain per criterion, distance to the nearest plant by zone, weighted score, selection | ranking, the top five, the criteria and their directions |
+| "Distance to the nearest hospital by county" | mean straight-line distance over each zone | km by zone |
+
+What the runs showed on real data (test instance, GGPG imagery, 2026-12-19): Wuhan surface water 2,052 km² in summer
+2023; water 1,942 → 1,972 km² from 2019 to 2023 (320 lost, 351 gained); Rhodes, June vs August 2023: 147 km² burned,
+10.4 % of the land seen; Wuhan land cover in seven classes at 69.5 % agreement with ESA WorldCover (κ 0.57) from two
+seasons, against 64.9 % from one; Japan since 2020: 66 epicentres of M ≥ 6, 6.4 % of people within 50 km.
+
+Limits that matter:
+
+- Imagery is served for a few square degrees per request (Sentinel-2: 4, Landsat: 9), and coarser than its source
+  for large areas. A city or an island works; a country does not, and the plan says which data card set the limit.
+- Extraction by an index rule confuses bare soil with buildings and shadow with water; the step says so.
+- Agreement with a reference map is not accuracy against the ground. 69.5 % is an honest figure for 55 m cells
+  against a 10 m map; grassland and wetland are the weak classes.
+- Being within a distance of an epicentre or a track is nearness, not damage.
+- A raster-level suitability overlay (`gc:operator/suitability-overlay`, with AHP weights) exists as a card, but no
+  goal plans it from a sentence yet: siting questions are answered by zone.
+
+The same knowledge is in the graph (*Knowledge services*): 15 entries on these methods, their principles and their
+pitfalls, each with the operators that implement it, the checks that enforce it and its references (DOIs checked on
+OpenAlex). The ten expert skills name the new goals and operators, so the chat and the model planner use them.
+
+`npm run test:py` runs the operators on synthetic scenes with known answers (30 checks).
+
+## Accounts, points and membership
+
+- Accounts use scrypt-hashed passwords and an HttpOnly session cookie. Site roles: admin, reviewer, member. The
+  first account of a new store is the administrator.
+- Registration is open, by invitation or closed (*Administration → Registration*; `GH_REGISTRATION` before that).
+  A recovery code is shown once at registration; an administrator can issue a one-time reset code.
+- *Account* has four tabs: profile, security (password, sessions, recovery code, closing the account), membership
+  and contributions. *Administration* has accounts, registration, GeoNode admission, the activity record and the
+  system (version, store, backups).
 - Runs, drafts and published workflows belong to a project; project roles are owner, editor and viewer.
-- Submitting a card (after a successful sandbox pre-release on the compute node) puts it in the registry as *pending*. A reviewer other than the author approves it (public) or rejects it with a note (back to draft).
+- Submitting a card (after a successful sandbox pre-release on the compute node) puts it in the registry as
+  *pending*. A reviewer other than the author approves it (public) or rejects it with a note (back to draft).
+
+**Plans** set the limits of an account:
+
+| | Free | Pro | Team |
+|---|---|---|---|
+| Runs per day | 50 | 500 | 3,000 |
+| Storage | 1 GB | 20 GB | 100 GB |
+| Upload size | 30 MB | 200 MB | 500 MB |
+| Result retention | 30 days | 365 days | kept |
+| Project members | 3 | 10 | 100 |
+| GeoNodes of your own | 1 | 3 | 10 |
+
+Pro and Team are not sold. They are redeemed with points (Pro 7 days: 400, Pro 30 days: 1,500, Team 30 days:
+5,000), set by an administrator, or held by providing a GeoNode.
+
+**Points** are not money and cannot be bought or transferred. They are earned: 100 on registering, 5 for a daily
+check-in (20 more every seventh day in a row), 20 for the first successful run, 10 for a review decision, and for
+contributions (below). Everything earned sets a **level** that adds to the plan's limits: Contributor (300 points:
++25 runs a day, +1 GB), Builder (1,500: +100, +5 GB), Steward (6,000: +300, +20 GB, +2 GeoNodes), Pioneer (20,000:
++1,000, +50 GB, +5 GeoNodes).
+
+### What you get for providing a GeoCard or a GeoNode
+
+For a **GeoCard** (data, an operator, a model, a skill, a workflow, knowledge):
+
+- points when it is approved: data 50, operator 80, model 100, agent 80, skill 60, workflow 80, knowledge 40;
+- 1 point each time another account's run uses it (at most 3 a day per user and card, 200 a day per owner);
+- attribution: your name and organisation on the card, in every report and manifest that used it, and in case
+  studies built on it;
+- a reviewed place in the Marketplace, found by search in both languages and chosen by the planner on its contract;
+- usage figures: who ran it how often, and with what outcome.
+
+For a **GeoNode** (a computer of yours that serves data or computes):
+
+- 200 points when it is admitted, 10 for every day it is healthy, 1 for every step it serves for others (at most
+  300 a day per node);
+- Pro membership for as long as the node stays admitted and healthy (a week's grace when it goes offline);
+- runs that stay entirely on your own node do not count against your daily quota;
+- your data stays under your policy: `open` (copies may go to where a step runs), `ask` (only with your recorded
+  approval) or `stay` (never: the step comes to your node, and only figures per zone leave). The node enforces it;
+- you can withdraw the node at any time: its cards leave the Marketplace, what it earned stays;
+- the contributor board and the level perks above.
+
+What it costs: a reviewer looks at each card, an administrator admits each node, and a card that fails its own
+contract is refused.
+
+## Provide a GeoNode
+
+For a cloud provider, a company, an institute, a university or one person with a computer that has data or spare
+computing power. A node is a folder; the kit turns it into a GeoNode and connects it to a hub.
+
+```sh
+python geonode/kit.py init  ./my-node --id my-lab     # the folder, with an example operator
+# put GeoJSON, CSV (longitude/latitude columns) or GeoTIFF files into ./my-node/data and describe them in node.json
+python geonode/kit.py check ./my-node                 # what the node would offer, and what is still wrong
+python geonode/kit.py serve ./my-node --hub https://<hub> --node my-lab --token ghn_…
+```
+
+1. In GeoHarness: *Account → Contributions → My GeoNodes → New GeoNode*. It gives the node's id and a connect token,
+   shown once.
+2. `serve` connects. One GeoCard per data file that names a concept; one per Python function marked `@operator`.
+3. *Ask for admission*. Until an administrator admits the node, its cards are yours alone to try.
+4. Once admitted, the cards are public under your name, and the planner may choose them for anybody's task.
+
+Things that make it easy:
+
+- **Behind a router or a firewall**: `serve --relay`. Nothing listens for the outside; the node keeps one outgoing
+  connection to the hub and work arrives through it (files up to `GH_RELAY_MAX_MB`). `serve` falls back to the relay
+  by itself when the hub cannot reach the node.
+- **Spare computing power**: with numpy, rasterio and shapely installed the node also carries the platform's own
+  operators (`--no-carry` to decline). An admitted node then takes steps for others when the platform's node is
+  busy or down, as long as it runs the same version of the operator library; the run records which node computed.
+- **Data that must not leave**: `"policy": "stay"` on the file. Steps that read it run on your node.
+- **No secrets in the folder you share**: the node key and the hub token are in `.geonexus/` (mode 0600).
+
+`node scripts/community-scenario.mjs --api http://127.0.0.1:8787 --admin <admin> --admin-password-file <file>` plays
+the whole story against a running installation (register, connect, admit, use by somebody else, relay, withdrawal:
+50 checks). A step computed on somebody else's node is that provider's statement: the hub checks its contract and
+plausibility and records the node and its library version, and it does not compute the result a second time.
+
+## Deployment
+
+`npm run build && npm start` serves the API and the built web app on one port, with this installation's GeoNodes
+beside it; `npm run check` runs the typecheck, the tests and the operators' self-test. Settings, backups (a copy of
+the store every day under *Administration → System*), what to keep and what to check before opening the site to
+others are in [docs/deployment.md](docs/deployment.md); `.env.example` lists the settings. The repository has no
+`LICENSE` file yet.
 
 ## Workspaces, reports and shared tasks
 

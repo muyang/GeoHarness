@@ -68,6 +68,8 @@ export function LlmConfig({ llm, view, admin, onChange }: { llm: LlmSettings; vi
 
   return (
     <div className="llmcfg">
+      {/* Said first, not after a form of greyed-out fields: why nothing here can be changed, and what can be done instead. */}
+      {!admin && <div className="notice warn" role="note">{t('llm.adminOnly')} <a href="#/project/settings">{t('llm.projectInstead')}</a></div>}
       <div className="provider" role="tablist" aria-label={t('nw.provider')}>
         {view.providers.map((x) => (
           <button key={x.id} role="tab" aria-selected={sel === x.id} aria-pressed={sel === x.id} onClick={() => setSel(x.id)}>
@@ -160,7 +162,6 @@ export function LlmConfig({ llm, view, admin, onChange }: { llm: LlmSettings; vi
           {!p.key.source && <span className="xs muted">{t('llm.testNeedsKey')}</span>}
         </div>
         {err && <div className="notice bad">{err}</div>}
-        {!admin && <span className="xs muted">{t('llm.adminOnly')}</span>}
         <span className="xs muted">{t('llm.storage')}</span>
       </div>
     </div>

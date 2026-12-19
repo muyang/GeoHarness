@@ -42,6 +42,17 @@ const t = (en: string, zh: string) => ({ en, 'zh-CN': zh });
 const port = (p: Partial<Port> & Pick<Port, 'name' | 'kind'>): Port => ({ required: true, ...p }) as Port;
 const provider = (id: string, name: string, node = 'local') => ({ id, name, node });
 
+/** Things a place can be near to or far from: one "distance to the nearest …" card and concept each. */
+export const PROXIMITY = [
+  { id: 'road', features: 'transport.road', geometry: 'line', en: 'road', zh: '道路' },
+  { id: 'railway', features: 'transport.railway', geometry: 'line', en: 'railway', zh: '铁路' },
+  { id: 'power_plant', features: 'industry.power_plant', geometry: 'point', en: 'power plant', zh: '发电厂' },
+  { id: 'hospital', features: 'facility.hospital', geometry: 'point', en: 'hospital', zh: '医院' },
+  { id: 'school', features: 'facility.school', geometry: 'point', en: 'school', zh: '学校' },
+  { id: 'airport', features: 'transport.airport', geometry: 'point', en: 'airport', zh: '机场' },
+  { id: 'port', features: 'transport.port', geometry: 'point', en: 'seaport', zh: '港口' },
+] as const;
+
 export const CONCEPTS: KgConcept[] = [
   { id: 'area.of_interest', label: t('area of interest', '研究区域'), broader: [], related: [], alignment: 'aligned' },
   { id: 'admin.boundary', label: t('administrative boundary', '行政区划'), broader: [], related: ['area.of_interest'], alignment: 'aligned' },
@@ -60,6 +71,25 @@ export const CONCEPTS: KgConcept[] = [
   { id: 'flood.extent', label: t('flood extent', '洪水范围'), broader: ['hazard.extent'], related: ['water.surface'], alignment: 'aligned' },
   { id: 'hazard.extent', label: t('hazard extent', '灾害范围'), broader: [], related: [], alignment: 'aligned' },
   { id: 'water.surface', label: t('surface water', '地表水体'), broader: [], related: ['flood.extent'], alignment: 'aligned' },
+  // Raster analysis (geonode/analysis.py): what is extracted from imagery, what changed, who is near a hazard.
+  { id: 'water.extent', label: t('surface water extent (from imagery)', '水体范围（影像提取）'), broader: ['water.surface'], related: ['water.extent_share', 'water.mndwi'], alignment: 'aligned' },
+  { id: 'water.extent_share', label: t('share of area under water', '水体面积占比'), broader: [], related: ['water.extent'], alignment: 'aligned' },
+  { id: 'urban.built_mask', label: t('built-up land (from imagery)', '建成区范围（影像提取）'), broader: [], related: ['urban.built_share', 'builtup.ndbi', 'urban.built_surface'], alignment: 'aligned' },
+  { id: 'urban.built_share', label: t('share of area built up (from imagery)', '建成区面积占比（影像提取）'), broader: [], related: ['urban.built_mask', 'landcover.share'], alignment: 'aligned' },
+  { id: 'fire.burn_severity', label: t('burn severity (dNBR classes)', '过火烈度（dNBR 分级）'), broader: [], related: ['fire.nbr', 'fire.burned_area'], alignment: 'aligned' },
+  { id: 'fire.burned_area', label: t('burned area', '过火范围'), broader: ['hazard.extent'], related: ['fire.burn_severity', 'fire.burned_share'], alignment: 'aligned' },
+  { id: 'fire.burned_share', label: t('share of area burned', '过火面积占比'), broader: [], related: ['fire.burned_area'], alignment: 'aligned' },
+  { id: 'fire.dnbr', label: t('dNBR (difference of burn ratio)', 'dNBR（燃烧指数差值）'), broader: [], related: ['fire.nbr', 'fire.burn_severity'], alignment: 'aligned' },
+  { id: 'landcover.classified', label: t('land cover classified from imagery', '影像分类所得土地覆盖'), broader: [], related: ['landcover.class', 'reflectance.surface'], alignment: 'aligned' },
+  { id: 'landcover.cluster', label: t('spectral classes (unsupervised)', '光谱类别（非监督分类）'), broader: [], related: ['landcover.classified', 'reflectance.surface'], alignment: 'aligned' },
+  { id: 'hazard.earthquake_exposed_share', label: t('share of people near strong earthquakes', '强震震中附近人口比例'), broader: [], related: ['hazard.earthquake', 'population.count'], alignment: 'aligned' },
+  { id: 'hazard.cyclone_exposed_share', label: t('share of people near tropical-cyclone tracks', '热带气旋路径附近人口比例'), broader: [], related: ['hazard.cyclone_track', 'population.count'], alignment: 'aligned' },
+  { id: 'proximity.distance', label: t('distance to the nearest feature', '到最近要素的距离'), broader: [], related: [], alignment: 'aligned' },
+  ...PROXIMITY.map((x) => ({ id: `proximity.${x.id}`, label: t(`distance to the nearest ${x.en}`, `到最近${x.zh}的距离`), broader: ['proximity.distance'], related: [x.features], alignment: 'aligned' as const })),
+  { id: 'analysis.change_raster', label: t('change map (cell by cell)', '变化图（逐像元）'), broader: [], related: ['analysis.change'], alignment: 'aligned' },
+  { id: 'analysis.extent_change', label: t('gained and lost extent', '范围增减图'), broader: [], related: ['analysis.change_raster'], alignment: 'aligned' },
+  { id: 'analysis.suitability', label: t('suitability score (weighted overlay)', '适宜性得分（加权叠加）'), broader: [], related: ['analysis.composite_index'], alignment: 'aligned' },
+  { id: 'analysis.suitable_area', label: t('most suitable area', '最适宜区域'), broader: [], related: ['analysis.suitability'], alignment: 'aligned' },
   { id: 'population.count', label: t('population count', '人口数量'), broader: [], related: ['population.density'], alignment: 'aligned' },
   { id: 'population.density', label: t('population density', '人口密度'), broader: [], related: ['population.count'], alignment: 'aligned' },
   { id: 'population.exposed_count', label: t('exposed population', '暴露人口'), broader: ['population.count'], related: ['population.affected'], alignment: 'review' },
@@ -428,6 +458,9 @@ export const CARDS: GeoCard[] = [
     evaluation: { ratings: 0, runs: 0 },
   }),
 
+  // ── Raster analysis: extraction, change, classification, exposure, proximity, overlay (geonode/analysis.py) ──
+  ...analysisCards(),
+
   // ── Model, Agent, Skill, Knowledge, Workflow ──────────────────────────
   card({
     id: 'gc:model/mgearth-catalog', version: '0.1.0', type: 'model', source: 'third_party', status: 'public',
@@ -536,3 +569,155 @@ export const CARDS: GeoCard[] = [
 
 /** Nodes come from the GeoNexus registry; only peers onboarded by URL are stored locally. */
 export const NODES: GeoNode[] = [];
+
+/**
+ * Operators of geonode/analysis.py. One Python operator often stands behind several cards: the card fixes what goes
+ * in and what comes out (water from MNDWI, burned area from NBR), which is what the planner matches on.
+ */
+function analysisCards(): GeoCard[] {
+  const platform = provider('platform', 'GeoHarness public products', 'gh-compute-01');
+  const bind = (skill: string) => ({ protocol: 'geomcp' as const, uri: `geomcp://gh-compute-01/${skill}@1.0.0` });
+  const zones = port({ name: 'zones', kind: 'vector', geometry: 'polygon', crs: 'any', semantic: '*' });
+  const params = (o: Record<string, string | number>) => Object.entries(o).map(([name, v]) => ({ name, type: typeof v === 'number' ? 'number' : 'string', default: v, required: false })) as never;
+  const stated = { check: 'threshold.stated', text: t('The rule and its threshold are stated with the result', '结果中说明所用规则与阈值') };
+  const bounded = { check: 'ratio.bounded', text: t('Shares within [0, 1]', '占比位于 [0, 1]') };
+  const PAPERS = {
+    otsu: { title: 'Otsu (1979) A threshold selection method from gray-level histograms, IEEE Transactions on Systems, Man, and Cybernetics 9(1):62–66', uri: 'https://doi.org/10.1109/TSMC.1979.4310076' },
+    xu: { title: 'Xu (2006) Modification of normalised difference water index (NDWI) to enhance open water features in remotely sensed imagery, International Journal of Remote Sensing 27(14):3025–3033', uri: 'https://doi.org/10.1080/01431160600589179' },
+    zha: { title: 'Zha, Gao & Ni (2003) Use of normalized difference built-up index in automatically mapping urban areas from TM imagery, International Journal of Remote Sensing 24(3):583–594', uri: 'https://doi.org/10.1080/01431160304987' },
+    miller: { title: 'Miller & Thode (2007) Quantifying burn severity in a heterogeneous landscape with a relative version of the delta Normalized Burn Ratio (dNBR), Remote Sensing of Environment 109(1):66–80', uri: 'https://doi.org/10.1016/j.rse.2006.12.006' },
+    singh: { title: 'Singh (1989) Digital change detection techniques using remotely-sensed data, International Journal of Remote Sensing 10(6):989–1003', uri: 'https://doi.org/10.1080/01431168908903939' },
+    lloyd: { title: 'Lloyd (1982) Least squares quantization in PCM, IEEE Transactions on Information Theory 28(2):129–137', uri: 'https://doi.org/10.1109/TIT.1982.1056489' },
+    congalton: { title: 'Congalton (1991) A review of assessing the accuracy of classifications of remotely sensed data, Remote Sensing of Environment 37(1):35–46', uri: 'https://doi.org/10.1016/0034-4257(91)90048-B' },
+    mas: { title: 'Mas & Flores (2008) The application of artificial neural networks to the analysis of remotely sensed data, International Journal of Remote Sensing 29(3):617–663', uri: 'https://doi.org/10.1080/01431160701352154' },
+    olofsson: { title: 'Olofsson et al. (2014) Good practices for estimating area and assessing accuracy of land change, Remote Sensing of Environment 148:42–57', uri: 'https://doi.org/10.1016/j.rse.2014.02.015' },
+    saaty: { title: 'Saaty (1977) A scaling method for priorities in hierarchical structures, Journal of Mathematical Psychology 15(3):234–281', uri: 'https://doi.org/10.1016/0022-2496(77)90033-5' },
+    malczewski: { title: 'Malczewski (2004) GIS-based land-use suitability analysis: a critical overview, Progress in Planning 62(1):3–65', uri: 'https://doi.org/10.1016/j.progress.2003.09.002' },
+  };
+  type Def = {
+    id: string; skill: string; name: [string, string]; summary: [string, string]; topics: string[]; concepts: string[]; kw: string[];
+    inputs: Port[]; params?: Record<string, string | number>; outputs: Port[]; pre?: { check: string; text: ReturnType<typeof t> }[]; post: { check: string; text: ReturnType<typeof t> }[];
+    limits: [string, string]; method: [string, string]; papers: { title: string; uri: string }[]; extensions?: Record<string, Record<string, unknown>>;
+  };
+  const defs: Def[] = [
+    { id: 'water-extent', skill: 'raster-threshold', name: ['Surface water from MNDWI', '由 MNDWI 提取水体'],
+      summary: ['Open water as a yes/no raster with its area: cells whose modified water index (MNDWI) lies above a threshold found by Otsu’s method, or above 0 when the scene has no clear second group.', '以是/否栅格及面积给出开阔水体：改进归一化水体指数 MNDWI 高于大津法阈值的像元；若影像中没有明显的第二类，则取 0 为阈值。'],
+      topics: ['imagery', 'water', 'extraction'], concepts: ['water.extent'], kw: ['water extent', 'water body', 'surface water', 'lake area', 'water mask', 'Otsu', '水体提取', '水体范围', '水域面积', '大津法'],
+      inputs: [port({ name: 'values', kind: 'raster', crs: 'any', semantic: 'water.mndwi', valueKind: 'continuous' })],
+      params: { method: 'otsu', threshold: 0, keep: 'above', min_threshold: -0.3, max_threshold: 0.4, label: 'water', label_zh: '水体', color: '#2563eb' },
+      outputs: [port({ name: 'mask', kind: 'raster', semantic: 'water.extent', valueKind: 'categorical' })], post: [stated],
+      limits: ['Open water only: shallow, turbid or vegetated water, narrow rivers below the cell size, and shadows of terrain and tall buildings are missed or mistaken. A composite over a period shows water that was there for most of it.', '仅限开阔水体：浅水、浑浊或有植被的水体、窄于像元的河流会被漏提，地形与高楼阴影可能被误判。时段合成影像反映该时段内多数时间存在的水体。'],
+      method: ['MNDWI = (green − SWIR1) / (green + SWIR1); threshold by Otsu when the histogram has two groups (η ≥ 0.6) and the threshold lies in −0.3 … 0.4, else 0', 'MNDWI = (绿 − 短波红外1) / (绿 + 短波红外1)；直方图呈双峰（η ≥ 0.6）且阈值位于 −0.3 … 0.4 时用大津法，否则取 0'], papers: [PAPERS.xu, PAPERS.otsu] },
+    { id: 'builtup-extent', skill: 'builtup-mask', name: ['Built-up land from imagery', '由影像提取建成区'],
+      summary: ['Built-up land as a yes/no raster with its area, from surface reflectance of any date since 1982: cells where NDBI − NDVI is high, that are not water and not vegetated.', '由 1982 年以来任一时相的地表反射率提取建成区（是/否栅格及面积）：NDBI − NDVI 较高、非水体且无植被覆盖的像元。'],
+      topics: ['imagery', 'urban', 'extraction'], concepts: ['urban.built_mask'], kw: ['built-up area', 'urban extent', 'urban expansion', 'impervious', 'NDBI', '建成区', '城市扩张', '不透水面', '城市范围'],
+      inputs: [port({ name: 'reflectance', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous' })],
+      params: { method: 'otsu', max_ndvi: 0.3 },
+      outputs: [port({ name: 'mask', kind: 'raster', semantic: 'urban.built_mask', valueKind: 'categorical' })], pre: [{ check: 'bands.present', text: t('Bands named green, red, nir and swir16', '具有名为 green、red、nir、swir16 的波段') }], post: [stated],
+      limits: ['An index rule, not a trained map: bare soil, fallow fields, quarries and dry river beds reflect like buildings and are counted in; low-density housing under trees is missed. Use it to compare two dates of the same season, and check a single date against a built-up product (GHS-BUILT, WorldCover).', '这是指数规则而非训练得到的制图结果：裸土、休耕地、采石场和干河床的反射与建筑相近会被计入，树荫下的低密度住宅会被漏提。适合比较同一季节的两个时相；单一时相的面积应与建成区产品（GHS-BUILT、WorldCover）对照。'],
+      method: ['BU = NDBI − NDVI above a threshold (Otsu on the land cells, held to −0.35 … 0), MNDWI < 0, NDVI < 0.3', 'BU = NDBI − NDVI 高于阈值（对陆地像元用大津法，限定在 −0.35 … 0），且 MNDWI < 0、NDVI < 0.3'], papers: [PAPERS.zha, PAPERS.otsu] },
+    ...([
+      ['water-extent-share', 'water.extent', 'water.extent_share', ['Water share by zone', '分区水体面积占比'], ['Share and area of each zone under open water, from a water raster.', '由水体栅格统计每个分区的水体面积与占比。'], ['water share', 'water area', 'lake area', '水体占比', '水域面积'], 'water share'],
+      ['builtup-share', 'urban.built_mask', 'urban.built_share', ['Built-up share by zone', '分区建成区面积占比'], ['Share and area of each zone that is built up, from a built-up raster extracted from imagery.', '由影像提取的建成区栅格统计每个分区的建成区面积与占比。'], ['built-up share', 'built-up area', 'urban expansion', '建成区占比', '建成区面积', '城市扩张'], 'built-up share'],
+      ['burned-share', 'fire.burned_area', 'fire.burned_share', ['Burned share by zone', '分区过火面积占比'], ['Share and area of each zone that burned, from a burned-area raster.', '由过火范围栅格统计每个分区的过火面积与占比。'], ['burned area', 'burn scar', 'wildfire', '过火面积', '火烧迹地'], 'burned share'],
+    ] as const).map(([id, inSem, outSem, name, summary, kw, label]): Def => ({ id, skill: 'mask-share', name: [...name], summary: [...summary], topics: ['statistics', 'imagery'], concepts: [outSem], kw: [...kw],
+      inputs: [port({ name: 'mask', kind: 'raster', crs: 'any', semantic: inSem, valueKind: 'categorical' }), zones], params: { label, measure: 'share' },
+      outputs: [port({ name: 'table', kind: 'vector', geometry: 'polygon', semantic: outSem, valueKind: 'ratio', unit: 'share', inherit: { crs: 'zones' } })],
+      post: [bounded, { check: 'coverage.complete', text: t('The raster has data for at least 80% of every zone', '栅格覆盖每个分区至少 80% 的面积') }],
+      limits: ['The share is of the part of the zone that has data; a zone the imagery covers only in part is reported, with the share that is covered.', '占比按分区内有数据的部分计算；影像仅部分覆盖的分区会注明覆盖比例。'],
+      method: ['Cells weighted by the part of them inside the zone and by their true area on the ground (degrees: by latitude)', '像元按其落入分区的比例及其地面真实面积（经纬度网格按纬度改正）加权'], papers: [] })),
+    { id: 'burn-severity', skill: 'raster-change', name: ['Burn severity (dNBR)', '过火烈度（dNBR）'],
+      summary: ['Burn severity and burned area from two images, one before and one after a fire: the burn ratio NBR of each, dNBR = before − after, classed by the USGS key from unburned to high severity. Open water and snow are left out.', '由火灾前后两期影像计算过火烈度与过火范围：分别计算归一化燃烧指数 NBR，dNBR = 火前 − 火后，按 USGS 分级从未过火到重度；开阔水体与积雪不参与计算。'],
+      topics: ['imagery', 'hazard', 'change detection'], concepts: ['fire.burn_severity', 'fire.burned_area'], kw: ['burn severity', 'burned area', 'dNBR', 'wildfire', 'fire damage', '过火烈度', '过火面积', '火烧迹地', '森林火灾'],
+      inputs: [port({ name: 'before', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous' }), port({ name: 'after', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous' })],
+      params: { mode: 'dnbr', min_dnbr: 0.27 },
+      outputs: [port({ name: 'change', kind: 'raster', semantic: 'fire.burn_severity', valueKind: 'categorical' }), port({ name: 'mask', kind: 'raster', semantic: 'fire.burned_area', valueKind: 'categorical' }), port({ name: 'difference', kind: 'raster', semantic: 'fire.dnbr', valueKind: 'continuous' })],
+      pre: [{ check: 'bands.present', text: t('Bands named green, nir, swir16 and swir22 in both images', '两期影像均具有名为 green、nir、swir16、swir22 的波段') }],
+      post: [stated, { check: 'water.excluded', text: t('Open water, snow and cells too dark to measure are left out', '剔除开阔水体、积雪及过暗而无法测量的像元') }],
+      extensions: { pair: { before: 'before', after: 'after', quantity: 'reflectance.surface' } },
+      limits: ['dNBR also rises where vegetation dried out, was harvested or flooded between the two images. Use periods shortly before and after the fire and of the same season; low-severity cells are the least certain. Severity classes are the USGS key, not calibrated to field plots of this place.', '两期影像之间植被枯黄、收割或被淹也会使 dNBR 升高。应选用火灾前后不久且季节相同的时段；轻度过火像元最不确定。烈度分级采用 USGS 标准，未经当地样地标定。'],
+      method: ['NBR = (NIR − SWIR2) / (NIR + SWIR2) of each image; dNBR = NBR before − NBR after; cells that are open water or snow (MNDWI > 0) or too dark (NIR + SWIR2 < 0.03) in either image are left out; classes: unburned −0.1 … 0.1, low … 0.27, moderate-low … 0.44, moderate-high … 0.66, high above; burned where dNBR ≥ 0.27', '分别计算两期影像的 NBR = (近红外 − 短波红外2) / (近红外 + 短波红外2)；dNBR = 火前 NBR − 火后 NBR；任一期为开阔水体或积雪（MNDWI > 0）或过暗（近红外 + 短波红外2 < 0.03）的像元不参与计算；分级：未过火 −0.1 … 0.1，轻度至 0.27，中低度至 0.44，中高度至 0.66，以上为重度；dNBR ≥ 0.27 记为过火'], papers: [PAPERS.miller] },
+    { id: 'change-map', skill: 'raster-change', name: ['Change map between two dates', '两期变化图'],
+      summary: ['Where a quantity read from imagery went down or up between two dates, cell by cell: the difference, and its classes against the scene’s own median change, with the area of each.', '逐像元给出影像量在两期之间下降或上升的位置：差值及其相对于整景中位变化的分级，并统计各级面积。'],
+      topics: ['imagery', 'change detection'], concepts: ['analysis.change_raster'], kw: ['change detection', 'change map', 'image differencing', 'vegetation loss', '变化检测', '变化图', '影像差值'],
+      inputs: [port({ name: 'before', kind: 'raster', crs: 'any', semantic: '*' }), port({ name: 'after', kind: 'raster', crs: 'any', semantic: '*' })],
+      params: { mode: 'difference', k_sigma: 3, min_change: 0, mask_of: 'any', label: '', label_zh: '' },
+      outputs: [port({ name: 'change', kind: 'raster', semantic: 'analysis.change_raster', valueKind: 'categorical' }), port({ name: 'difference', kind: 'raster', semantic: 'analysis.change_raster.difference', valueKind: 'continuous' })],
+      post: [stated], extensions: { pair: { before: 'before', after: 'after' } },
+      limits: ['Image differencing shows that a cell changed, not why. A threshold taken from the scene removes a shift of the whole image (season, haze) but not surfaces that follow different calendars, such as crops against woods; compare the same months of two years.', '影像差值法只说明像元发生了变化，不说明原因。取自影像自身的阈值可消除整景偏移（季节、雾霾），但无法消除物候不同的地表（如耕地与林地）之间的差异；应比较两个年份的相同月份。'],
+      method: ['after − before; change where it differs from the median difference by more than 3 robust standard deviations (1.4826 × MAD), and by at least `min_change` when one is set (0.05 for spectral indices)', '后期 − 前期；与差值中位数相差超过 3 倍稳健标准差（1.4826 × MAD）者记为变化；设置 min_change 时还须不小于该值（光谱指数取 0.05）'], papers: [PAPERS.singh] },
+    { id: 'extent-change', skill: 'raster-change', name: ['Gained and lost extent', '范围增减图'],
+      summary: ['What was lost, kept and gained between two yes/no rasters of the same thing (water, built-up land), with the area of each.', '比较同一对象（水体、建成区）的两期是/否栅格，给出减少、保持与新增的范围及面积。'],
+      topics: ['imagery', 'change detection'], concepts: ['analysis.extent_change'], kw: ['expansion', 'shrinkage', 'gain and loss', 'urban expansion', 'water change', '扩张', '萎缩', '增减', '城市扩张', '水体变化'],
+      inputs: [port({ name: 'before', kind: 'raster', crs: 'any', semantic: '*', valueKind: 'categorical' }), port({ name: 'after', kind: 'raster', crs: 'any', semantic: '*', valueKind: 'categorical' })],
+      params: { mode: 'mask', label: '', label_zh: '' },
+      outputs: [port({ name: 'change', kind: 'raster', semantic: 'analysis.extent_change', valueKind: 'categorical' })],
+      post: [{ check: 'area.balance', text: t('Before − lost + gained = after', '前期 − 减少 + 新增 = 后期') }], extensions: { pair: { before: 'before', after: 'after' } },
+      limits: ['Each date carries the errors of its own extraction, and they add up: a cell wrongly mapped at either date shows as change. Small gains and losses along edges are mostly such errors.', '两期各自的提取误差会叠加：任一期误判的像元都会表现为变化。沿边界的零星增减多属此类误差。'],
+      method: ['Post-classification comparison of two yes/no rasters on the grid of the earlier one', '在前期栅格的格网上对两期是/否栅格做分类后比较'], papers: [PAPERS.singh, PAPERS.olofsson] },
+    { id: 'image-clusters', skill: 'kmeans-classify', name: ['Unsupervised classification (k-means)', '非监督分类（k 均值）'],
+      summary: ['Groups the cells of a multi-band image into spectral classes with k-means; each class comes with its mean spectrum, its area and a suggested name.', '用 k 均值把多波段影像的像元聚为若干光谱类别；每类给出平均光谱、面积和建议名称。'],
+      topics: ['imagery', 'classification'], concepts: ['landcover.cluster'], kw: ['unsupervised classification', 'clustering', 'k-means', 'ISODATA', 'spectral classes', '非监督分类', '聚类', 'k均值'],
+      inputs: [port({ name: 'reflectance', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous' })], params: { classes: 6, seed: 42 },
+      outputs: [port({ name: 'classes', kind: 'raster', semantic: 'landcover.cluster', valueKind: 'categorical' })],
+      post: [{ check: 'clusters.separated', text: t('The classes explain at least half of the variance of the bands', '各类别解释至少一半的波段方差') }],
+      limits: ['The classes are groups of similar reflectance, not land-cover types: one type may fall into two classes and two types into one. The suggested names come from each class’s mean NDVI, MNDWI and NDBI and need checking against the image.', '类别是反射率相近的像元组，并非土地覆盖类型：同一类型可能分属两类，不同类型也可能并为一类。建议名称由各类的平均 NDVI、MNDWI、NDBI 推断，需对照影像核实。'],
+      method: ['Lloyd’s algorithm on standardised bands, k-means++ start with a fixed seed, classes numbered by greenness', '对标准化波段运行 Lloyd 算法，以固定种子的 k-means++ 初始化，类别按绿度编号'], papers: [PAPERS.lloyd] },
+    { id: 'landcover-classification', skill: 'supervised-classify', name: ['Land-cover classification of an image', '影像土地覆盖分类'],
+      summary: ['Classifies a multi-band image into the classes of a reference land-cover map of the same place, with a small neural network trained on a sample of it, and reports how far the result agrees with the reference on cells kept back for testing. An image of the opposite season is used as well when the data has one.', '以同一地区的参考土地覆盖图为样本训练小型神经网络，把多波段影像分类到其类别体系，并在留出的检验像元上报告与参考图的一致程度。数据中有相反季节的影像时一并使用。'],
+      topics: ['imagery', 'classification', 'land cover'], concepts: ['landcover.classified'], kw: ['supervised classification', 'land cover classification', 'land cover mapping', 'neural network', 'maximum likelihood', 'accuracy assessment', 'confusion matrix', 'multi-temporal', '监督分类', '土地覆盖分类', '神经网络', '最大似然', '精度评价', '混淆矩阵', '多时相'],
+      inputs: [port({ name: 'reflectance', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous' }), port({ name: 'reference', kind: 'raster', crs: 'any', semantic: 'landcover.class', valueKind: 'categorical' }),
+        port({ name: 'reflectance_b', kind: 'raster', crs: 'any', semantic: 'reflectance.surface', valueKind: 'continuous', required: false })],
+      params: { method: 'mlp', priors: 'reference', smooth: 1, min_agreement: 0.6, samples_per_class: 3000, test_share: 0.3, seed: 42 },
+      outputs: [port({ name: 'classes', kind: 'raster', semantic: 'landcover.classified', valueKind: 'categorical' })],
+      pre: [{ check: 'raster.resamples_inputs', text: t('The reference map and the second image are resampled onto the grid of the first image', '参考图与第二期影像重采样到第一期影像的格网') }],
+      post: [{ check: 'agreement.overall', text: t('At least 60% of held-out reference cells are classified as the reference says', '留出的参考像元中至少 60% 的分类结果与参考图一致') }],
+      extensions: { seasons: { input: 'reflectance_b', of: 'reflectance', months: -6 } },
+      limits: ['The figure reported is agreement with the reference map, not accuracy against ground truth: the reference has errors of its own, may be from another year, and test cells next to training cells flatter the figure. Classes with few cells in the area are left out and said so. Classes the image cannot tell apart (grass from crops, wetland from wet fields) stay confused, and each class’s own accuracy is in the table. On a large area the image is served coarser than its source and cells mix several covers: a smaller area gives a better map.', '所报数值是与参考图的一致率，而非相对于地面真值的精度：参考图自身有误差、年份可能不同，检验像元与训练像元相邻也会使数值偏高。区域内像元过少的类别会被略去并予说明。影像本身难以区分的类别（草地与耕地、湿地与水田）仍会混淆，各类别的精度见表。范围较大时影像以低于源数据的分辨率提供，像元内混有多种地物：缩小范围可得到更好的结果。'],
+      method: ['Random sample per reference class: 30% held out for testing, the rest for training, by preference cells whose eight neighbours have the same reference class. A network with one hidden layer of 48 units on the bands and NDVI, MNDWI and NDBI of each season (alternatives: Gaussian maximum likelihood with spectral subclasses, minimum distance); class shares of the reference as priors; 3×3 majority filter. Confusion matrix weighted by each class’s share of the reference map (overall agreement, kappa, producer’s and user’s accuracy)', '按参考类别随机抽样：30% 留作检验，其余用于训练，并优先选用八邻域参考类别相同的像元。以各季节的波段及 NDVI、MNDWI、NDBI 为特征训练含一个 48 单元隐层的网络（可选：带光谱子类的高斯最大似然法、最小距离法）；以参考图中各类面积比例为先验；3×3 众数滤波。混淆矩阵按各类在参考图中的面积比例加权（总体一致率、Kappa、制图精度与用户精度）'],
+      papers: [PAPERS.mas, PAPERS.congalton, PAPERS.olofsson] },
+    ...([
+      ['quake-exposed-share', 'hazard.earthquake', 'point', 'hazard.earthquake_exposed_share', { distance_km: 50, where: 'magnitude>=6', label: 'M ≥ 6 epicentres' }, ['People near strong earthquakes', '强震震中附近人口比例'],
+        ['Share of each zone’s population living within 50 km of the epicentre of an earthquake of magnitude 6 or more in the period asked.', '所问时段内，居住在 6 级及以上地震震中 50 公里范围内的人口占各分区人口的比例。'], ['earthquake exposure', 'exposed population', 'seismic risk', '地震暴露人口', '地震影响人口'],
+        ['Distance from the epicentre is a rough stand-in for shaking: depth, magnitude, fault length and ground all change who feels what, and a large rupture reaches far beyond 50 km. For damage use a shaking map (USGS ShakeMap).', '以震中距代替地震动只是粗略近似：震源深度、震级、破裂长度和场地条件都会改变实际影响，大破裂的影响远超 50 公里。评估损失应使用地震动图（USGS ShakeMap）。']],
+      ['cyclone-exposed-share', 'hazard.cyclone_track', 'line', 'hazard.cyclone_exposed_share', { distance_km: 100, label: 'tropical-cyclone tracks' }, ['People near tropical-cyclone tracks', '热带气旋路径附近人口比例'],
+        ['Share of each zone’s population living within 100 km of the track of a tropical cyclone in the period asked.', '所问时段内，居住在热带气旋路径 100 公里范围内的人口占各分区人口的比例。'], ['cyclone exposure', 'typhoon exposure', 'hurricane exposure', '台风暴露人口', '气旋影响人口'],
+        ['A fixed distance from the track ignores the size and strength of each storm, and counts weak and strong storms alike. For wind hazard use wind-field footprints.', '固定的路径距离忽略了各风暴的尺度与强度，强弱风暴同等计入。评估风灾应使用风场足迹数据。']],
+    ] as const).map(([id, feat, geometry, sem, prm, name, summary, kw, limits]): Def => ({ id, skill: 'pop-within-distance', name: [...name], summary: [...summary], topics: ['hazard', 'exposure', 'statistics'], concepts: [sem], kw: [...kw],
+      inputs: [port({ name: 'population', kind: 'raster', crs: 'any', semantic: 'population.count', valueKind: 'count' }), port({ name: 'features', kind: 'vector', geometry, crs: 'any', semantic: feat }), zones], params: { ...prm },
+      outputs: [port({ name: 'table', kind: 'vector', geometry: 'polygon', semantic: sem, valueKind: 'ratio', unit: 'share', inherit: { crs: 'zones' } })],
+      pre: [{ check: 'values.count', text: t('Population is a count raster', '人口为计数栅格') }], post: [bounded, { check: 'mass.bounded', text: t('People near the features never exceed the people of the zone', '邻近人口不超过分区人口') }],
+      limits: [...limits], method: ['Features are read for the area widened by the distance and not cut to the place’s outline, so an epicentre off the coast or a track past the border still counts; they are buffered by the distance in metres (UTM) and the people in the buffer counted on the population grid by cell share', '要素按所问范围向外扩展该距离读取，且不按地名轮廓裁剪，因此近海震中或境外路径仍计入；按距离做米制缓冲（UTM），在人口格网上按像元落入比例统计缓冲区内人口'], papers: [],
+      // The features are read for a wider area than the task's: those just outside it are near the people inside it.
+      extensions: { reach: { input: 'features', km: 'distance_km' } } })),
+    ...PROXIMITY.map((x): Def => ({ id: `distance-to-${x.id.replace('_', '-')}`, skill: 'zone-distance', name: [`Distance to the nearest ${x.en} by zone`, `分区到最近${x.zh}的距离`],
+      summary: [`Mean straight-line distance (km) from the places of each zone to the nearest ${x.en}: a criterion for siting and for remoteness.`, `每个分区内各处到最近${x.zh}的平均直线距离（公里）：可作为选址与偏远程度的准则。`],
+      topics: ['proximity', 'siting', 'statistics'], concepts: [`proximity.${x.id}`], kw: [`distance to ${x.en}`, `near ${x.en}`, `close to ${x.en}`, 'proximity', `到${x.zh}的距离`, `靠近${x.zh}`, '邻近度'],
+      inputs: [port({ name: 'features', kind: 'vector', geometry: x.geometry, crs: 'any', semantic: x.features }), zones], params: { label: `${x.en}s`, grid: 16 },
+      outputs: [port({ name: 'table', kind: 'vector', geometry: 'polygon', semantic: `proximity.${x.id}`, valueKind: 'continuous', unit: 'km', inherit: { crs: 'zones' } })],
+      post: [{ check: 'features.present', text: t('At least one feature in or near the area', '区域内或附近至少有一个要素') }, { check: 'coverage.complete', text: t('Every zone has a distance', '每个分区都有距离值') }],
+      limits: ['Straight-line distance, not travel along roads. Features outside the requested area are not seen, so zones at its edge may read farther than they are. The layer’s own gaps (unmapped roads, missing facilities) lengthen distances.', '为直线距离而非沿路距离。请求范围之外的要素不在计算之内，边缘分区的距离可能偏大。图层自身的缺漏（未测绘的道路、缺失的设施）会使距离偏大。'],
+      method: ['Each zone sampled on a regular grid of up to 256 points; distance of each point to the nearest feature in UTM, averaged', '每个分区按规则格网取至多 256 个点，在 UTM 下求各点到最近要素的距离并取平均'], papers: [] })),
+    { id: 'suitability-overlay', skill: 'weighted-overlay', name: ['Suitability by weighted overlay', '加权叠加适宜性评价'],
+      summary: ['Suitability of every cell from two to six criterion rasters: each rescaled to 0–1 (reversed where lower is better) and combined by a weighted sum, with cells an exclusion raster marks left out. Weights are given, or derived from pairwise comparisons (AHP) with their consistency ratio.', '由二至六个准则栅格计算逐像元适宜性：各准则归一到 0–1（越低越好者取反）后加权求和，并剔除约束栅格标记的像元。权重可直接给定，或由两两比较矩阵（层次分析法 AHP）推得并给出一致性比率。'],
+      topics: ['siting', 'multi-criteria', 'planning'], concepts: ['analysis.suitability'], kw: ['suitability', 'site selection', 'weighted overlay', 'multi-criteria', 'AHP', 'MCDA', '适宜性评价', '选址', '加权叠加', '多准则', '层次分析法'],
+      inputs: [port({ name: 'c1', kind: 'raster', crs: 'any', semantic: '*' }), port({ name: 'c2', kind: 'raster', crs: 'any', semantic: '*' }), port({ name: 'c3', kind: 'raster', crs: 'any', semantic: '*', required: false }), port({ name: 'c4', kind: 'raster', crs: 'any', semantic: '*', required: false }), port({ name: 'exclude', kind: 'raster', crs: 'any', semantic: '*', required: false })],
+      params: { directions: 'high,high', weights: '1,1', pairwise: '', labels: '', top_share: 0.1 },
+      outputs: [port({ name: 'suitability', kind: 'raster', semantic: 'analysis.suitability', valueKind: 'continuous', unit: 'score' }), port({ name: 'best', kind: 'raster', semantic: 'analysis.suitable_area', valueKind: 'categorical' })],
+      pre: [{ check: 'raster.resamples_inputs', text: t('Every criterion is resampled onto the grid of the first', '各准则重采样到第一个准则的格网') }],
+      post: [{ check: 'weights.normalised', text: t('Weights sum to 1 and are stated with each criterion’s scale', '权重之和为 1，并随各准则的取值范围一并说明') }],
+      limits: ['The score ranks places within the area analysed and changes with that area, the criteria and the weights: it is an aid to a decision, not the decision. A weighted sum lets a strength make up for a weakness; what must never be built on belongs in the exclusion raster, not in a weight.', '得分只在所分析区域内对各处排序，并随区域、准则与权重而变：它是决策的辅助而非决策本身。加权求和允许优势弥补劣势；绝对不能选用的地方应放入约束栅格，而不是靠权重体现。'],
+      method: ['Weighted linear combination; each criterion scaled over its 2nd–98th percentile in the area; AHP weights by the principal eigenvector, consistency ratio CR = CI / RI (acceptable below 0.1)', '加权线性组合；各准则按区域内第 2–98 百分位归一；AHP 权重取主特征向量，一致性比率 CR = CI / RI（小于 0.1 可接受）'],
+      papers: [PAPERS.malczewski, PAPERS.saaty] },
+  ];
+  return defs.map((o) => card({
+    id: `gc:operator/${o.id}`, version: '1.0.0', type: 'operator', source: 'public', status: 'public',
+    discoverable: { name: t(...o.name), summary: t(...o.summary), topics: o.topics, concepts: o.concepts, keywords: o.kw, coverage: {}, provider: platform, license: 'Apache-2.0' },
+    invocable: { binding: bind(o.skill), auth: 'public', inputs: o.inputs, params: params(o.params ?? {}), outputs: o.outputs },
+    composable: { outputSemantics: o.outputs[0].semantic!, crsBehavior: 'preserve', preconditions: o.pre ?? [], postconditions: o.post, aggregation: 'none' },
+    verifiable: { applicability: t(...o.limits), qualityCriteria: o.post, validationMethod: t(...o.method), referenceCases: [], reports: o.papers },
+    evaluation: { ratings: 0, runs: 0 },
+    ...(o.extensions ? { extensions: o.extensions } : {}),
+  }));
+}
+

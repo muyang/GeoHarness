@@ -86,7 +86,22 @@ export function layerBbox(l?: MapLayer): number[] | undefined {
 export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (t?: Record<string, string>) => { text: string }, plan?: Plan | null, lead: 'zones' | 'raster' = 'zones') {
   const out: MapLayer[] = [];
   if (!run) return out;
-  const both = run.evidence.some((e) => e.cardId === 'gc:operator/raster-map' && Object.values(e.outputs).some((o) => o.raster));
+  type Styled = { classes?: { value: number; label: string; label_zh?: string; color: string }[]; ramp?: { lo: number; hi: number; colors: string[]; unit?: string; name?: string }; title?: string; title_zh?: string };
+  const styleOf = (o: { style?: unknown }) => o.style as Styled | undefined;
+  /** A raster a step made that says how to read it (its classes, or its colour scale): a picture of the result. */
+  const pictured = (e: Run['evidence'][number], o: Run['evidence'][number]['outputs'][string]) =>
+    !!o.raster && e.cardId !== 'gc:operator/raster-map' && !e.cardId.includes('exposure-overlay') && !!(styleOf(o)?.classes?.length || styleOf(o)?.ramp);
+  const live = run.evidence.filter((x) => !x.replacedBy && x.status === 'ok');
+  const both = live.some((e) => Object.values(e.outputs).some((o) => o.raster && (e.cardId === 'gc:operator/raster-map' || pictured(e, o))));
+  // A step of a loop ran once per period: its pictures say which.
+  const period = (stepId: string): string => {
+    for (const g of plan?.groups ?? []) for (const t of g.steps) if (stepId.startsWith(`${t}-`)) {
+      const v = g.values.find((x) => String(x).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 40) === stepId.slice(t.length + 1));
+      if (v !== undefined) return String(v).replace('/', ' – ');
+    }
+    return '';
+  };
+  const styled: MapLayer[] = [];
   const mapped = mappedSteps(run, plan);
   // A layer is named after what it shows (the data a step measured), then how: "Slope · Zonal mean (degrees)",
   // not after the operator alone, which several layers of one run share.
@@ -125,6 +140,18 @@ export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (
         label: `${subject(e.stepId) ?? nameOf(e.cardId)}${ramp?.name && !new RegExp(ramp.name, 'i').test(subject(e.stepId) ?? '') ? ` · ${ramp.name.toUpperCase()}` : ''}${ramp?.unit ? ` (${ramp.unit})` : ''}` });
       continue;
     }
+    if (pictured(e, o)) {
+      const st = styleOf(o)!;
+      const what = pick({ en: st.title ?? '', 'zh-CN': st.title_zh ?? st.title ?? '' }).text || nameOf(e.cardId);
+      const when = period(e.stepId);
+      const l: MapLayer = {
+        id: `${run.id}-${e.stepId}-${port}`, style: 'raster', image: o.raster, label: `${/^[a-z][a-z]/.test(what) ? what.charAt(0).toUpperCase() + what.slice(1) : what}${when ? ` · ${when}` : ''}${st.ramp?.unit ? ` (${st.ramp.unit})` : ''}`,
+        ...(st.classes?.length ? { swatches: st.classes.map((c) => ({ color: c.color, label: pick({ en: c.label, 'zh-CN': c.label_zh ?? c.label }).text })), color: st.classes[0].color } : { ramp: st.ramp, color: st.ramp?.colors.at(-2) ?? '#238b45' }),
+      };
+      out.push(l);
+      styled.push(l);
+      continue;
+    }
     const gj = o.geojson as { features?: { properties?: Record<string, unknown>; geometry: { type: string } }[] } | undefined;
     if (!gj?.features?.length || e.cardId === 'gc:operator/choropleth') continue;
     const c = cards.get(e.cardId);
@@ -135,6 +162,20 @@ export function runLayers(run: Run | null, cards: Map<string, CardMeta>, pick: (
     const unit = String(gj.features.find((f) => f.properties?.unit !== undefined)?.properties?.unit ?? '');
     const ratio = hasValue && /^\s*(share|ratio|fraction|proportion)?\s*$/i.test(unit) && gj.features.every((f) => typeof f.properties?.value !== 'number' || ((f.properties.value as number) >= 0 && (f.properties.value as number) <= 1));
     out.push({ id: `${run.id}-${e.stepId}-${port}`, geojson: gj, style: hasValue ? 'choropleth' : /Point/.test(gj.features[0]?.geometry?.type ?? '') ? 'circle' : /Line/.test(gj.features[0]?.geometry?.type ?? '') ? 'line' : 'fill', color: '#0E6E63', percent: ratio, ...(both && hasValue ? { off: lead === 'raster' } : {}), label: title(e, hasValue && !ratio ? unit : '') });
+  }
+  // One picture on the map at a time. Of the rasters a run made, the main one is the first raster output of its
+  // last step outside a loop (the answer), else of its last step; the map by zone leads when zones were asked for.
+  if (styled.length) {
+    const stepOf = (l: MapLayer) => live.find((e) => l.id.startsWith(`${run.id}-${e.stepId}-`));
+    const outside = styled.filter((l) => !period(stepOf(l)?.stepId ?? ''));
+    const lastStep = stepOf((outside.length ? outside : styled).at(-1)!)?.stepId;
+    const ofLast = styled.filter((l) => stepOf(l)?.stepId === lastStep);
+    const order = (cards.get(stepOf(ofLast[0])?.cardId ?? '')?.invocable?.outputs ?? []).map((p) => p.name);
+    const rank = (l: MapLayer) => { const i = order.indexOf(l.id.split('-').pop() ?? ''); return i < 0 ? 99 : i; };
+    const main = [...ofLast].sort((a, b) => rank(a) - rank(b))[0];
+    const zones = out.some((l) => l.style === 'choropleth');
+    const other = out.some((l) => l.style === 'raster' && !styled.includes(l) && !l.off);
+    for (const l of styled) l.off = !(l === main && !other && (!zones || lead === 'raster'));
   }
   // Two layers that would still read the same are told apart by their step.
   const seen = new Map<string, number>();

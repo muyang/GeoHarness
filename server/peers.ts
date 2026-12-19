@@ -157,6 +157,8 @@ export async function getPlace(key: string): Promise<Place | null> {
   return null;
 }
 const shapeCache = new Map<string, { at: number; geojson: unknown }>();
+/** A place's outline if it was read before (any age): for drawing that must not wait, such as a report's map. */
+export const cachedPlaceShape = (key: string): unknown | null => shapeCache.get(key)?.geojson ?? null;
 /** A place's outline as GeoJSON for the map (a group: one feature per member country), cached for an hour. */
 export async function placeShape(key: string): Promise<unknown | null> {
   const hit = shapeCache.get(key);

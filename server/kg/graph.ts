@@ -10,8 +10,9 @@
  * is a small subgraph and context lines (case study → method → data → paper, principles, pitfalls) that chat answers,
  * searches and the planner's prompts are grounded in.
  */
+import { casesVersion, publicCases } from '../casestudy.ts';
 import type { GeoCard } from '../../shared/schema/index.ts';
-import { allCards, allConcepts, privateOwner } from '../store.ts';
+import { allCards, allConcepts, privateOwner, guestOf, communityOf } from '../store.ts';
 import { GOALS } from '../planner/taskparse.ts';
 import { knowledgeVersion, peerKnowledge, type PeerCandidate, type PeerCase } from '../peers.ts';
 import { CLASSES, RELATIONS, type KgClass, type Relation } from './ontology.ts';
@@ -40,7 +41,7 @@ const THEME_CONCEPT: Record<string, string[]> = {
 };
 const CARD_CLASS: Record<string, KgClass> = { data: 'Dataset', operator: 'Operator', model: 'Model', workflow: 'Workflow', skill: 'Skill', agent: 'Skill', knowledge: 'Knowledge' };
 // The graph is shared by everyone: cards private to someone's local workspace are never in it.
-const visible = (c: GeoCard) => (c.status === 'public' || c.source === 'local') && !privateOwner(c);
+const visible = (c: GeoCard) => (c.status === 'public' || c.source === 'local') && !privateOwner(c) && !guestOf(c) && (communityOf(c)?.state ?? 'public') === 'public';
 const doiOf = (uri?: string) => uri?.match(/10\.\d{4,9}\/[^\s"<>]+/)?.[0]?.replace(/[.)]+$/, '');
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 
@@ -58,6 +59,7 @@ function cacheKey(): string {
   for (const c of cards) mix(`${c.id}@${c.version}:${c.status}:${c.discoverable.name.en}:${c.discoverable.summary.en.length}:${c.discoverable.concepts.join(',')}|`);
   const concepts = allConcepts();
   for (const c of concepts) mix(`${c.id}:${c.label.en}:${c.broader.join(',')}:${c.related.join(',')}|`);
+  mix(casesVersion());
   return `${cards.length}:${concepts.length}:${knowledgeVersion}:${h}`;
 }
 
@@ -140,6 +142,8 @@ function build(key: string): Graph {
     for (const [card, d] of Object.entries(k.data_papers)) if (nodes.has(card)) link(card, 'describedIn', paper(d));
     for (const cs of k.cases) addCase(cs, peer);
   }
+  // Case studies published here from accepted runs, once approved (server/casestudy.ts).
+  for (const cs of publicCases()) addCase(cs, 'local');
   function addCase(cs: PeerCase, peer: string) {
     const id = add({ id: `case:${cs.id}`, cls: 'CaseStudy', label: cs.name as L, text: cs.summary as L,
       keywords: [cs.example?.en, cs.example?.['zh-CN'], cs.sdg ? `sdg ${cs.sdg}` : undefined].filter(Boolean) as string[],

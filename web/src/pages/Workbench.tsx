@@ -8,7 +8,7 @@ import { blockingGaps } from '../../../shared/schema/taskspec.ts';
 import { useI18n } from '../i18n/index.ts';
 import { api } from '../lib/api.ts';
 import { getApp, update, useApp, type AnswerView, type Compare, type DiagAction, type DiagView, type JobView, type PlanResult, type SubTask } from '../lib/store.ts';
-import { useSession } from '../lib/session.ts';
+import { refreshSession, useSession } from '../lib/session.ts';
 import { setAsset } from '../lib/favorites.ts';
 import { newSession, useSessionSync, useSessions } from '../lib/sessions.ts';
 import { invalidateCards } from '../lib/data.ts';
@@ -244,7 +244,7 @@ export function Workbench() {
       // The server rebuilt a task whose goal no longer exists: that task is the session's task from here on.
       if (r.task) spec = r.task;
       // Review of a re-planned task: say how much of it is already computed and will not run again.
-      const reused = r.plan && r.reuse?.length ? t('wb.reuse', { n: r.reuse.length, total: r.plan.steps.length, run: r.plan.steps.length - r.reuse.length }) : null;
+      const reused = r.plan && r.reuse?.length ? t('wb.reuse', { n: r.reuse.length, total: Math.max(r.runSteps ?? r.plan.steps.length, r.reuse.length), run: Math.max(0, (r.runSteps ?? r.plan.steps.length) - r.reuse.length) }) : null;
       update((s) => ({ ...(r.task ? { task: r.task } : {}), planResult: r, lastRun: null, ...(reused ? { chat: [...s.chat, { role: 'system' as const, text: reused }] } : {}) }));
       // A task that has grown into work is not run on the spot: the user decides first whether to split it.
       if (auto && r.status === 'ok' && r.plan && r.report?.ok !== false && !blockingGaps(spec).length && r.scope?.level !== 'work') ready = r.plan;
@@ -325,6 +325,8 @@ export function Workbench() {
           const note = r.job.status === 'interrupted' ? { role: 'system' as const, text: t('job.interrupted') } : msg;
           return { lastRun: mine ?? st.lastRun, subtasks: subs, compare: r.compare ?? null, jobId: null, chat: note ? [...st.chat, note] : st.chat };
         });
+        // A run can earn points (the first one does): the balance in the top bar follows.
+        void refreshSession().catch(() => {});
         // A run that failed: say why and what to do next, from its failed step.
         if (r.job.kind === 'run' || r.job.kind === 'rerun') {
           const bad = runs.find((x) => x?.status === 'failed');
@@ -469,7 +471,9 @@ export function Workbench() {
   const areaKey = task?.area.value?.place;
   useEffect(() => { wantShape(focus?.key); }, [focus?.key]);
   useEffect(() => { wantShape(areaKey); }, [areaKey]);
-  const areaShape = areaKey && !mapped ? shapes[areaKey] : undefined;
+  // It stays on the map under a result too: a raster is cut to this boundary, and the line shows what it was cut to.
+  // An area that brings its own boundary (a polygon or a closed line sent with the task) is drawn the same way.
+  const areaShape = (areaKey ? shapes[areaKey] : undefined) ?? (task?.area.value?.geojson as unknown | undefined);
 
   // ── The result: model, linked selection, time player, story ──
   const zh = lang.startsWith('zh');

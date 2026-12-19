@@ -95,6 +95,13 @@ export const Evidence = z
     standby: z.boolean().optional(),
     /** Calls made for this step when more than one was needed (transient failures retried). */
     attempts: z.number().int().optional(),
+    /**
+     * The step ran on another node that carries the same operator (same library version), not on the operator's own:
+     * the requester's own node (`own`), or an admitted community node because the operator's node was down (`offline`),
+     * had no free slot (`busy`), or stopped answering during the call (`failover`). Only steps whose inputs are all
+     * free to move are sent elsewhere.
+     */
+    replica: z.object({ home: z.string(), why: z.enum(['own', 'offline', 'busy', 'failover']) }).optional(),
     error: z.string().optional(),
     /** Movement control (server/movement.ts): where the step ran and why, what moved between nodes and on what basis. */
     movement: z
@@ -124,6 +131,8 @@ export const Run = z
     acceptance: z.record(z.string(), z.boolean()).default({}),
     failure: FailureClass.optional(),
     publishedWorkflow: z.string().optional(),
+    /** The case study made from this run (shared/schema/casestudy.ts). */
+    publishedCase: z.string().optional(),
     /** Batch (sweep or compound task) this run belongs to, and its label there, e.g. "year=2020". */
     batch: z.string().optional(),
     label: z.string().optional(),

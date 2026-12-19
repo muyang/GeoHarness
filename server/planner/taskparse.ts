@@ -1,7 +1,8 @@
 import type { TaskSpec } from '../../shared/schema/index.ts';
+import { parsePeriod } from '../../shared/ref.ts';
 import { visibleCards, allConcepts, getConcept, newId } from '../store.ts';
 import { plausibleRange } from '../../shared/plausibility.ts';
-import { STUDY_AREA } from '../seed.ts';
+import { PROXIMITY, STUDY_AREA } from '../seed.ts';
 import { CASE, CASE_GOAL } from '../cases/nino.ts';
 import type { Place } from '../peers.ts';
 
@@ -32,6 +33,9 @@ type Goal = {
   needsPeriod?: boolean;
   /** Values exist only per country (World Bank, FAOSTAT): results are always by country. */
   countryLevel?: boolean;
+  /** A per-country goal's counterpart below the country level (gridded or sub-national data): used when the question
+   *  names a finer unit ("by province") or a place inside a country ("GDP per capita of Hubei"). */
+  finer?: string;
   /** A published method (case study): wins over a goal made from data keywords alone. */
   method?: boolean;
   /** Read from imagery: the picture itself is a result too, and with no period the last growing season is used. */
@@ -40,6 +44,12 @@ type Goal = {
   raster?: boolean;
   /** The data behind it is features (points, lines, polygons), so the features themselves are the default result. */
   vector?: boolean;
+  /** The raster behind the per-zone value has a meaning and a legend of its own (the water behind a water share). */
+  own?: { raster: string };
+  /** Always a raster (a classification of an image): never grouped by zone. */
+  rasterOnly?: boolean;
+  /** Read from one quantity at two periods (before and after a fire): the two periods are asked for, not one. */
+  pair?: boolean;
 };
 const IMAGE = { semantic: 'cartography.image', form: 'map' } as const;
 /** An index computed from imagery: per zone as any indicator, plus the raster itself, drawn and downloadable. */
@@ -60,6 +70,23 @@ const K = (semantic: string, en: string, zh: string, match: RegExp[], check: str
   indicator(semantic, t(en, zh), match, [{ id: 'method', text: t(text[0], text[1]), check: `checks:${check}` }], { method: true });
 const P = (semantic: string, en: string, zh: string, match: RegExp[]) =>
   indicator(semantic, t(en, zh), match, [{ id: 'assigned', text: t('Every feature falls inside a unit', '每个要素都落在某个单元内'), check: 'checks:points.assigned' }], { vector: true });
+/** Extracted from imagery (water, built-up land, burned area): a share per zone, or the extent itself as a raster. */
+const X = (semantic: string, en: string, zh: string, match: RegExp[], text: [string, string], extra: Partial<Goal>): Goal =>
+  ({ ...K(semantic, en, zh, match, 'ratio.bounded', text), imagery: true, raster: true, ...extra });
+/** A classification of an image: the class raster with its legend, and what its checks say about it. */
+const R = (semantic: string, en: string, zh: string, match: RegExp[], check: string, text: [string, string]): Goal => ({
+  outputs: [{ semantic, form: 'raster' }, { semantic: 'report.uncertainty', form: 'report' }],
+  acceptance: [{ id: 'method', text: t(text[0], text[1]), check: `checks:${check}` }, OWN_RASTER(semantic), { id: 'note', text: t('Method and its limits stated', '说明方法及其局限'), check: 'output:report.uncertainty' }],
+  timeBlocking: false, match, label: t(en, zh), indicator: true, imagery: true, rasterOnly: true, method: true,
+});
+const OWN_RASTER = (semantic: string) => ({ id: 'raster', text: t('The result on the map with its legend, and as a GeoTIFF', '结果显示在地图上并附图例，同时提供 GeoTIFF'), check: `output:${semantic}` });
+/** A unit finer than a country is named, and countries are not what is compared. */
+const SUBNAT = /^(?![\s\S]*(?:countr|各国|国家))[\s\S]*(?:district|count(?:y|ies)|province|\bstates?\b|prefecture|\bcit(?:y|ies)\b|municipal|canton|sub-?national|regional|by region|grid|各区|分区|区县|各县|县区|各省|分省|省份|各州|各市|地级市|乡镇|街道|网格|格网)/i;
+const NEAR = /distance|close to|closest|near|proximity|far from|away from|remote from|距离|靠近|邻近|临近|远离|附近/i;
+const NEAR_TO: Record<string, RegExp> = {
+  road: /\broads?\b|highway|motorway|道路|公路/i, railway: /railway|railroad|rail line|train station|铁路|火车站/i, power_plant: /power (?:plant|station)s?|电厂|发电厂|电站/i,
+  hospital: /hospital|医院/i, school: /school|学校/i, airport: /airport|机场/i, port: /sea ?port|harbou?r|\bports?\b|港口|码头/i,
+};
 const cropGoal = (crop: string, rx: RegExp, en: string, zh: string): Goal => C(`agriculture.production.${crop}`, `${en} production by country`, `各国${zh}产量`, [rx, /production|produc|output|harvest|grow|产量|生产|种植|收成/i]);
 const mapCheck = { id: 'map', text: t('Map of the result by unit', '按单元的结果地图'), check: 'output:cartography.map' };
 const indicator = (semantic: string, label: Goal['label'], match: RegExp[], acceptance: TaskSpec['acceptance'], extra: Partial<Goal> = {}): Goal => ({
@@ -92,9 +119,32 @@ export const GOALS: Record<string, Goal> = {
     [/wealth|\brwi\b|poverty map|财富|贫困地图/i], 'points.present', ['Wealth tiles fall inside the units', '财富格网落在各单元内']),
   'indicator.urban_population_share': K('urban.population_share_grid', 'Urban population share (Degree of Urbanisation)', '城镇人口比例（城镇化等级法）',
     [/degree of urbani[sz]ation|urbani[sz]ation (?:rate|level)|urban (?:population )?share|share (?:of (?:people|population) )?(?:living )?in (?:towns|cities|urban)|城镇化(?:率|水平|等级)|城镇人口(?:比例|占比)|城市人口(?:比例|占比)/i], 'ratio.bounded', ['Urban shares within [0, 1]', '城镇人口比例位于 [0, 1]']),
+  // ── Read from imagery by extraction, change or classification, and nearness to things (geonode/analysis.py) ──
+  'indicator.burn_severity': X('fire.burned_share', 'Burned area and burn severity', '过火面积与烈度',
+    [/burn(?:ed|t)?[- ]?(?:area|scar|severity|land)|(?:wild|forest|bush) ?fires?|fire (?:damage|scar|severity|extent)|\bdnbr\b|过火|火烧迹地|烧毁|林火|山火|火灾(?:范围|面积|损失|烈度)/i],
+    ['Burned share of every unit within [0, 1]', '各单元过火占比位于 [0, 1]'], { own: { raster: 'fire.burn_severity' }, pair: true }),
+  'indicator.water_extent': X('water.extent_share', 'Surface water extent', '水体范围',
+    [/water (?:extent|area|surface area|coverage)|surface[- ]water|open water|(?:lake|reservoir|river|flooded) (?:area|extent|size)|水体(?:面积|范围|提取|变化)|水域(?:面积|范围|变化)|水面(?:面积|变化)|湖泊(?:面积|变化)|水库(?:面积|变化)/i],
+    ['Water share of every unit within [0, 1]', '各单元水体占比位于 [0, 1]'], { own: { raster: 'water.extent' } }),
+  'indicator.builtup_extent': X('urban.built_share', 'Built-up land from imagery', '影像提取建成区',
+    [/built[- ]?up|urban (?:extent|expansion|sprawl|area|footprint|land)|impervious|buildings?|settlements?|建成区|城市扩张|城镇扩张|不透水面|城市用地|建筑|房屋|居民地/i,
+      /chang|expan|grow|sprawl|between|since|landsat|sentinel|imagery|satellite|remote sensing|extract|detect|recogni|identif|\b(?:19[89]\d|20[012]\d)\b|变化|扩张|增长|提取|识别|检测|影像|遥感|卫星|\d{4}\s*年/i],
+    ['Built-up share of every unit within [0, 1]', '各单元建成区占比位于 [0, 1]'], { own: { raster: 'urban.built_mask' } }),
+  'indicator.image_clusters': R('landcover.cluster', 'Unsupervised classification of an image', '影像非监督分类',
+    [/unsupervised|cluster(?:ing|s)?\b|k-?means|isodata|非监督|聚类/i, /imagery|image|sentinel|landsat|satellite|remote sensing|classif|land ?cover|影像|遥感|卫星|分类|地物/i],
+    'clusters.separated', ['The classes explain at least half of the variance of the bands', '各类别解释至少一半的波段方差']),
+  'indicator.landcover_classified': R('landcover.classified', 'Land-cover classification of an image', '影像土地覆盖分类',
+    [/classif|land[- ]?cover map|map(?:ping)? (?:the )?land[- ]?cover|土地覆盖制图|分类|解译/i, /imagery|image|sentinel|landsat|satellite|remote sensing|supervised|maximum likelihood|影像|遥感|卫星|监督|最大似然/i],
+    'agreement.overall', ['At least 60% of held-out reference cells are classified as the reference map says', '留出的参考像元中至少 60% 与参考图一致']),
+  'indicator.quake_exposure': K('hazard.earthquake_exposed_share', 'People near strong earthquakes', '强震震中附近人口比例',
+    [/earthquake|seismic|quake|地震/i, /popul|people|expos|affected|resident|人口|暴露|受影响|居民/i], 'ratio.bounded', ['Shares of people near epicentres within [0, 1]', '震中附近人口比例位于 [0, 1]']),
+  'indicator.cyclone_exposure': K('hazard.cyclone_exposed_share', 'People near tropical-cyclone tracks', '热带气旋路径附近人口比例',
+    [/cyclone|typhoon|hurricane|tropical storm|台风|飓风|气旋|热带风暴/i, /popul|people|expos|affected|resident|人口|暴露|受影响|居民/i], 'ratio.bounded', ['Shares of people near storm tracks within [0, 1]', '风暴路径附近人口比例位于 [0, 1]']),
+  ...Object.fromEntries(PROXIMITY.map((x) => [`indicator.distance_${x.id}`, K(`proximity.${x.id}`, `Distance to the nearest ${x.en} by area`, `分区到最近${x.zh}的距离`,
+    [NEAR, NEAR_TO[x.id]], 'features.present', [`At least one ${x.en} in or near the area`, `区域内或附近至少有一处${x.zh}`])])),
   'flood.exposure': {
     label: t('Population exposed to a flood', '洪水暴露人口'),
-    match: [/flood|inundat|洪水|洪涝|淹没/i, /popul|people|exposed|resident|人口|暴露|居民|受影响/i],
+    match: [/flood|inundat|洪水|洪涝|淹没/i, /popul|people|exposed|resident|人口|暴露|居民|受影响|影响了|多少人|受灾|灾民/i],
     timeBlocking: true,
     outputs: [
       { semantic: 'population.exposed_count', form: 'table', groupBy: 'admin.boundary' },
@@ -123,8 +173,16 @@ export const GOALS: Record<string, Goal> = {
     ],
   },
   // ── Foundational global datasets (GGPG node): economy, agriculture, climate, ocean, hazards, infrastructure ──
-  'indicator.gdp_per_capita': C('economy.gdp_per_capita', 'GDP per capita by country', '各国人均 GDP', [/gdp per capita|per[- ]capita (gdp|income)|income per (person|head)|人均\s*(gdp|国内生产总值|收入)/i]),
-  'indicator.gdp': C('economy.gdp', 'GDP by country', '各国 GDP', [/\bgdp\b|gross domestic product|economic output|size of (the )?econom|国内生产总值|经济总量|GDP/i]),
+  // Below the country level (GGPG node: sub-national statistics downscaled to a grid). Before the per-country goals:
+  // "by province", "各市" name the finer unit; a place inside a country switches to these too (see indicatorTask).
+  'indicator.gini_subnational': G('economy.gini_subnational', 'Income inequality (Gini) by area', '分区收入不平等（基尼系数）', [/\bgini\b|income inequal|inequality of income|基尼|收入不平等|收入差距/i, SUBNAT]),
+  'indicator.income_subnational': G('economy.income_per_capita_subnational', 'Income per capita by area', '分区人均收入', [/\bincomes?\b|\bgni\b|收入/i, SUBNAT]),
+  'indicator.gdp_per_capita_subnational': G('economy.gdp_per_capita_subnational', 'GDP per capita by area', '分区人均 GDP', [/gdp per capita|per[- ]capita gdp|gdp per (person|head)|人均\s*(gdp|国内生产总值|生产总值)/i, SUBNAT]),
+  'indicator.gdp_subnational': G('economy.gdp_grid', 'GDP by area', '分区 GDP', [/\bgdp\b|gross domestic product|economic output|国内生产总值|生产总值|经济总量|GDP/i, SUBNAT]),
+  'indicator.income': { ...C('economy.gni_per_capita', 'Income (GNI per capita) by country', '各国人均收入（人均国民总收入）', [/\bgni\b|national income|income per (capita|person|head)|per[- ]capita income|(?:average|mean|household|personal) incomes?|income levels?|人均(?:国民)?(?:总)?收入|国民(?:总)?收入|居民收入|收入水平/i]), finer: 'indicator.income_subnational' },
+  'indicator.gini': { ...C('economy.gini', 'Income inequality (Gini) by country', '各国收入不平等（基尼系数）', [/\bgini\b|income inequal|inequality of income|基尼|收入不平等|收入差距/i]), finer: 'indicator.gini_subnational' },
+  'indicator.gdp_per_capita': { ...C('economy.gdp_per_capita', 'GDP per capita by country', '各国人均 GDP', [/gdp per capita|per[- ]capita gdp|gdp per (person|head)|人均\s*(gdp|国内生产总值|生产总值)/i]), finer: 'indicator.gdp_per_capita_subnational' },
+  'indicator.gdp': { ...C('economy.gdp', 'GDP by country', '各国 GDP', [/\bgdp\b|gross domestic product|economic output|size of (the )?econom|国内生产总值|经济总量|GDP/i]), finer: 'indicator.gdp_subnational' },
   'indicator.poverty': C('economy.poverty_rate', 'Poverty rate by country', '各国贫困率', [/poverty|poor\b|贫困/i]),
   'indicator.manufacturing': C('industry.manufacturing_share', 'Manufacturing share of GDP by country', '各国制造业占 GDP 比重', [/manufactur|制造业/i]),
   'indicator.industry_share': C('industry.value_added_share', 'Industry share of GDP by country', '各国工业占 GDP 比重', [/industr(y|ial)\s*(share|value|sector|% of gdp)|工业(增加值|占|比重)/i]),
@@ -293,8 +351,21 @@ export function parseTaskRules(utterance: string, map: MapContext = {}, langHint
   // Unless a finer level is asked for ("by district"): then it is each country's own grid, by its districts.
   const finer = /district|count(?:y|ies)|province|\bstates?\b|ward|village|区县|各区|各县|各省|分省|乡镇/i.test(utterance);
   if (goalId === 'indicator.population' && opts.places?.[0]?.kind === 'group' && !finer && goalById('kg:population.total')) goalId = 'kg:population.total';
+  // "People exposed to flooding" with no event named: the hazard map answers it (who lives where a 1-in-100-year
+  // flood would reach). A dated event needs the extent of that flood, which is another question.
+  const DATED = /\b(?:19|20)\d{2}\b|\d{4}\s*年|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\d{1,2}\s*月|yesterday|last (?:week|month|night)|this (?:week|month)|recent|current|ongoing|\bevent\b|昨|上周|本周|上个月|最近|当前|这次|此次|本次/i;
+  // One flood in particular ("the flood", "were exposed", 这场洪水): its date is asked for, never replaced by a scenario.
+  const EVENT = /\b(?:the|this|that|these|those) floods?\b|\b(?:were|was|been|got) (?:exposed|affected|flooded|inundated|hit|displaced)\b|\bduring\b|\bafter the\b|那场|这场|洪水中|受灾|被淹|灾后/i;
+  const hazardMap = goalId === 'flood.exposure' && !opts.goal && !DATED.test(utterance) && !EVENT.test(utterance) && !!goalById('indicator.flood_exposed_share');
+  if (hazardMap) goalId = 'indicator.flood_exposed_share';
   const goal = goalId ? goalById(goalId) : undefined;
-  if (goal?.indicator) return indicatorTask(utterance, lang, goalId!, goal, map, opts.places ?? [], !!opts.goal);
+  if (goal?.indicator) {
+    const task = indicatorTask(utterance, lang, goalId!, goal, map, opts.places ?? [], !!opts.goal);
+    // Asked for buildings: what imagery at 10–30 m can show is built-up land, not each building. Said, not glossed over.
+    if (goalId === 'indicator.builtup_extent' && /buildings?|houses?|rooftops?|建筑|房屋|屋顶/i.test(utterance)) task.goal = { ...task.goal, status: 'assumption', source: 'planner', note: t('Answered as built-up land (cells of 10–30 m that are mostly buildings and paved ground), which is what this imagery can show. Outlining single buildings needs sub-metre imagery and a trained detection model, which no node here offers yet.', '按建成区回答（10–30 米像元中以建筑和硬化地面为主者），这是此类影像所能分辨的。逐栋建筑的提取需要亚米级影像和训练好的检测模型，目前没有节点提供。') };
+    if (hazardMap) task.goal = { ...task.goal, status: 'assumption', source: 'planner', note: t('No flood event or date named: answered from the 100-year river-flood hazard map (who lives where such a flood would be deeper than 0.15 m). Name the event and its date to assess one flood.', '未指明洪水事件或日期：按百年一遇河流洪水危险性图回答（居住在淹没深度超过 0.15 米处的人口）。如需评估某次洪水，请说明事件及其日期。') };
+    return task;
+  }
 
   // Area: map selection beats text; then a place or region the question names; a group of countries the rules do not
   // know ("一带一路国家", "G20") is asked about, never replaced by the study area; otherwise assume the study area and say so.
@@ -393,6 +464,40 @@ const SEASONS: { rx: RegExp; north: number }[] = [
  * last one that has ended. No season named and `fallback`: the last full summer, or the last 12 months in the tropics,
  * where seasons follow rain, not temperature.
  */
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/**
+ * The two periods of a before/after comparison, as period texts a card reference takes: stated ("from June to
+ * September 2023", "2022 and 2023"), or the months either side of a month named, or the year before against the year
+ * named (said as an assumption).
+ */
+export function pairPeriods(u: string): { before: string; after: string; note?: [string, string] } | null {
+  const mon = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?';
+  const idx = (x: string) => MONTHS.indexOf(x.toLowerCase().slice(0, 3)) + 1;
+  const month = (y: number, m: number) => {
+    const d = new Date(Date.UTC(y, m - 1, 1));
+    const yy = d.getUTCFullYear(), mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    return `${yy}-${mm}-01/${yy}-${mm}-${new Date(Date.UTC(yy, d.getUTCMonth() + 1, 0)).getUTCDate()}`;
+  };
+  let m = u.match(new RegExp(`\\b${mon}(?:\\s+(\\d{4}))?\\s*(?:-|–|—|to|and|until|through)\\s*${mon}\\s+(\\d{4})`, 'i'));
+  if (m) return { before: month(Number(m[2] ?? m[4]), idx(m[1])), after: month(Number(m[4]), idx(m[3])) };
+  m = u.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(?:至|到|-|–|—|~|和|与)\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月/);
+  if (m) return { before: month(Number(m[1]), Number(m[2])), after: month(Number(m[3] ?? m[1]), Number(m[4])) };
+  m = u.match(new RegExp(`(?:between|from)?\\s*\\b(19[89]\\d|20\\d{2})\\s*年?\\s*${ZQUAL}\\s*(?:and|to|vs\\.?|versus|-|–|—|至|到|与|和)\\s*${QUAL}(19[89]\\d|20\\d{2})(?!\\d)`, 'i'));
+  if (m && m[1] < m[2]) return { before: m[1], after: m[2] };
+  m = u.match(new RegExp(`\\b${mon},?\\s+(?:of\\s+)?(\\d{4})\\b`, 'i'));
+  const zm = u.match(/(\d{4})\s*年\s*(\d{1,2})\s*月/);
+  const one = m ? { y: Number(m[2]), mo: idx(m[1]) } : zm ? { y: Number(zm[1]), mo: Number(zm[2]) } : null;
+  if (one && one.mo >= 1 && one.mo <= 12) {
+    const before = month(one.y, one.mo - 1), after = month(one.y, one.mo + 1);
+    return { before, after, note: [`One month named: the month before it (${before}) is compared with the month after it (${after}). Give two periods for another comparison.`, `只给出了一个月份：对比其前一个月（${before}）与后一个月（${after}）。如需其他对比请给出两个时段。`] };
+  }
+  const y = u.match(/\b(19[89]\d|20\d{2})\b|(19[89]\d|20\d{2})\s*年/);
+  if (y) {
+    const yr = Number(y[1] ?? y[2]);
+    return { before: String(yr - 1), after: String(yr), note: [`One year named: ${yr - 1} is compared with ${yr}, each as a whole year. A fire early in the year, and regrowth since, can hide in a yearly picture: give the months before and after the fire for a sharper answer.`, `只给出了一个年份：以整年对比 ${yr - 1} 与 ${yr}。年度合成影像可能掩盖年初的火灾及其后的植被恢复：给出火灾前后的月份可得到更准确的结果。`] };
+  }
+  return null;
+}
 export function seasonPeriod(u: string, lat: number, year?: number, fallback = false, today = new Date()): { start: string; end: string; label: string } | null {
   const s = SEASONS.find((x) => x.rx.test(u));
   if (!s && !fallback) return null;
@@ -529,6 +634,12 @@ export function selectOf(u: string): TaskSpec['select'] {
 /** "<indicator> by <admin unit> in <place>": anywhere in the world, with data from public-goods nodes. */
 function indicatorTask(utterance: string, lang: string, goalId: string, goal: Goal, map: MapContext, places: Place[], forced: boolean): TaskSpec {
   const place = placeOf(utterance, places);
+  // A per-country figure asked about a province, a city or a district (or a box drawn on the map) is answered from
+  // the data below the country level, when there is such data: "GDP per capita of Hubei" is not China's.
+  if (!forced && goal.finer && GOALS[goal.finer] && !/countr|各国|国家/i.test(utterance) && ((place && place.kind !== 'country' && place.kind !== 'group') || (!place && !!map.bbox))) {
+    goalId = goal.finer;
+    goal = GOALS[goal.finer];
+  }
   const level = goal.countryLevel ? { concept: 'admin.boundary.l0', asked: true } : zoneLevel(utterance, place, map.bbox ? map.iso3 : undefined);
   let area: TaskSpec['area'];
   if (map.bbox) area = { value: { name: map.selection, bbox: map.bbox }, status: 'explicit', source: 'map', blocking: false };
@@ -592,24 +703,46 @@ function indicatorTask(utterance: string, lang: string, goalId: string, goal: Go
   if (chinaPrefecture) level.concept = 'admin.boundary.l3';
   // A result takes the form of its data unless another is asked for: a raster stays a raster (drawn, and as a GeoTIFF);
   // zones come with "by district", a ranking ("top 5"), or a question that compares places.
-  const asRaster = !!goal.raster && !level.asked && !selectOf(utterance) && !ZONE_WORDS.test(utterance);
+  const asRaster = !!goal.rasterOnly || (!!goal.raster && !level.asked && !selectOf(utterance) && !ZONE_WORDS.test(utterance));
   // Features stay features. "How many" asks for a number, which is a count per zone.
   const asVector = !!goal.vector && !level.asked && !selectOf(utterance) && !ZONE_WORDS.test(utterance) && !COUNT_WORDS.test(utterance);
-  const outputs = asRaster
+  const outputs = goal.rasterOnly ? goal.outputs
+    : asRaster && goal.own ? [{ semantic: goal.own.raster, form: 'raster' as const }, { semantic: 'report.uncertainty', form: 'report' as const }]
+    : asRaster
     ? [{ semantic: goal.outputs[0].semantic, form: 'raster' as const }, IMAGE]
     : asVector ? [{ semantic: goal.outputs[0].semantic, form: 'vector' as const }, FEATURES]
     : goal.outputs.map((o) => (o.groupBy ? { ...o, groupBy: level.concept } : o));
   const lvl = LEVEL_LABEL[level.concept] ?? t('zone', '分区');
   const params: Record<string, string | number> = {};
   let paramsField: TaskSpec['params'] = { value: {}, status: 'explicit', source: 'default', blocking: false };
+  if (goal.pair) {
+    // Two periods, not one: before and after. Stated, or around the month named, or the year before against the year named.
+    const pp = pairPeriods(utterance);
+    if (pp) {
+      const a = parsePeriod(pp.before), b = parsePeriod(pp.after);
+      if (a && b && a !== 'latest' && b !== 'latest') time = { value: { start: a.start, end: b.end }, status: pp.note ? 'assumption' : 'explicit', source: pp.note ? 'default' : 'user', blocking: false, ...(pp.note ? { note: t(pp.note[0], pp.note[1]) } : {}) };
+      paramsField = { value: { before: pp.before, after: pp.after }, status: pp.note ? 'assumption' : 'explicit', source: pp.note ? 'default' : 'user', blocking: false,
+        note: t(`Compared: ${pp.before} (before) against ${pp.after} (after).`, `对比时段：${pp.before}（之前）与 ${pp.after}（之后）。`) };
+    } else {
+      time = { value: null, status: 'missing', blocking: true, note: t('When? Give the month of the fire ("August 2023"), or the two periods to compare ("between June and September 2023", "2022 and 2023").', '什么时候？请给出火灾发生的月份（如"2023 年 8 月"），或要对比的两个时段（如"2023 年 6 月至 9 月""2022 与 2023 年"）。') };
+    }
+  }
   if (goalId === 'indicator.landcover') {
     const cls = landcoverClass(utterance);
     paramsField = cls
       ? { value: { ...params, class: cls }, status: 'explicit', source: 'user', blocking: false }
       : { value: { class: 'built' }, status: 'assumption', source: 'default', blocking: false, note: t('Assumed built-up land; say forest, cropland, water, wetland or grass for another class.', '假设为建成区；如需其他类型请说明森林、耕地、水体、湿地或草地。') };
   }
+  if (goalId === 'indicator.image_clusters') {
+    // "into 5 classes", "分成 5 类": how many spectral groups; six when nothing is said.
+    const m = utterance.match(/\b(\d{1,2})\s*(?:spectral\s+|land[- ]?cover\s+)?(?:classes|clusters|groups|categories)\b|(?:分为|分成|聚为|聚成|划分为)\s*(\d{1,2})\s*(?:个)?(?:类|簇|组)|(\d{1,2})\s*(?:个)?(?:类别|聚类|类)/i);
+    const k = m ? Math.min(12, Math.max(2, Number(m[1] ?? m[2] ?? m[3]))) : 0;
+    paramsField = k
+      ? { value: { classes: k }, status: 'explicit', source: 'user', blocking: false }
+      : { value: { classes: 6 }, status: 'assumption', source: 'default', blocking: false, note: t('Six spectral classes assumed; say how many you want (2 to 12).', '假设分为 6 个光谱类别；可说明需要几类（2 至 12）。') };
+  }
   const res = goal.imagery ? resolutionOf(utterance) : null;
-  if (res) paramsField = { value: { ...(paramsField.value ?? {}), resolution_m: res }, status: 'explicit', source: 'user', blocking: false,
+  if (res) paramsField = { ...paramsField, value: { ...(paramsField.value ?? {}), resolution_m: res }, status: 'explicit', source: 'user', blocking: false,
     note: t(`Imagery asked at ${res} m cells; the node serves the nearest it can for this area and says what it served.`, `要求影像像元为 ${res} 米；节点按该区域能提供的最接近分辨率提供，并说明实际分辨率。`) };
   const select = selectOf(utterance);
   return {
@@ -632,7 +765,9 @@ function indicatorTask(utterance: string, lang: string, goalId: string, goal: Go
     },
     data: { value: {}, status: 'assumption', source: 'planner', blocking: false, note: t('The planner picks the data that covers the place, preferring local high-resolution layers over global ones.', '规划器选择覆盖该地点的数据，优先本地高分辨率图层，其次全球图层。') },
     params: paramsField,
-    acceptance: asVector ? [FEATURES_CHECK] : asRaster ? goal.acceptance.filter((a) => a.check === 'output:cartography.image') : goal.acceptance,
+    acceptance: asVector ? [FEATURES_CHECK] : goal.rasterOnly ? goal.acceptance
+      : asRaster && goal.own ? [OWN_RASTER(goal.own.raster), ...goal.acceptance.filter((a) => a.check === 'output:report.uncertainty')]
+      : asRaster ? goal.acceptance.filter((a) => a.check === 'output:cartography.image') : goal.acceptance,
     createdAt: new Date().toISOString(),
   };
 }
@@ -727,7 +862,7 @@ export function matchGoal(u: string): { id: string; goal: Goal } | null {
 // ── Multi-criteria and per-population questions ─────────────────────────────────────────────
 // "Find districts where population density is high and transit coverage is insufficient", "哪些省森林多而人口少",
 // "hospitals per 100,000 people by county in Kenya", "每万人学校数".
-const SELECT = /\b(where|which|find|identify|locate|rank|ranking|prioriti[sz]e|priority|suitab\w*|candidates?|best (?:places|areas|locations|sites)|score)\b|哪些|哪里|找出|识别|筛选|排名|排序|优先|适合|适宜|候选|综合|评分|选址/i;
+const SELECT = /\b(where|which|find|identify|locate|rank|ranking|prioriti[sz]e|priority|suitab\w*|susceptib\w*|vulnerab\w*|candidates?|best|top\s*\d+|siting|site selection|score)\b|选址|易发性|脆弱性|危险性|风险评[价估]|风险区划|哪些|哪里|找出|识别|筛选|排名|排序|优先|适合|适宜|候选|综合|评分|选址/i;
 const CLAUSE = /\s*(?:,|，|、|;|；|\band\b|\bwith\b|\bbut\b|\bwhile\b|\bwhere\b|\bwhose\b|\bthat\b|且|并且|而且|同时|但是?|而|和|与|以及)\s*/i;
 const LOW = /\b(low|lower|lowest|least|less|few|fewer|fewest|lack\w*|insufficient\w*|inadequate|poor\w*|weak\w*|limited|scarce|shortage|under-?served|below|little|worst|slow\w*|declin\w*|cold\w*)\b|不足|缺乏|较少|偏少|少|低|差|欠缺|薄弱|短缺|落后|不够|慢|下降/i;
 const HIGH = /\b(high|higher|highest|most|many|more|large|larger|great\w*|rapid\w*|fast\w*|quick\w*|grow\w*|strong\w*|dense|above|rich|plenty|abundant|good|best|top|hot\w*|warm\w*)\b|多|高|快|大|密集|丰富|强|充足|好|增长/i;
@@ -754,18 +889,22 @@ const CHANGE = /\b(grow|grew|grown|growth|growing|increas\w*|rise|risen|rising|r
 const DECLINE = /\b(declin\w*|decreas\w*|fell|fall(?:en|ing)?|drop\w*|shr[iu]nk\w*|loss|lost)\b|减少|下降|萎缩|流失/i;
 const ANNUAL = /\b(annual(?:ly|ised|ized)?|per year|a year|yearly|cagr)\b|每年|年均|年平均/i;
 const ABSOLUTE = /\b(absolute|how many more|how many fewer|net (?:gain|loss))\b|绝对|增加了多少|减少了多少/i;
-const SPAN = /(?:between|from)\s+(\d{4})\s+(?:and|to|until|till)\s+(\d{4})|(\d{4})\s*(?:-|–|—|~|to|至|到)\s*(\d{4})\s*年?/i;
+// A season or part of a year said with a year ("summer 2019", "the spring of 2020", 2019 年夏季) does not hide the year.
+const QUAL = "(?:(?:the\\s+)?(?:(?:early|mid|late)[\\s-]+)?(?:spring|summer|autumn|fall|winter|growing season|year)\\s+(?:of\\s+)?)?";
+const ZQUAL = '(?:春季|夏季|秋季|冬季|春天|夏天|秋天|冬天|生长季)?';
+const SPAN = new RegExp(`(?:between|from)\\s+${QUAL}(\\d{4})\\s+(?:and|to|until|till)\\s+${QUAL}(\\d{4})|${QUAL}(\\d{4})\\s*年?\\s*${ZQUAL}\\s*(?:-|–|—|~|to|vs\\.?|versus|至|到|与|和)\\s*${QUAL}(\\d{4})\\s*年?\\s*${ZQUAL}`, 'i');
+const SEASON_WORD = /\b(?:spring|summer|autumn|fall|winter|growing season)\b|春季|夏季|秋季|冬季|春天|夏天|秋天|冬天|生长季/i;
 const SINCE = /\bsince\s+(\d{4})|(?:自|从)\s*(\d{4})\s*年?(?:以来|起|开始)?|(\d{4})\s*年?\s*(?:以来|至今)/i;
 const PAST = /\b(?:over |in )?the (?:past|last)\s+(\d{1,2}|ten|five|twenty)\s+years\b|(?:近|过去|最近)\s*(\d{1,2}|十|五|二十|两)\s*年/i;
 const NUM: Record<string, number> = { ten: 10, five: 5, twenty: 20, 十: 10, 五: 5, 二十: 20, 两: 2 };
 
-interface Span { from: string; to: string; explicit: boolean; text?: string }
+interface Span { from: string; to: string; explicit: boolean; text?: string; /** A season was named with the years: each year is read whole, and the task says so. */ season?: boolean }
 function changeSpan(u: string): Span | null {
   const year = (x?: string) => (x && Number(x) >= 1900 && Number(x) <= 2100 ? x : undefined);
   const m = u.match(SPAN);
   if (m) {
     const a = year(m[1] ?? m[3]), b = year(m[2] ?? m[4]);
-    if (a && b && a < b) return { from: a, to: b, explicit: true, text: m[0] };
+    if (a && b && a < b) return { from: a, to: b, explicit: true, text: m[0], season: SEASON_WORD.test(m[0]) };
   }
   const since = u.match(SINCE);
   const y = year(since?.[1] ?? since?.[2] ?? since?.[3]);
@@ -810,9 +949,11 @@ function compositeTask(utterance: string, map: MapContext, lang: string, places:
     const m = matchGoal(clause);
     if (!m || !zoneGoal(m.id, m.goal) || crits.some((c) => c.goal.outputs[0].semantic === m.goal.outputs[0].semantic)) continue;
     const changing = (CHANGE.test(clause) || TREND.test(clause)) && !ALREADY_CHANGE.test(m.goal.outputs[0].semantic);
-    const low = changing ? DECLINE.test(clause) : LOW.test(clause), high = HIGH.test(clause);
+    // "Close to roads" asks for a short distance; "far from" for a long one.
+    const near = m.id.startsWith('indicator.distance_');
+    const low = near ? !/far from|away from|remote from|远离/i.test(clause) : changing ? DECLINE.test(clause) : LOW.test(clause), high = HIGH.test(clause);
     crits.push({
-      id: m.id, goal: m.goal, direction: low ? 'low' : 'high', explicit: low || high || changing,
+      id: m.id, goal: m.goal, direction: low ? 'low' : 'high', explicit: near || low || high || changing,
       // No period named: the last ten years to the latest data, stated as an assumption.
       // A trend with no period: the last twenty years.
       ...(changing ? { change: { from: span?.from ?? String(new Date().getFullYear() - (trend ? 20 : 10)), to: span?.to ?? 'latest', mode, ...(trend && every ? { every } : {}) } } : {}),
@@ -876,7 +1017,7 @@ function buildComposite(utterance: string, map: MapContext, lang: string, places
   const isTrend = method === 'change' && crits[0]?.change?.mode === 'trend';
   const out = isTrend ? 'analysis.trend' : ({ ratio: 'analysis.rate_per_population', change: 'analysis.change', weighted_sum: 'analysis.composite_index' } as const)[method];
   const spanAssumed = changes.length > 0 && !span;
-  const crossAcc = crits.flatMap((c, i) => c.goal.acceptance.filter((a) => !['map', 'note', 'range'].includes(a.id)).map((a) => ({ ...a, id: `c${i + 1}.${a.id}`, text: t(`${label(c).en}: ${a.text.en}`, `${label(c)['zh-CN']}：${a.text['zh-CN']}`) })));
+  const crossAcc = crits.flatMap((c, i) => c.goal.acceptance.filter((a) => !['map', 'note', 'range', 'image'].includes(a.id)).map((a) => ({ ...a, id: `c${i + 1}.${a.id}`, text: t(`${label(c).en}: ${a.text.en}`, `${label(c)['zh-CN']}：${a.text['zh-CN']}`) })));
   return {
     ...base,
     id: newId('task'),
@@ -886,7 +1027,7 @@ function buildComposite(utterance: string, map: MapContext, lang: string, places
     params: Object.keys(params).length ? { value: params, status: 'assumption', source: 'default', blocking: false, note: t('Criterion settings taken from the question or their defaults.', '准则设置取自问题或默认值。') } : base.params,
     composite: {
       value: { method, criteria, normalize: 'minmax', ...(n ? { select: { rule: 'top_n' as const, value: n } } : {}), ...(scale ? { scale } : {}) },
-      status: criteria.every((c) => c.status === 'explicit') && !spanAssumed ? 'explicit' : 'assumption',
+      status: criteria.every((c) => c.status === 'explicit') && !spanAssumed && !span?.season ? 'explicit' : 'assumption',
       source: 'user',
       blocking: false,
       note: method === 'ratio'
@@ -894,7 +1035,7 @@ function buildComposite(utterance: string, map: MapContext, lang: string, places
         : isTrend
           ? t(`Every year is read from the same dataset; a straight line is fitted per zone (slope as % of the zone's mean per year)${spanAssumed ? '; no period was named, so the last twenty years are used' : ''}.`, `每一年都来自同一数据集；对每个分区拟合直线（斜率为每年占均值的百分比）${spanAssumed ? '；未指定时段，使用最近二十年' : ''}。`)
         : method === 'change'
-          ? t(`Both periods are read from the same dataset and compared zone by zone${spanAssumed ? '; no period was named, so the last ten years are used' : ''}.`, `两期来自同一数据集，逐分区比较${spanAssumed ? '；未指定时段，使用最近十年' : ''}。`)
+          ? t(`Both periods are read from the same dataset and compared zone by zone${spanAssumed ? '; no period was named, so the last ten years are used' : ''}.${span?.season ? ` The season named is not applied: ${span.from} and ${span.to} are each read as a whole year.` : ''}`, `两期来自同一数据集，逐分区比较${spanAssumed ? '；未指定时段，使用最近十年' : ''}。${span?.season ? `未按所述季节读取：${span.from} 年与 ${span.to} 年均按全年读取。` : ''}`)
           : t(`Equal weights unless you change them. Each criterion is rescaled to 0–1 across the compared zones, so the score is relative to them.${spanAssumed ? ' No period was named for the change: the last ten years are used.' : ''}`, `除非修改，各准则权重相同。每个准则在参与比较的分区间归一化到 0–1，因此得分是相对的。${spanAssumed ? '变化未指定时段：使用最近十年。' : ''}`),
     },
     acceptance: [

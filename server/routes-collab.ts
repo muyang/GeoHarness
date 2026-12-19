@@ -3,15 +3,17 @@ import { CARD_VERSIONS, homeVersion, type CardVersion } from './sdk/cardversion.
 import type { IncomingMessage } from 'node:http';
 import type { Plan, Run, TaskSpec } from '../shared/schema/index.ts';
 import { Plan as PlanSchema, TaskSpec as TaskSpecSchema } from '../shared/schema/index.ts';
-import { HttpError, publicUser, requireProject, requireUser } from './auth.ts';
+import { HttpError, requireProject, requireUser } from './auth.ts';
 import { check as checkGuest, extend as extendGuest, guests, HOURS as GUEST_HOURS, join as joinGuest, leave as leaveGuest, publicGuest } from './guests.ts';
 import { accept, board, boardOf, boardReport, claim, createTask, events, getBoardTask, mergeResults, nodeChoices, post, readMerge, runParts, savePlan, setNodes, splitTask, view, type BoardTask } from './collab.ts';
-import { checkCompute, PLANS, type PlanTier } from './plans.ts';
+import { checkCompute, settleCompute } from './plans.ts';
 import { publishLicences, publishResult, toSdkGeoCard } from './publish.ts';
 import { buildReport, reportHtml, reportMarkdown, type Report } from './report.ts';
+import { placeShape } from './peers.ts';
 import { runningJobs } from './jobs.ts';
-import { canSee, getCard, save, state, type ProjectRole, type User } from './store.ts';
+import { canSee, getCard, save, state, type ProjectRole, type User, communityOf } from './store.ts';
 import { authWorkspace, connect, connectCommand, createWorkspace, getWorkspace, heartbeat, lending, publicWorkspace, pullFile, removeWorkspace, rotateToken, setConcept, setLend, setMovement, usageOf, workspaceOf, workspaces } from './workspaces.ts';
+import { endpointProblem } from './netguard.ts';
 import { addGrant, domainOf, grants, HUB, placement, POLICIES, policyOf, policyOwner, revokeGrant, setCardPolicy, type Grant, type MovePolicy } from './movement.ts';
 import { validateDetailed } from '../shared/validator/contract.ts';
 import { validationContext } from './retrieval.ts';
@@ -32,6 +34,13 @@ function member(u: User, projectId: string, min: ProjectRole = 'viewer') {
 }
 /** The address the connector should use: GH_PUBLIC_URL, else where the browser reached us (the web proxy serves /api). */
 const apiUrl = (req: IncomingMessage) => (process.env.GH_PUBLIC_URL ?? String(req.headers.origin ?? `http://${req.headers['x-forwarded-host'] ?? req.headers.host}`)).replace(/\/$/, '');
+/** Exported reports carry their pictures; the report read inside the app (JSON) only names its figures. */
+const images = (url: URL): 'embed' | 'link' => (['md', 'html'].includes(url.searchParams.get('format') ?? 'json') ? 'embed' : 'link');
+/** Read the outline of each run's study area (a named place) before its report is drawn; the report's map shows it. */
+async function outlines(runs: Run[]) {
+  const keys = new Set(runs.map((r) => state.tasks.find((t) => t.id === r.taskId)?.area.value).filter((a) => a?.place && !a.geojson).map((a) => a!.place!));
+  await Promise.all([...keys].map((k) => placeShape(k).catch(() => null)));
+}
 function render(r: Report, url: URL, name: string) {
   const f = url.searchParams.get('format') ?? 'json';
   if (f === 'md') return raw('text/markdown; charset=utf-8', reportMarkdown(r), `${name}.md`);
@@ -52,15 +61,6 @@ export function sessionParts(runs: Run[]): { label: string; run: Run }[] {
 export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: IncomingMessage, id: string, min?: ProjectRole) => { u: User; run: Run }; sessionRuns: (req: IncomingMessage, id: string) => { title: string; runs: Run[] } }) {
   // ── Plans and usage ─────────────────────────────────────────────────────────────────────────────────────────────
   route('GET', '/api/me/usage', (req) => { const u = requireUser(req); return usageOf(u, runningJobs(u.id)); });
-  route('PUT', '/api/users/:id/plan', (req, p, body: { plan: PlanTier | null }) => {
-    requireUser(req, ['admin']);
-    const u = state.users.find((x) => x.id === p.id);
-    if (!u) throw new HttpError(404, 'unknown user');
-    if (body.plan !== null && !(body.plan in PLANS)) throw new HttpError(400, `plan must be one of ${Object.keys(PLANS).join(', ')}`);
-    u.plan = body.plan ?? undefined;
-    save();
-    return { ...publicUser(u), plan: u.plan ?? null };
-  });
 
   // ── Workspaces (signed-in users) ────────────────────────────────────────────────────────────────────────────────
   route('GET', '/api/projects/:id/workspaces', (req, p) => {
@@ -142,6 +142,8 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
   route('POST', '/api/guests/check', async (req, _p, body: { endpoint: string; key?: string }) => {
     const u = requireUser(req);
     requireProject(req, u, 'editor');
+    const no = await endpointProblem(endpointOf(body?.endpoint));
+    if (no) throw new HttpError(400, no);
     const r = await checkGuest(endpointOf(body?.endpoint), keyOf(body?.key));
     return { node: r.node, ok: r.ok, checks: r.checks, cards: r.cards.length, data: r.cards.filter((c) => c.type === 'data').length, operators: r.cards.filter((c) => c.type !== 'data').length, rejected: r.rejected.slice(0, 10) };
   });
@@ -150,6 +152,8 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
     const proj = requireProject(req, u, 'editor');
     const hours = Number(body?.hours ?? 8);
     if (!(GUEST_HOURS as readonly number[]).includes(hours)) throw new HttpError(400, `hours must be one of ${GUEST_HOURS.join(', ')}`);
+    const no = await endpointProblem(endpointOf(body?.endpoint));
+    if (no) throw new HttpError(400, no);
     try { return publicGuest(await joinGuest(u, proj.id, endpointOf(body?.endpoint), keyOf(body?.key), hours), u); }
     catch (e) { if (e instanceof HttpError) throw e; throw new HttpError((e as { status?: number }).status ?? 400, (e as Error).message); }
   });
@@ -175,6 +179,7 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
     const u = requireUser(req);
     const c = decides(u, decodeURIComponent(p.id));
     if (workspaceOf(c)) throw new HttpError(400, 'set this file\'s policy in its workspace');
+    if (communityOf(c)) throw new HttpError(400, `this dataset is on the GeoNode ${communityOf(c)!.node}, which declares how it may move: change "policy" for the file in the node's node.json`);
     setCardPolicy(c.id, policy(body.policy));
     return { id: c.id, policy: policyOf(c) };
   });
@@ -234,17 +239,19 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
   route('GET', '/api/workspaces/:id/file', (req, p, _b, url) => http(() => pullFile(authWorkspace(p.id, req.headers.authorization), String(url.searchParams.get('path') ?? ''))));
 
   // ── Reports and publishing ──────────────────────────────────────────────────────────────────────────────────────
-  route('GET', '/api/runs/:id/report', (req, p, _b, url) => {
+  route('GET', '/api/runs/:id/report', async (req, p, _b, url) => {
     const { run } = deps.runAccess(req, p.id);
-    return render(buildReport([{ run }], { lang: url.searchParams.get('lang') ?? 'en', figures: true }), url, `report-${run.id}`);
+    await outlines([run]);
+    return render(buildReport([{ run }], { lang: url.searchParams.get('lang') ?? 'en', figures: true, images: images(url) }), url, `report-${run.id}`);
   });
   // A session with several results (a question, then variations of it): one report holding each of them, oldest
   // first. Of the runs of one task only the latest counts; failed and cancelled runs are left out.
-  route('GET', '/api/conversations/:id/report', (req, p, _b, url) => {
+  route('GET', '/api/conversations/:id/report', async (req, p, _b, url) => {
     const { title, runs } = deps.sessionRuns(req, p.id);
     const parts = sessionParts(runs);
     if (!parts.length) throw new HttpError(404, 'this session has no finished result yet');
-    return render(buildReport(parts, { lang: url.searchParams.get('lang') ?? 'en', figures: true, title }), url, `report-${p.id}`);
+    await outlines(parts.map((x) => x.run));
+    return render(buildReport(parts, { lang: url.searchParams.get('lang') ?? 'en', figures: true, title, images: images(url) }), url, `report-${p.id}`);
   });
   route('GET', '/api/publish/licences', () => ({ licences: publishLicences }));
   route('POST', '/api/runs/:id/publish-result', (req, p, body) => ahttp(async () => {
@@ -332,8 +339,9 @@ export function registerCollabRoutes(route: RouteFn, deps: { runAccess: (req: In
   route('POST', '/api/board/:id/run', (req, p, body: { cache?: boolean }) => {
     const { u, t } = task(req, p.id, 'editor');
     const n = t.parentId ? 1 : Math.max(1, board().filter((x) => x.parentId === t.id && x.status !== 'done').length);
-    http(() => checkCompute(u, n, runningJobs(u.id)));
+    const compute = http(() => checkCompute(u, n, runningJobs(u.id)));
     const job = http(() => runParts(u, t, body ?? {}));
+    http(() => settleCompute(u, compute, t.id));
     return { job };
   });
   route('POST', '/api/board/:id/accept', (req, p, body: { runId: string }) => {

@@ -13,7 +13,9 @@ export default defineConfig({
     port,
     strictPort: true,
     hmr: { host, port },
-    proxy: { '/api': api, '/prototype': api },
+    // The API hears which host the browser asked (X-Forwarded-Host): it checks that a request which changes
+    // something comes from this site (server/index.ts, crossSite).
+    proxy: { '/api': { target: api, changeOrigin: true, xfwd: true }, '/prototype': { target: api, changeOrigin: true, xfwd: true } },
   },
   // MapLibre 6 resolves its worker relative to import.meta.url; pre-bundling would move the module away from it.
   optimizeDeps: { exclude: ['maplibre-gl'] },

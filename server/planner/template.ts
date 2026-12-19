@@ -28,7 +28,7 @@ function portSatisfies(p: Port, want: Want, ctx: ValidationContext): boolean {
  * Which data cards may serve a task, and how well: data that misses the task area is never used; data that contains
  * it wins, the more local the better; open data before data that needs an account; cards the user pinned first, then the assets selected for the session.
  */
-export function sourceRanking(task: TaskSpec) {
+export function sourceRanking(task: TaskSpec, ctx?: Pick<ValidationContext, 'getState'>) {
   const pinned = Object.values(task.data.value ?? {});
   // Assets the user selected for the session come right after explicit pins: chosen, but not for a given input.
   const chosen = new Set(task.assets ?? []);
@@ -70,8 +70,11 @@ export function sourceRanking(task: TaskSpec) {
     const i = best.indexOf(Number(m[1]));
     return i < 0 ? 0 : 1.2 - i * 0.4;
   };
+  // A source whose node does not answer now comes after every source that does (a plan with it could not run);
+  // what the user pinned stays, and the check says why it cannot run.
+  const up = (c: GeoCard) => (ctx?.getState?.(c.id)?.availability === 'offline' ? -40 : 0);
   // A selected asset is preferred only where it can answer: data that covers part of the area does not displace data that covers it all.
-  const score = (c: GeoCard) => (pinned.includes(c.id) ? 100 : 0) + (chosen.has(c.id) && (!isData(c) || fit(c) === 0 || fit(c) >= 5) ? 50 : 0) + level(c) + (c.evaluation.platformScore ?? 3) + (c.source === 'public' ? 0.5 : 0) + fit(c) + open(c);
+  const score = (c: GeoCard) => (pinned.includes(c.id) ? 100 : 0) + (chosen.has(c.id) && (!isData(c) || fit(c) === 0 || fit(c) >= 5) ? 50 : 0) + level(c) + (c.evaluation.platformScore ?? 3) + (c.source === 'public' ? 0.5 : 0) + fit(c) + open(c) + up(c);
   return { cards, fit, open, score };
 }
 
@@ -84,7 +87,7 @@ const nodeOf = (c: GeoCard) => c.invocable?.binding.uri.match(/^[a-z]+:\/\/([^/]
  */
 export function alternativeStep(step: PlanStep, task: TaskSpec, ctx: ValidationContext, opts: { avoid?: Set<string>; otherNode?: boolean } = {}):
   { inputs: Record<string, string>; swaps: { port: string; from: GeoCard; to: GeoCard }[] } | null {
-  const { cards, fit, open, score } = sourceRanking(task);
+  const { cards, fit, open, score } = sourceRanking(task, ctx);
   const swaps: { port: string; from: GeoCard; to: GeoCard }[] = [];
   for (const [k, r] of Object.entries(step.inputs)) {
     const c = cardRef(r);
@@ -111,7 +114,7 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
   /** Loops over periods (a change, a trend), and which loop each body step is in. */
   const groups: PlanGroup[] = [];
   const loopOf = new Map<string, string>();
-  const { cards, fit, open, score } = sourceRanking(task);
+  const { cards, fit, open, score } = sourceRanking(task, ctx);
   let n = 0;
 
   // The search is exponential in the number of operators that pass their input's meaning through (OGE adds ~100):
@@ -130,6 +133,56 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
     if (!have?.start || !have?.end) return !isQuantity;
     return change.periods.every((p) => p === 'latest' || (p.end >= have.start! && p.start <= have.end!));
   };
+  /** Take back what an attempt added: its steps, the inputs it left for later, and the loops it opened. */
+  const undo = (to: { steps: number; deferred: number; groups: number }) => {
+    for (const st of steps.splice(to.steps)) loopOf.delete(st.id);
+    deferred.splice(to.deferred);
+    groups.splice(to.groups);
+  };
+  /** The two inputs of a card that compares a quantity before and after (`extensions.pair`), when it names its quantity. */
+  const pairOf = (c: GeoCard): { before: string; after: string; quantity: string } | null => {
+    const x = (c.extensions as Record<string, Record<string, unknown>> | undefined)?.pair;
+    return x && typeof x.before === 'string' && typeof x.after === 'string' && typeof x.quantity === 'string' ? { before: x.before, after: x.after, quantity: x.quantity } : null;
+  };
+  /** A card that also takes the same image at another season (`extensions.seasons`): which input, and how many months away. */
+  const seasonsOf = (c: GeoCard): { input: string; of: string; months: number } | null => {
+    const x = (c.extensions as Record<string, Record<string, unknown>> | undefined)?.seasons;
+    return x && typeof x.input === 'string' && typeof x.of === 'string' && typeof x.months === 'number' ? { input: x.input, of: x.of, months: x.months } : null;
+  };
+  /**
+   * The same data card at the task's period moved by some months, when the task's period is a season (six months at
+   * most) and the data holds the other one. A whole year has no other season.
+   */
+  function otherSeason(ref: string | undefined, months: number): string | null {
+    const cr = ref ? cardRef(ref) : null;
+    const have = cr && !cr.period ? ctx.getCard(cr.id)?.discoverable.coverage.temporal : undefined;
+    const p = task.time.value;
+    if (!cr || !have?.start || !p?.start || !p?.end) return null;
+    if (Date.parse(p.end) - Date.parse(p.start) > 186 * 86_400_000) return null;
+    const move = (iso: string, end: boolean) => {
+      const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+      const y = d.getUTCFullYear(), mo = d.getUTCMonth() + months;
+      const last = (yy: number, mm: number) => new Date(Date.UTC(yy, mm + 1, 0)).getUTCDate();
+      const monthEnd = end && d.getUTCDate() === last(y, d.getUTCMonth());
+      return new Date(Date.UTC(y, mo, monthEnd ? last(y, mo) : Math.min(d.getUTCDate(), last(y, mo)))).toISOString().slice(0, 10);
+    };
+    const start = move(p.start, false), end = move(p.end, true);
+    if (start < have.start || (have.end && end > have.end) || Date.parse(end) > Date.now()) return null;
+    return toCardRef(cr.id, `${start}/${end}`);
+  }
+  /** The two periods a before/after task compares, as period texts. */
+  const pairPeriods = (): [string, string] | null => {
+    const b = task.params.value?.before, a = task.params.value?.after;
+    return typeof b === 'string' && typeof a === 'string' && parsePeriod(b) && parsePeriod(a) ? [b, a] : null;
+  };
+  function pairRefs(c: GeoCard, pair: { before: string; after: string; quantity: string }, self: string, exclude: Set<string>): [string, string] | null {
+    const periods = pairPeriods();
+    const port = c.invocable!.inputs.find((p) => p.name === pair.before);
+    if (!periods || !port) return null;
+    const sr = seriesOf({ semantic: pair.quantity, kind: port.kind, valueKind: port.valueKind }, periods[0], periods[1], () => periods, new Set([...exclude, self]));
+    if (!sr) return null;
+    return sr.kind === 'cards' ? [sr.refs[0], sr.refs[1]] : [`step:${sr.step}.${sr.port}[0]`, `step:${sr.step}.${sr.port}[-1]`];
+  }
   /** Results a data card supplies as is (e.g. GDP per country): the map and note steps read them. */
   const direct: string[] = [];
   let budget = 4000;
@@ -166,12 +219,22 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
     // Try every candidate and keep the one that needs the fewest steps (a direct fit beats a chain of conversions).
     const attempt = ({ c, o }: (typeof ops)[number]): string | null => {
       if (--budget < 0) return null;
-      const snapshot = { steps: steps.length, deferred: deferred.length };
+      const snapshot = { steps: steps.length, deferred: deferred.length, groups: groups.length };
       const id = `s${++n}`;
       const step: PlanStep = { id, cardId: c.id, version: c.version, title: c.discoverable.name.en, inputs: {}, params: {} };
       steps.push(step);
       let ok = true;
+      // A card that compares one quantity before and after (burn severity from NBR): both inputs are the same chain,
+      // read at the two periods the task names.
+      const pair = pairOf(c);
+      const twice = pair ? pairRefs(c, pair, id, exclude) : null;
+      if (pair && !twice) ok = false;
+      if (pair && twice) { step.inputs[pair.before] = twice[0]; step.inputs[pair.after] = twice[1]; }
+      const seasons = seasonsOf(c);
       for (const p of c.invocable!.inputs) {
+        if (!ok) break;
+        if (pair && (p.name === pair.before || p.name === pair.after)) continue;
+        if (seasons && p.name === seasons.input) continue; // filled below, with another period of the same data
         const inheritedFrom = o.inherit?.semantic === p.name;
         if (inheritedFrom) {
           const ref = produce({ semantic: want.semantic, kind: p.kind, valueKind: p.valueKind }, depth + 1, new Set([...exclude, id]));
@@ -186,6 +249,10 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
         }
         if (!ok) break;
       }
+      if (ok && seasons) {
+        const other = otherSeason(step.inputs[seasons.of], seasons.months);
+        if (other) step.inputs[seasons.input] = other;
+      }
       if (ok) {
         for (const prm of c.invocable!.params) {
           const v = task.params.value?.[prm.name];
@@ -195,8 +262,7 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
         step.rationale = `${c.id} produces ${want.semantic}${o.inherit?.semantic ? ` (carried from its "${o.inherit.semantic}" input)` : ''}.`;
         return `step:${id}.${o.name}`;
       }
-      steps.splice(snapshot.steps);
-      deferred.splice(snapshot.deferred);
+      undo(snapshot);
       return null;
     };
     let best: { cand: (typeof ops)[number]; added: number } | null = null;
@@ -204,14 +270,13 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
       // A pass-through operator (output meaning carried from its input) needs that same meaning produced upstream,
       // so it can never be shorter than a direct producer already found: stop searching there.
       if (best && !cand.o.semantic && best.cand.o.semantic) break;
-      const snap = { steps: steps.length, deferred: deferred.length, n };
+      const snap = { steps: steps.length, deferred: deferred.length, groups: groups.length, n };
       const ref = attempt(cand);
       if (ref) {
         const added = steps.length - snap.steps;
         if (!best || added < best.added) best = { cand, added };
       }
-      steps.splice(snap.steps);
-      deferred.splice(snap.deferred);
+      undo(snap);
       n = snap.n;
       if (best?.added === 1) break; // cannot do better than one step
     }
@@ -233,16 +298,31 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
    * `periodsFor(lastYear)` gives the periods once the data is known ("latest" resolves to the data's last year).
    */
   type Series = { kind: 'loop'; step: string; port: string; periods: string[] } | { kind: 'cards'; refs: string[]; periods: string[] };
-  function seriesOf(semantic: string, first: string, last: string, periodsFor: (lastYear?: number) => string[]): Series | null {
+  function seriesOf(what: string | Want, first: string, last: string, periodsFor: (lastYear?: number) => string[], outside?: Set<string>): Series | null {
+    const want: Want = typeof what === 'string' ? { semantic: what, kind: 'vector', geometry: 'polygon' } : what;
+    const semantic = want.semantic;
     const p0 = parsePeriod(first), p1 = parsePeriod(last);
     if (!p0 || !p1) return null;
+    // A loop over the same periods already makes it (the zone table and the change map of one quantity): read that.
+    for (const g of groups) {
+      if (g.values.length !== 2 || g.values[0] !== first || g.values[1] !== last) continue;
+      for (const id of g.steps) {
+        const st = steps.find((x) => x.id === id);
+        const out = st && !outside?.has(id) ? ctx.getCard(st.cardId)?.invocable?.outputs.find((o) => portSatisfies(o, want, ctx)) : undefined;
+        if (st && out) return { kind: 'loop', step: st.id, port: out.name, periods: [first, last] };
+      }
+    }
+    // Planned on its own, whatever is being searched around it: what fails for these periods says nothing about the
+    // task's own period, and the other way round.
+    const outer = { change, failed: new Map(failed) };
     change = { semantic, periods: [p0, p1] };
     failed.clear();
     const before = steps.length;
-    const exclude = new Set(steps.map((x) => x.id));
-    const ref0 = produce({ semantic, kind: 'vector', geometry: 'polygon' }, 0, exclude);
-    change = null;
+    const exclude = new Set([...steps.map((x) => x.id), ...(outside ?? [])]);
+    const ref0 = produce(want, 0, exclude);
+    change = outer.change;
     failed.clear();
+    for (const [k, v] of outer.failed) failed.set(k, v);
     if (!ref0) return null;
     const timed = (r: string) => { const c = cardRef(r); return !!c && !c.period && !!ctx.getCard(c.id)?.discoverable.coverage.temporal; };
     const chain = steps.slice(before);
@@ -267,7 +347,7 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
   }
 
   /** Change between two periods: the series of two, compared by zone-change. */
-  function changeOf(semantic: string, ch: { from: string; to: string; mode: string; every?: number }, label: string): string | null {
+  function changeOf(semantic: string, ch: { from: string; to: string; mode: string; every?: number }, label: string, labelZh?: string): string | null {
     if (ch.mode === 'trend') return trendOf(semantic, ch, label);
     const zc = ctx.getCard('gc:operator/zone-change');
     if (!zc) return null;
@@ -282,8 +362,50 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
     steps.push({ id, cardId: zc.id, version: zc.version, title: `Change of ${label}, ${ch.from} → ${ch.to}`, inputs: { before: a, after: b },
       params: { mode, ...(years ? { years } : {}), from: ch.from, to: ch.to },
       rationale: `gc:operator/zone-change compares ${label} at ${ch.from} and ${ch.to}, read from the same data for both.` });
+    if (sr.kind === 'loop') pixelChange(sr.step, label, ch);
     assumptions.push(`Change of ${label}: ${mode === 'absolute' ? 'difference' : mode === 'annual_percent' ? `compound annual % over ${years} years` : '% change'} from ${ch.from} to ${ch.to}${ch.to === 'latest' ? ' (the latest year each source has)' : ''}; both periods come from the same dataset and method, and zones missing in either period are left out.`);
     return `step:${id}.table`;
+  }
+
+  /**
+   * Where inside the zones it changed: when the zone values were read from a raster made in the loop (an index, an
+   * extracted extent), the same two rasters are also compared cell by cell. Lost/kept/gained for a yes/no raster,
+   * decrease/increase against the scene's own median change for a continuous one.
+   */
+  function pixelChange(zoneStep: string, label: string, ch: { from: string; to: string }) {
+    const zs = steps.find((x) => x.id === zoneStep);
+    const g = groups.find((x) => x.steps.includes(zoneStep));
+    if (!zs || !g) return;
+    for (const r of Object.values(zs.inputs)) {
+      // The raster the zone values were read from: made by a step of the loop, or read as it is at each period.
+      const each = r.startsWith('card:') && r.endsWith('@each') ? r.slice(5, -5) : undefined;
+      const [sid, pn] = r.startsWith('step:') ? r.slice(5).split('.') : [];
+      const src = sid ? steps.find((x) => x.id === sid) : undefined;
+      const port = each ? ctx.getCard(each)?.invocable?.outputs[0] : src && g.steps.includes(sid) ? ctx.getCard(src.cardId)?.invocable?.outputs.find((o) => o.name === pn) : undefined;
+      if (!port || port.kind !== 'raster') continue;
+      // Read as it is: only a continuous quantity is differenced (counts on grids that moved between editions are not).
+      if (each && port.valueKind !== 'continuous') continue;
+      const yesNo = port.valueKind === 'categorical';
+      const card = ctx.getCard(yesNo ? 'gc:operator/extent-change' : 'gc:operator/change-map');
+      if (!card?.invocable) return;
+      const sem = port.semantic ?? '';
+      // A spectral index moves by a few hundredths between any two images: less than 0.05 is not called a change.
+      const index = port.unit === 'index' || /^(vegetation|water|builtup|moisture|fire)\./.test(sem);
+      const id = `s${++n}`;
+      // Named after what the two rasters show (the label their step gives them: "water"), else the node reads it
+      // from the rasters themselves (the band's name, the class of a yes/no raster).
+      const named: { label?: string; label_zh?: string } = typeof src?.params.label === 'string' && src.params.label ? { label: src.params.label, ...(typeof src.params.label_zh === 'string' ? { label_zh: src.params.label_zh } : {}) } : {};
+      const of = ctx.getCard(each ?? src!.cardId)?.discoverable.name.en ?? label;
+      steps.push({ id, cardId: card.id, version: card.version, title: `${of}: ${yesNo ? 'gained and lost' : 'change map'}, ${ch.from} → ${ch.to}`,
+        inputs: each ? { before: toCardRef(each, ch.from), after: toCardRef(each, ch.to) } : { before: `step:${sid}.${pn}[0]`, after: `step:${sid}.${pn}[-1]` },
+        params: { ...Object.fromEntries(card.invocable.params.filter((x) => x.default !== undefined).map((x) => [x.name, x.default])), ...(yesNo ? {} : { min_change: index ? 0.05 : 0, mask_of: 'any' }), ...named },
+        rationale: `${card.id} compares, cell by cell, the two rasters the zone values were read from: where inside the zones it changed.` });
+      const what = named.label ?? of;
+      assumptions.push(yesNo
+        ? `The map of ${what} gained and lost (${ch.from} → ${ch.to}) compares the two extents cell by cell; each carries the errors of its own extraction, so scattered cells along edges are mostly noise.`
+        : `The change map of ${what} (${ch.from} → ${ch.to}) marks cells whose change differs from the scene's median change by more than 3 robust standard deviations${index ? ' and by at least 0.05' : ''}: a shift of the whole image (season, haze) is not counted as change.`);
+      return;
+    }
   }
 
   /** Trend over a series of years (every `every` years, at most 40 periods), fitted by zone-trend. */
@@ -319,7 +441,7 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
     const refs: string[] = [];
     for (const c of comp.criteria) {
       budget = 4000;
-      const ref = c.change ? changeOf(c.semantic, c.change, c.label?.en ?? c.semantic) : produce({ semantic: c.semantic, kind: 'vector', geometry: 'polygon' }, 0, new Set());
+      const ref = c.change ? changeOf(c.semantic, c.change, c.label?.en ?? c.semantic, c.label?.['zh-CN']) : produce({ semantic: c.semantic, kind: 'vector', geometry: 'polygon' }, 0, new Set());
       if (!ref) { notes.push(`missing_resource:${c.semantic}${c.change ? `@${c.change.from}/${c.change.to}` : ''}`); continue; }
       if (ref.startsWith('card:')) direct.push(ref);
       refs.push(ref);
@@ -364,6 +486,12 @@ export function templatePlan(task: TaskSpec, ctx: ValidationContext, opts: { fal
     if (!ref) notes.push(`missing_resource:${out.semantic}`);
     else if (ref.startsWith('card:')) direct.push(ref);
     if (ref && out.groupBy && kind === 'vector') zoneRef ??= ref;
+  }
+  for (const st of steps) {
+    const c = ctx.getCard(st.cardId);
+    const se = c ? seasonsOf(c) : null;
+    const other = se ? cardRef(st.inputs[se.input] ?? '')?.raw : undefined;
+    if (other) assumptions.push(`${c!.discoverable.name.en} also reads the image of the opposite season (${other}): what looks alike in one season often differs in the other. Remove that input to classify from one season only.`);
   }
   // A single-indicator answer that keeps some zones ("the 10 lowest"): select them before the map and the note read
   // the table, so both show the selection.

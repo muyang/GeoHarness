@@ -9,10 +9,11 @@ import { OgeConfig } from '../components/OgeConfig.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { Spinner } from '../components/bits.tsx';
 import { invalidateCards } from '../lib/data.ts';
+import { CommunityNodes, type PublicNode } from '../components/MyNodes.tsx';
 
 interface Settings {
   llm: LlmSettings;
-  planning: { knownCardsOnly: boolean; useKg: boolean; validateBeforeRun: boolean; askBeforeAssume: boolean; fallbacks?: boolean; replan?: boolean };
+  planning: { knownCardsOnly: boolean; useKg: boolean; validateBeforeRun: boolean; askBeforeAssume: boolean; fallbacks?: boolean; replan?: boolean; replicas?: boolean };
   map: { service: string; geomcp: string; basemap: string; displayCrs: string };
   locale: { replyInInputLanguage: boolean; crossLingualSearch: boolean; metadataFallback: boolean };
 }
@@ -34,10 +35,11 @@ export function Network() {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
 
   const [removed, setRemoved] = useState<{ id: string; at: string }[]>([]);
+  const [community, setCommunity] = useState<PublicNode[]>([]);
   const [checks, setChecks] = useState<Record<string, { ok: boolean; latencyMs: number; skills?: number; cards?: number; error?: string } | 'busy'>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [orgDraft, setOrgDraft] = useState('');
-  const loadNodes = () => api<{ nodes: GeoNode[]; removed: { id: string; at: string }[]; adapter: string; registry: { url: string; reachable: boolean } }>('/nodes').then((r) => { setNodes(r.nodes); setRemoved(r.removed ?? []); setAdapter(r.adapter); setRegistry(r.registry); });
+  const loadNodes = () => api<{ nodes: GeoNode[]; removed: { id: string; at: string }[]; adapter: string; registry: { url: string; reachable: boolean }; community?: PublicNode[] }>('/nodes').then((r) => { setNodes(r.nodes); setRemoved(r.removed ?? []); setAdapter(r.adapter); setRegistry(r.registry); setCommunity(r.community ?? []); });
   const nodeAct = async (fn: () => Promise<unknown>, ok?: string) => {
     try { await fn(); if (ok) setMsg({ kind: 'ok', text: ok }); invalidateCards(); await loadNodes(); }
     catch (e) { setMsg({ kind: 'bad', text: (e as Error).message }); }
@@ -164,6 +166,8 @@ export function Network() {
         </div>
       </section>
 
+      <CommunityNodes nodes={community} />
+
       <section className="card pad-l stack">
         <h2>{t('oge.title')}</h2>
         <OgeConfig admin={admin} />
@@ -182,6 +186,7 @@ export function Network() {
               {Toggle({ label: t('nw.ask'), hint: t('nw.askHint'), checked: s.planning.askBeforeAssume, onChange: (v) => save({ planning: { askBeforeAssume: v } as any }) })}
               {Toggle({ label: t('nw.fallbacks'), hint: t('nw.fallbacksHint'), checked: s.planning.fallbacks !== false, onChange: (v) => save({ planning: { fallbacks: v } as any }) })}
               {Toggle({ label: t('nw.replan'), hint: t('nw.replanHint'), checked: s.planning.replan !== false, onChange: (v) => save({ planning: { replan: v } as any }) })}
+              {Toggle({ label: t('nw.replicas'), hint: t('nw.replicasHint'), checked: s.planning.replicas !== false, onChange: (v) => save({ planning: { replicas: v } as any }) })}
             </div>
           </section>
           <section className="card pad-l stack" style={{ flex: '1 1 380px' }}>

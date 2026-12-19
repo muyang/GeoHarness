@@ -25,7 +25,7 @@ const HOURS = [1, 8, 24, 168] as const;
 const until = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /** A meter: used of max, as a thin bar with the numbers beside it. */
-function Meter({ label, used, max, unit = '' }: { label: string; used: number; max: number; unit?: string }) {
+export function Meter({ label, used, max, unit = '' }: { label: string; used: number; max: number; unit?: string }) {
   const f = max > 0 ? Math.min(1, used / max) : 0;
   return (
     <div className="meter">
@@ -44,7 +44,7 @@ export function PlanCard() {
   const L = (o: Record<string, string>) => o[lang] ?? o.en;
   const rows: [string, (v: number) => string][] = [
     ['storageMB', (v) => (v >= 1024 ? `${v / 1024} GB` : `${v} MB`)], ['runsPerDay', String], ['concurrentJobs', String], ['parallelItems', String],
-    ['retentionDays', (v) => (v ? t('plan.days', { n: v }) : t('plan.forever'))], ['cloudWorkspaces', String], ['localWorkspaces', String], ['uploadMB', (v) => `${v} MB`], ['projectMembers', String],
+    ['retentionDays', (v) => (v ? t('plan.days', { n: v }) : t('plan.forever'))], ['cloudWorkspaces', String], ['localWorkspaces', String], ['uploadMB', (v) => `${v} MB`], ['projectMembers', String], ['communityNodes', String],
   ];
   return (
     <section className="card pad-l stack" aria-label={t('plan.title')}>

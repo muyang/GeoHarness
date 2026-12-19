@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { basename, relative } from 'node:path';
 import { etag, offer } from './blob.ts';
 import type { Evidence, FailureClass, GeoCard, Plan, Run, TaskSpec } from '../shared/schema/index.ts';
+import { asTable } from '../shared/table.ts';
 import { topoOrder, validateDetailed, validatePlan } from '../shared/validator/contract.ts';
 import { alternativeStep } from './planner/template.ts';
 import { basePort } from '../shared/plan/expand.ts';
@@ -14,11 +15,12 @@ import { clipUpload, uploadFile } from './uploads.ts';
 import { cardIdOf, cardRef, formatPeriod, type CardRef } from '../shared/ref.ts';
 import { validationContext } from './retrieval.ts';
 import { bindingTarget, GeoMcpError, geonexus, OGE, sdkId, type ExecuteRequest, type ExecuteResult, type SkillValue } from './sdk/geonexus.ts';
-import { withRetry } from './retry.ts';
+import { classify, withRetry } from './retry.ts';
+import { libraryVersion, routeStep } from './community.ts';
 import { limited, nodeLimit, type Limit } from './limits.ts';
 import { criticalPath, runDag, type StepOutcome } from './schedule.ts';
 import { DATA_DIR, STUDY_AREA, sourceManifest } from './seed.ts';
-import { getCard, guestOf, lentTo, newId, privateOwner, save, state, upsertUserCard } from './store.ts';
+import { communityOf, getCard, guestOf, lentTo, newId, privateOwner, save, state, upsertUserCard } from './store.ts';
 import { bus } from './events.ts';
 import { readWorkspaceData, workspaceOf } from './workspaces.ts';
 import { jsonCall, type JsonCall } from './cases/nino.ts';
@@ -85,6 +87,9 @@ function stepKey(a: { card: GeoCard; step: Plan['steps'][number]; bbox: number[]
   return hash({
     // CHECKS_VERSION: cached evidence recorded before a check existed must not be replayed as if it had passed.
     card: card.id, v: card.version, params: step.params, bbox: a.bbox, time: a.time, place: a.place, checks: CHECKS_VERSION,
+    reach: card.extensions?.reach,
+    // Rasters are cut to the study area's outline when it has one: a result for the same box without it is another result.
+    outline: a.task.area.value?.place ?? (a.task.area.value?.geojson ? hash(a.task.area.value.geojson) : undefined),
     in: Object.fromEntries(Object.entries(step.inputs).map(([port, ref]) => [port, ref.startsWith('step:') ? `${a.stepKeys.get(ref.slice(5).split('.')[0])}.${ref.split('.').pop()}` : ref.startsWith('card:') ? `${ref}#${getCard(cardIdOf(ref)!)?.version}` : ref])),
     // The uncertainty note carries the run's assumptions; they are part of its identity.
     extra: a.skill === 'uncertainty-note' ? [a.plan.assumptions, a.task.area.status, a.task.params.value] : undefined,
@@ -96,10 +101,17 @@ function stepKey(a: { card: GeoCard; step: Plan['steps'][number]; bbox: number[]
  * area and period) and will be reused, so a re-planned task does not start from the beginning.
  */
 export function reusePreview(plan: Plan, task: TaskSpec, meta: { projectId?: string } = {}): { step: string; runId: string; at: string }[] {
+  return reuseCount(plan, task, meta).reuse;
+}
+/**
+ * The reused steps and how many steps the run has in all. A step the plan repeats (once per period, per place) is
+ * one step of the plan and several of the run, so "n of total" is counted over the run's steps.
+ */
+export function reuseCount(plan: Plan, task: TaskSpec, meta: { projectId?: string } = {}): { reuse: { step: string; runId: string; at: string }[]; total: number } {
   try {
     const { report, flat } = validateDetailed(plan, validationContext(task));
     const order = report.ok ? topoOrder(flat) : null;
-    if (!order) return [];
+    if (!order) return { reuse: [], total: plan.steps.length };
     const mover = createMover({ projectId: meta.projectId });
     const bbox = (task.area.value?.bbox as number[] | undefined) ?? STUDY_AREA.bbox;
     const stepKeys = new Map<string, string>();
@@ -114,8 +126,8 @@ export function reusePreview(plan: Plan, task: TaskSpec, meta: { projectId?: str
       const hit = place.hold ? null : cacheGet(key);
       if (hit) out.push({ step: step.id, runId: hit.runId, at: hit.at });
     }
-    return out;
-  } catch { return []; }
+    return { reuse: out, total: order.length };
+  } catch { return { reuse: [], total: plan.steps.length }; }
 }
 
 export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: string; projectId?: string } = {}, opts: ExecOpts = {}): Promise<Run> {
@@ -134,10 +146,19 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
   for (const s of flat.steps) {
     const ids = [s.cardId, ...Object.values(s.inputs).filter((r) => r.startsWith('card:')).map((r) => cardIdOf(r)!)];
     // …unless the owner lets that computer take part in this project for now. A guest node answers for its project only.
-    const foreign = ids.find((id) => { const c = getCard(id); const o = privateOwner(c); return (o && o !== meta.userId && lentTo(c) !== meta.projectId) || (guestOf(c) && (guestOf(c)!.project !== meta.projectId || Date.parse(guestOf(c)!.until) <= Date.now())); });
-    if (!foreign) continue;
+    /** Why this run may not use a card: it is somebody's private data, a guest's that left, or a node's that is not admitted. */
+    const refused = (id: string): { check: string; detail: string; error: string } | null => {
+      const c = getCard(id);
+      const o = privateOwner(c), g = guestOf(c), com = communityOf(c);
+      if (o && o !== meta.userId && lentTo(c) !== meta.projectId) return { check: 'private-data', detail: `${id} is private to its owner's local workspace`, error: `${id} is private data from another member's local workspace: only its owner can run steps that read it (ask them to run this part, to let their computer take part in this project, or to share the result)` };
+      if (g && (g.project !== meta.projectId || Date.parse(g.until) <= Date.now())) return { check: 'guest-node', detail: `${id} comes from a guest node that is not taking part in this project (any more)`, error: `${id} is served by the guest node ${g.node}, which is not taking part in this project (its stay may have ended): add the node again under Project & team → Workspaces, or plan again without it` };
+      if (com && com.state !== 'public' && com.owner !== meta.userId) return { check: 'node-not-admitted', detail: `${id} is on the GeoNode ${com.node}, which is not admitted to the network`, error: `${id} is served by the GeoNode ${com.node}, which is not admitted to the network (yet, or any more): until it is, only its owner can run with what it offers. Plan again without it, or ask its owner to run this part.` };
+      return null;
+    };
+    const no = ids.map(refused).find(Boolean);
+    if (!no) continue;
     const now = new Date().toISOString();
-    run.evidence.push({ stepId: s.id, cardId: s.cardId, version: getCard(s.cardId)?.version ?? '?', nodeId: 'geoharness', status: 'failed', startedAt: now, finishedAt: now, checks: [{ name: guestOf(getCard(foreign)) ? 'guest-node' : 'private-data', ok: false, detail: guestOf(getCard(foreign)) ? `${foreign} comes from a guest node that is not taking part in this project (any more)` : `${foreign} is private to its owner's local workspace` }], outputs: {}, assumptions: [], simulated: false, error: guestOf(getCard(foreign)) ? `${foreign} is served by the guest node ${guestOf(getCard(foreign))!.node}, which is not taking part in this project (its stay may have ended): add the node again under Project & team → Workspaces, or plan again without it` : `${foreign} is private data from another member's local workspace: only its owner can run steps that read it (ask them to run this part, to let their computer take part in this project, or to share the result)` });
+    run.evidence.push({ stepId: s.id, cardId: s.cardId, version: getCard(s.cardId)?.version ?? '?', nodeId: 'geoharness', status: 'failed', startedAt: now, finishedAt: now, checks: [{ name: no.check, ok: false, detail: no.detail }], outputs: {}, assumptions: [], simulated: false, error: no.error });
     return finish(run, 'missing_resource');
   }
 
@@ -154,6 +175,24 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
       places.set(s.id, p);
     }
     return p;
+  };
+  // What may be sent to somebody else's node: only what everyone may read anyway. A step that reads an upload, a
+  // project's own data, a guest's or a workspace's file (or anything made from them) never leaves the platform's
+  // nodes for a third party's; the requester's own node may still take it.
+  const forAll = (c?: GeoCard) => !!c && c.status === 'public' && c.source !== 'local' && !c.invocable?.binding.uri.startsWith('upload:')
+    && !guestOf(c) && !workspaceOf(c) && (communityOf(c)?.state ?? 'public') === 'public';
+  const publicReads = new Map<string, boolean>();
+  const publicOnly = (step: Plan['steps'][number]): boolean => {
+    const known = publicReads.get(step.id);
+    if (known !== undefined) return known;
+    publicReads.set(step.id, false);
+    const ok = Object.values(step.inputs).every((ref) => {
+      if (ref.startsWith('card:')) return forAll(getCard(cardIdOf(ref)!));
+      if (ref.startsWith('step:')) { const src = byId.get(ref.slice(5).split('.')[0]); return !!src && publicOnly(src); }
+      return true;
+    });
+    publicReads.set(step.id, ok);
+    return ok;
   };
   const values = new Map<string, Value>();
   const assumptions = [...plan.assumptions];
@@ -211,7 +250,7 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
       // Cached values are keyed by port; older entries by "<their step id>.<port>". Either way, re-key to this step.
       for (const [k, v] of Object.entries(hit.values)) values.set(`${step.id}.${k.split('.').pop()}`, v);
       Object.assign(ev, hit.ev, { cachedFrom: hit.runId, finishedAt: new Date().toISOString() });
-      ev.checks = [...ev.checks.filter((c) => !c.name.startsWith('cache') && !['retry', 'job', 'transfer'].includes(c.name)), { name: 'cache.hit', ok: true, detail: `reused from ${hit.runId} (${hit.at.slice(0, 16).replace('T', ' ')})` }];
+      ev.checks = [...ev.checks.filter((c) => !c.name.startsWith('cache') && !['retry', 'job', 'transfer', 'replica', 'failover'].includes(c.name)), { name: 'cache.hit', ok: true, detail: `reused from ${hit.runId} (${hit.at.slice(0, 16).replace('T', ' ')})` }];
       if (target?.skill === 'uncertainty-note') ev.assumptions = assumptions;
       run.evidence.push(ev);
       settled.get(step.id)!.r();
@@ -235,7 +274,7 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
     settled.get(step.id)!.r();
     if (ev.status === 'ok' && cacheable && ![...values].some(([k, v]) => k.startsWith(`${step.id}.`) && v.keptOn)) {
       const mine = Object.fromEntries([...values].filter(([k]) => k.startsWith(`${step.id}.`)).map(([k, v]) => [k.slice(step.id.length + 1), v]));
-      cachePut(key, { runId: run.id, at: new Date().toISOString(), values: mine, ev: { nodeId: ev.nodeId, checks: ev.checks.filter((c) => !['retry', 'job', 'transfer'].includes(c.name) && !c.name.startsWith('movement.')), outputs: ev.outputs, assumptions: ev.assumptions } });
+      cachePut(key, { runId: run.id, at: new Date().toISOString(), values: mine, ev: { nodeId: ev.nodeId, checks: ev.checks.filter((c) => !['retry', 'job', 'transfer', 'replica', 'failover'].includes(c.name) && !c.name.startsWith('movement.')), outputs: ev.outputs, assumptions: ev.assumptions } });
     }
     progress({ done: run.evidence.length, stepId: step.id, cardId: card.id, phase: 'step', status: ev.status });
     return ev.status === 'ok' ? 'ok' : 'failed';
@@ -253,7 +292,7 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
         const ws = place.inPlace[port] ? workspaceOf(getCard(cr.id)) : undefined;
         // A file that is read where it is: the node resolves the reference itself, nothing is read out of it here.
         if (ws && PRIVATE_NODES.has(target.node)) one[port] = { local: ws.resource, card: cr.id, kind: ws.kind, keptOn: target.node, semantic: getCard(cr.id)!.invocable!.outputs[0].semantic, summary: `${ws.path ?? ws.resource} (read in place on ${target.node})` };
-        else one[port] = await readData(cr, task, bbox, run.id, dataCache, ev, signal, place.inPlace[port] ? target.node : undefined);
+        else one[port] = await readData(cr, task, bbox, run.id, dataCache, ev, signal, place.inPlace[port] ? target.node : undefined, reachKm(card, step, port));
       } else {
         const v = values.get(ref.slice(5));
         if (!v) throw new Error(`no value for ${ref}`);
@@ -300,15 +339,48 @@ export async function executePlan(plan: Plan, task: TaskSpec, meta: { userId?: s
       if (!params.headline && String(task.goal.value ?? '').startsWith('indicator.')) params.headline = 'These values are estimates from open global datasets, not official statistics.';
       params.assumptions = assumptions;
       params.caveats = caveats(flat);
+      // The area has a boundary of its own and the plan reads gridded data: a node that can, cuts it to that boundary
+      // (its read then carries the check clip.outline). Said from the plan, not from the evidence: this note may be
+      // written while the reads are still running.
+      const gridded = flat.steps.flatMap((x) => Object.values(x.inputs)).some((r) => r.startsWith('card:') && getCard(cardIdOf(r)!)?.invocable?.outputs[0]?.kind === 'raster');
+      if (gridded && (task.area.value?.place || task.area.value?.geojson)) {
+        params.caveats = [...(params.caveats as string[]), `Gridded data are cut to the boundary of ${task.area.value?.name ?? 'the study area'} where the data node supports it (the read then carries the check "clip.outline"): areas, shares and means cover what lies inside the boundary, not its bounding box. Cells the boundary crosses are kept whole; statistics by zone count only the part of each cell inside the zone.`];
+      }
       ev.assumptions = assumptions;
     }
-    const res = await nodeCall({
-      node: target.node,
-      skill: target.skill,
-      params: { inputs: slim(inputs), params, bbox, out_dir: `${runDir}/${step.id}`, ...(place.release ? { _release: true } : {}) },
-      requestId: `${run.id}.${step.id}`,
-      keep,
-    }, card, ev, signal);
+    // A step whose inputs are all free to move may run on another node that carries the same operator: the requester's
+    // own node first, or an admitted community node when the operator's node is down or full (server/community.ts).
+    const free = place.node === place.planned && !place.hold && !place.release && !Object.keys(place.inPlace).length && target.node !== OGE.id
+      && !Object.values(one).some((v) => v.keptOn || v.local) && !place.moves.some((mv) => mv.basis === 'grant' || mv.basis === 'same_domain');
+    const routed = free ? routeStep(target.node, target.skill, { userId: meta.userId, enabled: state.settings.planning.replicas !== false && publicOnly(step) }) : { node: target.node, alternates: [] as string[] };
+    const order = [routed.node, ...routed.alternates];
+    let res!: ExecuteResult, ran = order[0], failedOver = false;
+    for (let i = 0; ; i++) {
+      ran = order[i];
+      try {
+        res = await nodeCall({
+          node: ran,
+          skill: target.skill,
+          params: { inputs: slim(inputs), params, bbox, out_dir: `${runDir}/${step.id}`, ...(place.release ? { _release: true } : {}) },
+          requestId: ran === target.node ? `${run.id}.${step.id}` : `${run.id}.${step.id}.${ran}`,
+          keep,
+        }, card, ev, signal);
+        break;
+      } catch (e) {
+        const next = order[i + 1];
+        // Only a node that does not answer is replaced: a request the node refused would be refused anywhere.
+        if (!next || classify(e) !== 'transient' || signal?.aborted) throw e;
+        failedOver = true;
+        ev.checks.push({ name: 'failover', ok: true, detail: `${ran} did not answer (${(e as Error).message.slice(0, 140)}); ${next} carries the same operator and took the step` });
+      }
+    }
+    if (ran !== target.node) {
+      const why = failedOver ? 'failover' : routed.why ?? 'failover';
+      ev.replica = { home: target.node, why };
+      ev.movement = { ...ev.movement, moves: (ev.movement?.moves ?? []).map((mv) => (mv.to === target.node ? { ...mv, to: ran } : mv)) };
+      const because = { own: 'it is your own node and takes your work first', offline: `${target.node} is offline`, busy: `${target.node} had no free slot`, failover: `${target.node} did not answer` }[why];
+      ev.checks.push({ name: 'replica', ok: true, detail: `ran on ${ran} instead of ${target.node}: ${because}. ${ran} carries ${target.skill} with the platform's operator library (${libraryVersion()}); every input of this step is free to move, so its copies were sent there` });
+    }
     ev.nodeId = res.nodeId;
     ev.checks.push(...res.checks);
     // Kept: the node holds the files; here there is a reference and a one-line summary, no preview and no download.
@@ -632,19 +704,39 @@ function readPeriod(ref: CardRef, card: GeoCard, task: TaskSpec): { start: strin
   return task.time.status === 'explicit' && endInside ? { start: time.start, end: time.end } : undefined;
 }
 
+/**
+ * How far beyond the task's area one input of a step is read, in km (0: not at all). A step that measures nearness
+ * says so on its card (extensions.reach = { input, km }): the epicentre of an earthquake 30 km off the coast lies
+ * outside the country's outline, and the people near it are near it all the same.
+ */
+export function reachKm(card: GeoCard, step: { params?: Record<string, unknown> }, port: string): number {
+  const r = card.extensions?.reach as { input?: string; km?: string | number } | undefined;
+  if (!r || r.input !== port) return 0;
+  const v = typeof r.km === 'number' ? r.km : Number(step.params?.[String(r.km)] ?? card.invocable?.params.find((p) => p.name === r.km)?.default);
+  return Number.isFinite(v) && v > 0 ? Math.min(v, 500) : 0;
+}
+
+/** A bounding box grown by a distance on every side (degrees of longitude shrink with latitude). */
+export function widen(bbox: number[], km: number): number[] {
+  const [w, s, e, n] = bbox;
+  const dy = km / 111.32, dx = km / (111.32 * Math.max(0.2, Math.cos(((s + n) / 2) * Math.PI / 180)));
+  const r = (x: number) => Math.round(x * 1e5) / 1e5;
+  return [r(Math.max(-180, w - dx)), r(Math.max(-90, s - dy)), r(Math.min(180, e + dx)), r(Math.min(90, n + dy))];
+}
+
 /** Reads of the same card (and period) within a run share one request, even when two steps ask at once. */
-function readData(ref: CardRef, task: TaskSpec, bbox: number[], runId: string, cache: Map<string, Promise<Value>>, ev: Evidence, signal?: AbortSignal, keepOn?: string): Promise<Value> {
-  const key = `${ref.period ? `${ref.id}@${formatPeriod(ref.period)}` : ref.id}${keepOn ? `|kept:${keepOn}` : ''}`;
+function readData(ref: CardRef, task: TaskSpec, bbox: number[], runId: string, cache: Map<string, Promise<Value>>, ev: Evidence, signal?: AbortSignal, keepOn?: string, reach = 0): Promise<Value> {
+  const key = `${ref.period ? `${ref.id}@${formatPeriod(ref.period)}` : ref.id}${keepOn ? `|kept:${keepOn}` : ''}${reach ? `|reach:${reach}` : ''}`;
   let p = cache.get(key);
   if (!p) {
-    p = readDataOnce(ref, task, bbox, runId, ev, signal, keepOn);
+    p = readDataOnce(ref, task, reach ? widen(bbox, reach) : bbox, runId, ev, signal, keepOn, reach);
     cache.set(key, p);
     p.catch(() => cache.delete(key));
   }
   return p;
 }
 
-async function readDataOnce(ref: CardRef, task: TaskSpec, bbox: number[], runId: string, ev: Evidence, signal?: AbortSignal, keepOn?: string): Promise<Value> {
+async function readDataOnce(ref: CardRef, task: TaskSpec, bbox: number[], runId: string, ev: Evidence, signal?: AbortSignal, keepOn?: string, reach = 0): Promise<Value> {
   const cardId = ref.id;
   const card = getCard(cardId);
   // Data the user uploaded: read here (no node holds it), clipped to the request area.
@@ -683,15 +775,19 @@ async function readDataOnce(ref: CardRef, task: TaskSpec, bbox: number[], runId:
     spatial: requestSpatial(bbox, card.invocable!.outputs[0].crs),
     ...(period ? { temporal: period } : {}),
     // What the task asks of the data itself (the cell size of imagery) goes with the read.
-    params: { ...(task.area.value?.place ? { place: task.area.value.place } : {}), ...(Number(task.params.value?.resolution_m) > 0 ? { resolution_m: Number(task.params.value!.resolution_m) } : {}) },
-    requestId: `${runId}.read.${sdkId(cardId)}${ref.period ? `.${formatPeriod(ref.period)}` : ''}${Number(task.params.value?.resolution_m) > 0 ? `.r${task.params.value!.resolution_m}` : ''}`,
+    // The place's outline goes with the read: vectors are filtered to it and rasters are cut to it (cells outside it
+    // are no-data), so maps and every later figure are about the area itself, not its bounding box.
+    // A read that reaches beyond the area is not cut to the place's outline: what lies just outside is the point of it.
+    // The area's own boundary (a polygon, or a closed line, sent with the task) is used the same way: `clip`.
+    params: { ...(task.area.value?.place && !reach ? { place: task.area.value.place, ...(task.area.value.name ? { place_name: task.area.value.name } : {}) } : {}), ...(task.area.value?.geojson && !reach ? { clip: task.area.value.geojson } : {}), ...(Number(task.params.value?.resolution_m) > 0 ? { resolution_m: Number(task.params.value!.resolution_m) } : {}) },
+    requestId: `${runId}.read.${sdkId(cardId)}${ref.period ? `.${formatPeriod(ref.period)}` : ''}${Number(task.params.value?.resolution_m) > 0 ? `.r${task.params.value!.resolution_m}` : ''}${reach ? `.w${reach}` : ''}`,
     // Restricted data read for a step on its own node: the file is not fetched, the step gets its path there.
     keep: !!keepOn && keepOn === target.node,
   }, card, ev, signal);
   let v = Object.values(res.outputs)[0];
   if (keepOn && keepOn === target.node) v = { path: v.path, kind: v.kind, crs: v.crs, summary: v.summary, keptOn: res.nodeId } as Value;
   const when = period ? ` for ${period.start.slice(0, 10)}–${period.end.slice(0, 10)} (bbox + period gated)` : ref.period === 'latest' ? ' latest available (bbox gated)' : ' (bbox gated)';
-  ev.checks.push({ name: `read:${cardId}`, ok: true, detail: `${v.summary} — served by ${res.nodeId}${when}` });
+  ev.checks.push({ name: `read:${cardId}`, ok: true, detail: `${v.summary} — served by ${res.nodeId}${when}${reach ? `; read for the area widened by ${reach} km on every side and not cut to the place's outline, so that what lies just outside still counts` : ''}` });
   // The node's own checks (partial coverage, coarsened resolution, …) belong to the run's evidence.
   for (const c of res.checks ?? []) ev.checks.push({ name: c.name, ok: c.ok, ...(c.detail ? { detail: c.detail } : {}) });
   if (!v.keptOn) ev.checks.push(...plausibility(card, res.outputs, cardId));
@@ -802,7 +898,7 @@ function tablePreview(x: unknown): { columns: string[]; rows: unknown[][] } | un
 function output(nodeId: string, runId: string, stepId: string, port: string, v: SkillValue): Evidence['outputs'][string] {
   const raster = v.preview?.raster;
   return {
-    table: v.table as never,
+    table: asTable(v.table),
     chart: v.chart as never,
     uri: `geonode://${nodeId}/runs/${runId}/${stepId}/${port}`,
     summary: v.summary ?? '',
@@ -874,7 +970,9 @@ function autoAcceptance(task: TaskSpec, run: Run): Record<string, boolean> {
   const checks = run.evidence.flatMap((e) => e.checks);
   for (const c of task.acceptance) {
     const [kind, arg] = (c.check ?? '').split(':');
-    if (kind === 'output') res[c.id] = [...produced].some((p) => (arg === 'cartography.map' ? p.includes('choropleth') : arg === 'cartography.image' ? p.includes('raster-map') : arg === 'cartography.features' ? p.includes('feature-map') : arg === 'report.uncertainty' ? p.includes('uncertainty') : false));
+    if (kind === 'output') res[c.id] = [...produced].some((p) => (arg === 'cartography.map' ? p.includes('choropleth') : arg === 'cartography.image' ? p.includes('raster-map') : arg === 'cartography.features' ? p.includes('feature-map') : arg === 'report.uncertainty' ? p.includes('uncertainty') : false))
+      // Any other result named by its meaning (a water extent, a class raster): a step that succeeded made it.
+      || run.evidence.some((e) => e.status === 'ok' && (getCard(e.cardId)?.invocable?.outputs ?? []).some((o) => o.semantic === arg && !!e.outputs[o.name]));
     else if (kind === 'semantic') res[c.id] = run.evidence.some((e) => getCard(e.cardId)?.composable?.outputSemantics === arg);
     else if (kind === 'ratio.bounded') res[c.id] = checks.some((x) => x.name === 'ratio.bounded') && checks.every((x) => x.name !== 'ratio.bounded' || x.ok);
     else if (kind === 'valueKind') res[c.id] = checks.some((x) => x.name === 'mass.conserved' && x.ok);

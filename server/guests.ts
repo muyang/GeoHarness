@@ -3,8 +3,9 @@ import { homedir } from 'node:os';
 import { join as pathJoin } from 'node:path';
 import { GeoCard as GeoCardSchema, type GeoCard } from '../shared/schema/index.ts';
 import { CARDS } from './seed.ts';
-import { GUEST_NODES, PEERS, PRIVATE_NODES, geonexus } from './sdk/geonexus.ts';
+import { COMMUNITY_NODES, GUEST_NODES, PEERS, PRIVATE_NODES, geonexus } from './sdk/geonexus.ts';
 import { save, state, type User } from './store.ts';
+import { nodeFetch } from './sdk/transport.ts';
 
 /**
  * Guest GeoNodes: any node that speaks GeoMCP (a third party's server, a laptop running the GeoNexus-SDK) can take
@@ -44,7 +45,7 @@ function setKey(id: string, key: string | null) {
 
 const cut = (s: unknown, n = 160) => String(s ?? '').replace(/\s+/g, ' ').slice(0, n);
 async function post(url: string, key: string | undefined, method: string, params: unknown, timeoutMs = 8000) {
-  const res = await fetch(`${url}/geomcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'X-API-Key': key } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 'gh-guest', method, params }), signal: AbortSignal.timeout(timeoutMs) });
+  const res = await nodeFetch(url, '/geomcp', { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'X-API-Key': key } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 'gh-guest', method, params }), timeoutMs });
   const body = await res.json().catch(() => null) as { jsonrpc?: string; result?: Record<string, unknown>; error?: { code?: number; message?: string } } | null;
   return { status: res.status, body };
 }
@@ -52,6 +53,7 @@ async function post(url: string, key: string | undefined, method: string, params
 function taken(id: string, url: string): string | null {
   if (!/^[A-Za-z0-9][\w.-]{1,62}$/.test(id)) return `"${cut(id, 40)}" is not a usable node id (letters, digits, . _ -)`;
   if (id === 'geoharness' || PRIVATE_NODES.has(id) || /^local-/.test(id)) return `${id} is the id of a GeoHarness node or of somebody's computer`;
+  if (COMMUNITY_NODES.has(id)) return `${id} is a community GeoNode of this platform (its owner connects it from Account → Contributions)`;
   if (PEERS.some((p) => p.id === id && p.url !== url)) return `${id} is a peer of this platform at another address`;
   if (PEERS.some((p) => p.id === id)) return `${id} is already a peer of this platform; its cards are in every project`;
   if (state.nodes.some((n) => n.id === id) || geonexus.listNodes().some((n) => n.id === id)) return `${id} is a node of this platform`;
@@ -59,15 +61,18 @@ function taken(id: string, url: string): string | null {
 }
 
 export interface Checked { node: string | null; checks: GuestCheck[]; ok: boolean; cards: GeoCard[]; rejected: string[]; skills: string[] }
-/** Does the node at `url` keep the protocol? Nothing is admitted here; `join` runs this and then admits. */
-export async function check(url: string, key?: string): Promise<Checked> {
+/**
+ * Does the node at `url` keep the protocol? Nothing is admitted here; `join` runs this and then admits.
+ * `expect`: the id the node must call itself (a community node its owner registered under that id).
+ */
+export async function check(url: string, key?: string, opts: { expect?: string } = {}): Promise<Checked> {
   const checks: GuestCheck[] = [];
   const add = (name: GuestCheck['name'], ok: boolean, detail: string, required = true) => { checks.push({ name, ok, required, detail }); return ok; };
   const done = (node: string | null, cards: GeoCard[] = [], rejected: string[] = [], skills: string[] = []): Checked => ({ node, checks, ok: checks.every((c) => c.ok || !c.required), cards, rejected, skills });
 
   let health: { status?: string; node?: string; version?: string; sdk_version?: string } | null = null;
   try {
-    const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5000) });
+    const r = await nodeFetch(url, '/health', { timeoutMs: 5000 });
     health = await r.json().catch(() => null);
     add('health', r.ok && health?.status === 'ok', r.ok && health?.status === 'ok' ? `answers ok${health.version ?? health.sdk_version ? ` (version ${cut(health.version ?? health.sdk_version, 20)})` : ''}` : `GET /health answered HTTP ${r.status}${health ? ` with status "${cut(health.status, 30)}"` : ', not JSON'}`);
   } catch (e) {
@@ -90,7 +95,9 @@ export async function check(url: string, key?: string): Promise<Checked> {
   const skills = (Array.isArray(desc?.skills) ? desc!.skills as { name?: string }[] : []).map((s) => String(s?.name ?? '')).filter(Boolean).slice(0, 500);
   add('describe', skills.length > 0, skills.length ? `geo.describe lists ${skills.length} skills` : 'geo.describe lists no skills');
   const node = String(desc?.node_id ?? desc?.node ?? health?.node ?? '');
-  const clash = node ? taken(node, url) : 'the node does not say its id (geo.describe node_id, or /health node)';
+  const clash = !node ? 'the node does not say its id (geo.describe node_id, or /health node)'
+    : opts.expect ? (node === opts.expect ? null : `the node calls itself ${cut(node, 40)}, but it is registered here as ${opts.expect}: start it with that id`)
+      : taken(node, url);
   add('identity', !clash, clash ?? `calls itself ${node}`);
   add('jobs', skills.includes('job.status'), skills.includes('job.status') ? 'runs long calls as jobs (job.status)' : 'no job.status: a long call holds its connection open', false);
   if (!skills.includes('catalog.cards')) { add('catalog', false, 'no catalog.cards skill: the node does not say what it offers as GeoCards'); return done(node || null, [], [], skills); }
@@ -109,7 +116,7 @@ export async function check(url: string, key?: string): Promise<Checked> {
       if (!p.success) { rejected.push(`${cid}: ${p.error.issues[0]?.path.join('.')} ${cut(p.error.issues[0]?.message, 80)}`); continue; }
       const c = p.data as GeoCard;
       if (!c.invocable?.binding.uri.startsWith(`geomcp://${node}/`)) { rejected.push(`${cid}: bound to another node`); continue; }
-      const mine = (x: GeoCard) => (x.extensions as { guest?: { node?: string } } | undefined)?.guest?.node === node;
+      const mine = (x: GeoCard) => { const e = x.extensions as { guest?: { node?: string }; community?: { node?: string } } | undefined; return e?.guest?.node === node || e?.community?.node === node; };
       if (CARDS.some((x) => x.id === c.id && !mine(x)) || state.userCards.some((x) => x.id === c.id)) { rejected.push(`${cid}: a card with this id exists already`); continue; }
       cards.push(c);
     }

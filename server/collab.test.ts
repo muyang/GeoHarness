@@ -8,6 +8,7 @@ import type { GeoCard, Plan, Run } from '../shared/schema/index.ts';
 import { merge3 } from './collab.ts';
 import { checkCompute, limitsOf, PLANS } from './plans.ts';
 import { toSdkGeoCard } from './publish.ts';
+import { runFigures } from './report-figures.ts';
 import { buildReport, nodeKind, reportHtml, reportMarkdown } from './report.ts';
 import { bindingTarget } from './sdk/geonexus.ts';
 import { allCards, canSee, privateOwner } from './store.ts';
@@ -121,6 +122,40 @@ test('an exported report carries the Story panel: story, figures (map, ranking) 
   assert.match(html, /<td class="num">3<\/td>/);
   // Citations and cards do not need the figures.
   assert.equal(buildReport([{ run: mapped }], { plans }).results[0].figures, undefined);
+  // The map says where it is and how to read it: north arrow, scale bar, coordinates and a legend.
+  assert.match(f.figures[0].svg, />N<\/text>/);
+  assert.match(f.figures[0].svg, /\d+ k?m<\/text>/);
+  assert.match(f.figures[0].svg, /°E<\/text>.*°N<\/text>/s);
+  assert.match(f.figures[0].svg, /linearGradient/);
+});
+
+test('the report maps every layer a run made: the picture of a grid, features without values, the area boundary', () => {
+  const sq = (x: number) => ({ type: 'Polygon', coordinates: [[[114 + x, 30], [114.1 + x, 30], [114.1 + x, 30.1], [114 + x, 30.1], [114 + x, 30]]] });
+  const r2 = structuredClone(run);
+  r2.evidence[0].cardId = 'gc:operator/zonal-stats';
+  (r2.evidence[0].outputs.map as { geojson: { features: { geometry?: unknown }[] } }).geojson.features.forEach((x, i) => { x.geometry = sq(i * 0.1); });
+  const extra = structuredClone(r2.evidence[0]);
+  extra.stepId = 'px'; extra.cardId = 'gc:operator/water-extent';
+  extra.outputs = {
+    extent: { ...structuredClone(Object.values(r2.evidence[0].outputs)[0]), geojson: undefined, raster: { url: '/api/files/runs/x/px/image.png', coordinates: [[114, 30.1], [114.3, 30.1], [114.3, 30], [114, 30]] },
+      style: { title: 'Water', classes: [{ value: 1, label: 'water', color: '#2563eb' }] } },
+    stops: { ...structuredClone(Object.values(r2.evidence[0].outputs)[0]), geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [114.05, 30.05] } }, { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [114.15, 30.05] } }] } },
+  } as never;
+  r2.evidence.push(extra);
+  const outline = { geojson: { type: 'Polygon', coordinates: [[[114, 30], [114.3, 30], [114.3, 30.1], [114, 30.1], [114, 30]]] }, name: 'Testland' };
+  const F = runFigures(r2, plans.get(r2.planId) ?? null, { outline, image: (u) => u })!;
+  const maps = F.figures.filter((x) => x.kind === 'map');
+  assert.equal(maps.length, 2); // the zones, then the picture
+  for (const m of maps) {
+    assert.equal(m.svg.match(/<circle [^>]*r="3.2"/g)?.length, 2); // both points on each map
+    assert.match(m.svg, /Study area boundary: Testland/);
+    assert.match(m.svg, />N<\/text>/);
+  }
+  assert.match(maps[1].svg, /<image href="\/api\/files\/runs\/x\/px\/image.png"/);
+  assert.match(maps[1].svg, /Water:<\/text>.*>water<\/text>/s);
+  assert.match(maps[1].svg, /Zone borders \(3\)/);
+  // Without the picture's file nothing is drawn for it, and the rest still is.
+  assert.equal(runFigures(r2, plans.get(r2.planId) ?? null, { outline, image: () => null })!.figures.filter((x) => x.kind === 'map').length, 1);
 });
 
 test('node kinds: platform, third party, local workspace, GeoHarness', () => {

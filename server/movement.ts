@@ -2,8 +2,8 @@ import type { GeoCard, Plan } from '../shared/schema/index.ts';
 import { cardIdOf } from '../shared/ref.ts';
 import { basePort } from '../shared/plan/expand.ts';
 import { topoOrder } from '../shared/validator/contract.ts';
-import { bindingTarget, GUEST_NODES, PEERS, PRIVATE_NODES } from './sdk/geonexus.ts';
-import { getCard, guestOf, newId, save, state } from './store.ts';
+import { bindingTarget, COMMUNITY_NODES, GUEST_NODES, PEERS, PRIVATE_NODES } from './sdk/geonexus.ts';
+import { communityOf, getCard, guestOf, newId, save, state } from './store.ts';
 import { getWorkspace, workspaceOf } from './workspaces.ts';
 
 /**
@@ -55,7 +55,7 @@ export function policyOf(card?: GeoCard): MovePolicy {
   return st.movement?.[card.id] ?? 'open';
 }
 /** The owner of a card decides how it moves: the workspace's owner, the uploader, or (for cards nobody owns) an admin. */
-export const policyOwner = (card: GeoCard): string | undefined => workspaceOf(card)?.owner ?? guestOf(card)?.by ?? state.ownership[card.id]?.userId;
+export const policyOwner = (card: GeoCard): string | undefined => workspaceOf(card)?.owner ?? guestOf(card)?.by ?? communityOf(card)?.owner ?? state.ownership[card.id]?.userId;
 export function setCardPolicy(cardId: string, policy: MovePolicy) {
   st.movement = { ...(st.movement ?? {}) };
   if (policy === 'open') delete st.movement[cardId]; else st.movement[cardId] = policy;
@@ -67,11 +67,13 @@ export function setCardPolicy(cardId: string, policy: MovePolicy) {
 export const homeOf = (card?: GeoCard): string => (card && bindingTarget(card)?.node) || HUB;
 export function domainOf(node: string): string {
   if (PRIVATE_NODES.has(node) || /^local-[a-z0-9]+$/.test(node)) return `local:${node}`;
-  if (PEERS.some((p) => p.id === node) || GUEST_NODES.has(node) || state.nodes.some((n) => n.id === node && n.role !== 'owner')) return `peer:${node}`;
+  if (PEERS.some((p) => p.id === node) || GUEST_NODES.has(node) || COMMUNITY_NODES.has(node) || state.nodes.some((n) => n.id === node && n.role !== 'owner')) return `peer:${node}`;
   return 'platform';
 }
-/** Can a node other than the operator's own run this skill? Local workspace nodes say which skills they carry. */
+/** Can a node other than the operator's own run this skill? Local workspace nodes and community nodes say which skills they carry. */
 export function canRun(node: string, skill: string): boolean {
+  const community = COMMUNITY_NODES.get(node);
+  if (community) return community.ok && community.carries.has(skill);
   const own = PRIVATE_NODES.get(node);
   if (!own) return false;
   const ws = getWorkspace(own.workspaceId);
@@ -188,7 +190,8 @@ export function createMover(opts: { projectId?: string } = {}) {
         const g = pol === 'ask' ? grantFor(s, N, opts.projectId) : undefined;
         if (g) { usedGrants.add(g.id); moves.push({ step: step.id, what: r.what, label: label(s), cardId: s, from: r.home, to: N, policy: pol, basis: 'grant', grant: g.id }); continue; }
         const cannot = r.home !== T && !canRun(r.home, skill)
-          ? (PRIVATE_NODES.has(r.home) ? `${r.home} cannot run ${skill || step.cardId} (restart its connector with the operators, or it is offline)` : `${r.home} does not offer ${skill || step.cardId}`)
+          ? (PRIVATE_NODES.has(r.home) ? `${r.home} cannot run ${skill || step.cardId} (restart its connector with the operators, or it is offline)`
+            : COMMUNITY_NODES.has(r.home) ? `${r.home} does not carry ${skill || step.cardId} (start the node with --carry so the platform's operators run where its data is, or it is offline)` : `${r.home} does not offer ${skill || step.cardId}`)
           : `this step also needs data that may not leave ${[...new Set(restricted.map((x) => x.home))].filter((h) => h !== r.home).join(', ') || 'another node'}`;
         needs.push({ step: step.id, cardId: s, label: label(s), from: r.home, to: N, policy: pol, status: pol === 'ask' ? 'ask' : 'blocked', kind: 'data', owner: policyOwner(getCard(s)!), why: cannot });
       }

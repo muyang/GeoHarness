@@ -21,7 +21,8 @@
             "succeeded",
             "failed",
             "accepted",
-            "rejected"
+            "rejected",
+            "cancelled"
           ]
         },
         "evidence": {
@@ -44,6 +45,60 @@
           "$ref": "#/$defs/FailureClass"
         },
         "publishedWorkflow": {
+          "type": "string"
+        },
+        "publishedCase": {
+          "type": "string"
+        },
+        "batch": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "rerunOf": {
+          "type": "string"
+        },
+        "resumeOf": {
+          "type": "string"
+        },
+        "timing": {
+          "type": "object",
+          "properties": {
+            "wallMs": {
+              "type": "number"
+            },
+            "workMs": {
+              "type": "number"
+            },
+            "criticalPath": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "criticalMs": {
+              "type": "number"
+            },
+            "parallel": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "wallMs",
+            "workMs",
+            "criticalPath",
+            "criticalMs",
+            "parallel"
+          ]
+        },
+        "userId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "sessionId": {
           "type": "string"
         },
         "createdAt": {
@@ -108,7 +163,108 @@
               "summary": {
                 "type": "string"
               },
-              "geojson": {}
+              "geojson": {},
+              "file": {
+                "type": "string"
+              },
+              "raster": {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "coordinates": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "url",
+                  "coordinates"
+                ]
+              },
+              "style": {},
+              "total": {
+                "type": "number"
+              },
+              "table": {
+                "type": "object",
+                "properties": {
+                  "columns": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "rows": {
+                    "type": "array",
+                    "items": {
+                      "type": "array",
+                      "items": {}
+                    }
+                  }
+                },
+                "required": [
+                  "columns",
+                  "rows"
+                ]
+              },
+              "chart": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "xLabel": {
+                    "type": "string"
+                  },
+                  "yLabel": {
+                    "type": "string"
+                  },
+                  "series": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "y": {
+                          "type": "array",
+                          "items": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "y"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "x",
+                  "series"
+                ]
+              },
+              "keptOn": {
+                "type": "string"
+              }
             },
             "required": [
               "uri",
@@ -127,8 +283,115 @@
           "default": false,
           "type": "boolean"
         },
+        "cachedFrom": {
+          "type": "string"
+        },
+        "replacedBy": {
+          "type": "string"
+        },
+        "standby": {
+          "type": "boolean"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "replica": {
+          "type": "object",
+          "properties": {
+            "home": {
+              "type": "string"
+            },
+            "why": {
+              "type": "string",
+              "enum": [
+                "own",
+                "offline",
+                "busy",
+                "failover"
+              ]
+            }
+          },
+          "required": [
+            "home",
+            "why"
+          ]
+        },
         "error": {
           "type": "string"
+        },
+        "movement": {
+          "type": "object",
+          "properties": {
+            "planned": {
+              "type": "string"
+            },
+            "moves": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "what": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "cardId": {
+                    "type": "string"
+                  },
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  },
+                  "policy": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "ask",
+                      "stay"
+                    ]
+                  },
+                  "basis": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "grant",
+                      "same_domain",
+                      "summary"
+                    ]
+                  },
+                  "grant": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "what",
+                  "label",
+                  "from",
+                  "to",
+                  "policy",
+                  "basis"
+                ]
+              }
+            },
+            "inPlace": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kept": {
+              "type": "boolean"
+            },
+            "needs": {
+              "type": "array",
+              "items": {}
+            }
+          }
         }
       },
       "required": [

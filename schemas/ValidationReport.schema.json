@@ -127,12 +127,21 @@
         "AGGREGATION_INVALID",
         "RESOLUTION_MISMATCH",
         "TEMPORAL_MISMATCH",
+        "PLAN_TOO_LARGE",
+        "AREA_TOO_LARGE",
+        "OUT_OF_COVERAGE",
+        "PARTIAL_COVERAGE",
+        "VALUE_NOT_NUMERIC",
+        "ZONES_DIFFER",
         "PARAM_INVALID",
         "PARAM_MISSING",
         "CARD_UNAVAILABLE",
         "PERMISSION_REQUIRED",
         "OUTPUT_NOT_PRODUCED",
-        "TASK_GAP"
+        "TASK_GAP",
+        "GROUP_INVALID",
+        "FALLBACK_INVALID",
+        "WORKFLOW_INVALID"
       ]
     },
     "EdgeState": {

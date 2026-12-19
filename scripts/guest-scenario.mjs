@@ -109,7 +109,8 @@ try {
   check('with the key it keeps the protocol', c.ok === true && c.node === gid && c.cards === 1, c.checks.map((x) => `${x.ok ? '✓' : '✗'} ${x.name}`).join(' '));
   check('…and nothing was admitted by checking', (await lead.call('/guests')).guests.length === 0);
   const notNode = await lead.refused('/guests', { endpoint: API, hours: 1 });
-  check('an address that is not a GeoNode is refused', notNode.status === 422, notNode.message);
+  // Refused by the network guard (the API's own address: 400) or, for any other address, by the protocol check (422).
+  check('an address that is not a GeoNode is refused', [400, 422].includes(notNode.status), `${notNode.status}: ${notNode.message}`);
   const mine = other.project;
   other.project = lead.project;
   const intruder = await other.refused('/guests', { endpoint, key, hours: 1 });

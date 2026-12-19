@@ -41,7 +41,7 @@ export async function publishResult(run: Run, u: User, body: { name?: string; na
   const lin = lineage(run);
   // Inputs under a non-commercial or closed licence pass their terms on.
   const warnings: string[] = [];
-  const restricted = lin.data.filter((d) => /NC|proprietary|not stated|private/i.test(String(d.license ?? 'not stated')));
+  const restricted = lin.data.filter((d) => /(^|[^a-z])NC([^a-z]|$)|non-?commercial|proprietary|not stated|private/i.test(String(d.license ?? 'not stated')));
   if (restricted.length && /^CC0|^CC-BY-4|^CC-BY-SA|^ODbL/.test(lic)) warnings.push(`inputs with restrictive or unknown licences (${restricted.map((d) => `${d.id}: ${d.license ?? 'not stated'}`).join('; ')}) may not allow ${lic}; reviewers will check`);
   const privateInputs = lin.data.filter((d) => (getCard(d.id)?.extensions as { workspace?: unknown } | undefined)?.workspace);
   if (privateInputs.length) warnings.push(`made with private data from a local workspace (${privateInputs.map((d) => d.id).join(', ')}): publishing shares the derived result, not those files`);

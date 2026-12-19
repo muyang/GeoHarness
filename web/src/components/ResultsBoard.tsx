@@ -1,4 +1,5 @@
 import { StepNotes } from './StepNotes.tsx';
+import { asTable } from '../../../shared/table.ts';
 import { Acceptance } from '../pages/workbench/Runs.tsx';
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Evidence, Run, TaskSpec } from '../../../shared/schema/index.ts';
@@ -152,7 +153,7 @@ export function ResultsBoard({ run, task, model, story, fmt, frame, onFrame, lin
           {listed.map(({ e, o }) => (
             <Panel key={e.stepId} title={t('rb.features')} sub={e.stepId}>
               <p className="small rb-note">{o.summary}</p>
-              {o.table && o.table.rows.length > 0 && <DataTable columns={o.table.columns} rows={o.table.rows.slice(0, 50)} total={o.table.rows.length} maxHeight={260} />}
+              {(() => { const tb = asTable(o.table); return tb && tb.rows.length > 0 ? <DataTable columns={tb.columns} rows={tb.rows.slice(0, 50)} total={tb.rows.length} maxHeight={260} /> : null; })()}
               <span className="row small" style={{ gap: 12 }}>
                 {o.file && <a href={o.file} download>{t('rb.geojson')}</a>}
                 <span className="xs muted">{t('rb.featuresHint')}</span>

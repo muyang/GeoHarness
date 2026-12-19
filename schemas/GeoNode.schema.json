@@ -56,6 +56,31 @@
           "items": {
             "type": "string"
           }
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "type": "object",
+          "properties": {
+            "cards": {
+              "type": "number"
+            },
+            "live": {
+              "type": "boolean"
+            },
+            "rejected": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cards",
+            "live",
+            "rejected"
+          ]
+        },
+        "keyed": {
+          "type": "boolean"
         }
       },
       "required": [

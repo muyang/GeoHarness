@@ -14,10 +14,10 @@ import { toggleFavorite, useFavorites } from '../lib/favorites.ts';
 const TYPES: (GeoCardType | 'all')[] = ['all', 'data', 'operator', 'model', 'workflow', 'skill', 'agent', 'knowledge'];
 const THEMES = ['all', 'geospatial', 'environmental', 'social', 'economic'] as const;
 
-export function Marketplace({ initialType }: { initialType?: GeoCardType | 'all' } = {}) {
+export function Marketplace({ initialType, initialQuery }: { initialType?: GeoCardType | 'all'; /** A search to start with, e.g. a GeoNode's id (#/market/all/<query>). */ initialQuery?: string } = {}) {
   const { t, pick, num, lang } = useI18n();
   const kg = useKg();
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialQuery ?? '');
   const [type, setType] = useState<GeoCardType | 'all'>(initialType && TYPES.includes(initialType) ? initialType : 'all');
   const [source, setSource] = useState('all');
   const [level, setLevel] = useState(0);

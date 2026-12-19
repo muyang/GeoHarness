@@ -12,11 +12,13 @@ import { SignIn } from './pages/SignIn.tsx';
 import { Reviews } from './pages/Reviews.tsx';
 import { Knowledge } from './pages/Knowledge.tsx';
 import { ProjectHub } from './pages/Project.tsx';
+import { Account } from './pages/Account.tsx';
+import { Admin } from './pages/Admin.tsx';
 import { refreshSessions } from './lib/sessions.ts';
 import { Icon } from './components/Icon.tsx';
 import { selectProject, signOut, useSession } from './lib/session.ts';
 
-type NavItem = { id: string; key: string; icon: string; reviewer?: boolean };
+type NavItem = { id: string; key: string; icon: string; reviewer?: boolean; admin?: boolean };
 /** Work: one person's analysis (workbench), the team's shared work on it (project & team), and what has run (runs). */
 /** Pages without their own sidebar entry, shown in the breadcrumb under the page they are opened from. */
 const SUB: Record<string, string> = { runs: 'nav.runs', register: 'nav.register' };
@@ -33,6 +35,7 @@ const GROUPS: { key: string; items: NavItem[] }[] = [
   ] },
   { key: 'nav.g.federation', items: [
     { id: 'network', key: 'nav.network', icon: 'network' },
+    { id: 'admin', key: 'nav.admin', icon: 'shield', admin: true },
   ] },
 ];
 
@@ -63,6 +66,7 @@ export function App() {
   if (!session.loaded) return null;
   if (!session.user) return <SignIn firstRun={session.firstRun} />;
   const reviewer = session.user.role === 'reviewer' || session.user.role === 'admin';
+  const admin = session.user.role === 'admin';
   const group = GROUPS.find((g) => g.items.some((i) => i.id === active));
   const item = group?.items.find((i) => i.id === active);
   const toggle = () => { localStorage.setItem('gh.nav', collapsed ? '' : 'collapsed'); setCollapsed(!collapsed); };
@@ -77,7 +81,7 @@ export function App() {
         {GROUPS.map((g) => (
           <div className="navgroup" key={g.key}>
             <span className="gl">{t(g.key)}</span>
-            {g.items.filter((i) => !i.reviewer || reviewer).map((i) => (
+            {g.items.filter((i) => (!i.reviewer || reviewer) && (!i.admin || admin)).map((i) => (
               <a key={i.id} className="nav" href={href(i.id)} aria-current={active === i.id ? 'page' : undefined} title={collapsed ? t(i.key) : undefined}>
                 <Icon name={i.icon} size={17} /><span>{t(i.key)}</span>
               </a>
@@ -103,6 +107,8 @@ export function App() {
           {SUB[page] && <><span className="sep" aria-hidden="true">/</span><b>{t(SUB[page])}</b></>}
           {page === 'card' && <span className="mono xs">{decodeURIComponent(rest.join('/'))}</span>}
           {page === 'project' && rest[0] && <><span className="sep" aria-hidden="true">/</span><span>{t(`hub.tab.${rest[0]}`)}</span></>}
+          {page === 'account' && <><span className="pi" aria-hidden="true"><Icon name="user" size={15} /></span><b>{t('acct.title')}</b><span className="sep" aria-hidden="true">/</span><span>{t(`acct.tab.${rest[0] ?? 'profile'}`)}</span></>}
+          {page === 'admin' && rest[0] && <><span className="sep" aria-hidden="true">/</span><span>{t(`adm.tab.${rest[0]}`)}</span></>}
         </div>
         <div className="grow" />
         <GlobalSearch />
@@ -117,8 +123,11 @@ export function App() {
         <button type="button" className="langbtn" lang={lang === 'en' ? 'zh-CN' : 'en'} title={t('lang.label')} aria-label={t('lang.label')}
           onClick={() => setLang(lang === 'en' ? 'zh-CN' : 'en')}>{lang === 'en' ? '中' : 'EN'}</button>
         <div className="user">
-          <span className="avatar" aria-hidden="true">{session.user.name.slice(0, 1)}</span>
-          <span className="who"><b>{session.user.name}</b><small>{t(`role.${session.user.role}`)}</small></span>
+          <a className="pts" href={href('account', 'membership')} title={t('pt.chip', { level: t(`lvl.${session.user.level ?? 'explorer'}`) })}><Icon name="award" size={14} />{(session.user.points ?? 0).toLocaleString()}</a>
+          <a className="acct" href={href('account')} title={t('acct.title')} aria-current={page === 'account' ? 'page' : undefined}>
+            <span className="avatar" aria-hidden="true">{(session.user.displayName || session.user.name).slice(0, 1)}</span>
+            <span className="who"><b>{session.user.displayName || session.user.name}</b><small>{t(`role.${session.user.role}`)} · {t(`plan.tier.${session.user.plan ?? 'free'}`)}</small></span>
+          </a>
           <button className="iconbtn" onClick={() => void signOut()} aria-label={t('auth.signOut')} title={t('auth.signOut')}><Icon name="logout" /></button>
         </div>
       </header>
@@ -126,7 +135,7 @@ export function App() {
       <main className={`main ${wb ? 'full' : ''}`} key={session.projectId}>
         {wb && <Workbench />}
         
-        {(page === 'market' || page === 'cases') && <Marketplace initialType={page === 'cases' ? 'workflow' : (rest[0] as never)} />}
+        {(page === 'market' || page === 'cases') && <Marketplace key={`${page}/${rest[1] ?? ''}`} initialType={page === 'cases' ? 'workflow' : (rest[0] as never)} initialQuery={page === 'market' ? rest[1] : undefined} />}
         {page === 'card' && <CardDetail id={rest.join('/')} />}
         {page === 'register' && <Register />}
         {page === 'runs' && <Runs id={rest[0] === 'session' ? rest[2] : rest[0]} session={rest[0] === 'session' ? rest[1] : undefined} />}
@@ -134,6 +143,8 @@ export function App() {
         {page === 'reviews' && <Reviews />}
         {page === 'kg' && <Knowledge id={rest[0]} sub={rest[1]} />}
         {page === 'project' && <ProjectHub tab={rest[0]} sub={rest[1]} id={rest[2]} />}
+        {page === 'account' && <Account tab={rest[0]} />}
+        {page === 'admin' && <Admin tab={rest[0]} />}
       </main>
     </div>
   );

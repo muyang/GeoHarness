@@ -1427,3 +1427,9 @@ SKILLS = {
     "two-step-fca": two_step_fca,
     "point-mean": point_mean,
 }
+
+# Raster analysis (extraction, change detection, classification, exposure, proximity, overlay) lives in its own module
+# and joins the same table: one library, one version, carried whole by every node that carries it.
+from . import analysis as _analysis  # noqa: E402
+
+SKILLS.update(getattr(_analysis, "SKILLS", {}))

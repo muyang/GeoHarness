@@ -64,6 +64,27 @@
             "geojson": {},
             "uri": {
               "type": "string"
+            },
+            "raster": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "coordinates": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  }
+                }
+              },
+              "required": [
+                "url",
+                "coordinates"
+              ]
             }
           }
         }
@@ -143,6 +164,23 @@
             },
             "temporal": {
               "$ref": "#/$defs/TimeRange"
+            },
+            "vertical": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "type": "number"
+                },
+                "max": {
+                  "type": "number"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "crs": {
+                  "type": "string"
+                }
+              }
             }
           }
         },
@@ -279,6 +317,36 @@
           "items": {
             "$ref": "#/$defs/Param"
           }
+        },
+        "maxAreaDeg2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "timeoutS": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 3600
+        },
+        "concurrency": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "max": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "max"
+          ]
         }
       },
       "required": [
@@ -332,6 +400,22 @@
         "required": {
           "default": true,
           "type": "boolean"
+        },
+        "many": {
+          "type": "object",
+          "properties": {
+            "min": {
+              "default": 1,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "max": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          }
         },
         "description": {
           "$ref": "#/$defs/LocalizedText"
@@ -677,6 +761,60 @@
             ]
           }
         },
+        "inputs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "to": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "name",
+              "to"
+            ]
+          }
+        },
+        "outputs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "from"
+            ]
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanGroup"
+          }
+        },
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanFallback"
+          }
+        },
         "slots": {
           "default": [],
           "type": "array",
@@ -687,6 +825,78 @@
       },
       "required": [
         "steps"
+      ]
+    },
+    "PlanGroup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "steps": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "over": {
+          "default": "period",
+          "type": "string",
+          "enum": [
+            "period",
+            "param"
+          ]
+        },
+        "values": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "steps",
+        "values"
+      ]
+    },
+    "PlanFallback": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "use": {
+          "type": "string"
+        },
+        "when": {
+          "default": [
+            "failed"
+          ],
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(failed|check:[A-Za-z0-9_.:-]+)$"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "use"
       ]
     }
   },

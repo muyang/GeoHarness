@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import type { GeoCard, GeoNode, LiveState } from '../../shared/schema/index.ts';
 import { allCards, getCard, save, state } from '../store.ts';
 import { NINO } from '../cases/nino.ts';
+import { isHttp, nodeFetch } from './transport.ts';
 
 /**
  * Peers: GeoNexus nodes run by others that this deployment is configured to use, as `id=url,…`
@@ -42,7 +43,13 @@ export const PRIVATE_NODES = new Map<string, { url: string; key?: string; ownerI
  * are never in the registry or the node list; they answer for their project only, and leave when their time is up.
  */
 export const GUEST_NODES = new Map<string, { url: string; key?: string; projectId: string; until: number; lastSeen: number; ok: boolean }>();
-/** The key to send to a node, by its URL: configured peers, then private workspace nodes, then guests. */
+/**
+ * Community nodes: GeoNodes that accounts connect themselves (server/community.ts). They are not in the registry; the
+ * hub checks their health itself. Until a node is admitted its cards are its owner's alone. `carries` are the platform
+ * operators it also runs (the same operator library), so it can take work when the platform's own node is busy or down.
+ */
+export const COMMUNITY_NODES = new Map<string, { url: string; key?: string; ownerId: string; admitted: boolean; ok: boolean; lastSeen: number; carries: Set<string>; concurrency: number }>();
+/** The key to send to a node, by its URL: configured peers, then private workspace nodes, then guests and community nodes. */
 function keyForUrl(url: string): string | undefined {
   const peer = PEERS.find((p) => p.url === url);
   if (peer) return nodeKey(peer.id);
@@ -50,6 +57,7 @@ function keyForUrl(url: string): string | undefined {
   const mine = [...PRIVATE_NODES.values()].filter((n) => n.url === url).sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0))[0];
   if (mine) return mine.key;
   for (const n of GUEST_NODES.values()) if (n.url === url) return n.key;
+  for (const n of COMMUNITY_NODES.values()) if (n.url === url) return n.key;
   return undefined;
 }
 
@@ -176,11 +184,15 @@ class SdkGeonexus implements GeonexusClient {
   }
 
   private async http(url: string, init?: RequestInit & { timeoutMs?: number }) {
-    const res = await fetch(url, {
-      ...init,
-      headers: { 'content-type': 'application/json', ...(this.key ? { 'X-API-Key': this.key } : {}), ...(init?.headers ?? {}) },
-      signal: AbortSignal.timeout(init?.timeoutMs ?? 5000),
-    });
+    // A node without an address of its own (relay://<id>) is reached through its transport, and never gets the registry key.
+    const relayed = isHttp(url) ? null : url.match(/^([a-z][a-z0-9+.-]*:\/\/[^/]+)(\/.*)?$/i);
+    const res = relayed
+      ? await nodeFetch(relayed[1], relayed[2] ?? '/', { method: init?.method, headers: { 'content-type': 'application/json' }, body: typeof init?.body === 'string' ? init.body : undefined, timeoutMs: init?.timeoutMs ?? 5000 })
+      : await fetch(url, {
+        ...init,
+        headers: { 'content-type': 'application/json', ...(this.key ? { 'X-API-Key': this.key } : {}), ...(init?.headers ?? {}) },
+        signal: AbortSignal.timeout(init?.timeoutMs ?? 5000),
+      });
     const text = await res.text();
     const body = text ? JSON.parse(text) : {};
     if (!res.ok) throw new Error(`${init?.method ?? 'GET'} ${url} → ${res.status}: ${typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail ?? body)}`);
@@ -192,6 +204,7 @@ class SdkGeonexus implements GeonexusClient {
     if (peer) return peer.id;
     for (const [id, n] of PRIVATE_NODES) if (n.url === url.replace(/\/$/, '')) return id;
     for (const [id, n] of GUEST_NODES) if (n.url === url.replace(/\/$/, '')) return id;
+    for (const [id, n] of COMMUNITY_NODES) if (n.url === url.replace(/\/$/, '')) return id;
     const known = this.names.get(url);
     if (known) return known;
     try {
@@ -238,11 +251,13 @@ class SdkGeonexus implements GeonexusClient {
   }
 
   private nodeUrl(node: string): string | undefined {
-    if (/^https?:\/\//.test(node)) return node.replace(/\/$/, '');
+    if (/^(https?|relay):\/\//.test(node)) return node.replace(/\/$/, '');
     const own = PRIVATE_NODES.get(node);
     if (own) return own.url;
     const guest = GUEST_NODES.get(node);
     if (guest) return guest.until > Date.now() ? guest.url : undefined;
+    const community = COMMUNITY_NODES.get(node);
+    if (community) return community.url;
     return this.nodes.get(node)?.url ?? state.nodes.find((n) => n.id === node && /^https?:/.test(n.endpoint))?.endpoint ?? PEERS.find((p) => p.id === node)?.url;
   }
 
@@ -325,6 +340,9 @@ class SdkGeonexus implements GeonexusClient {
     // A guest node is live while its stay lasts and its last health check passed.
     const guest = GUEST_NODES.get(target.node);
     if (guest) return { ...base, nodeId: target.node, availability: guest.until > Date.now() && guest.ok ? 'online' : 'offline', permission: 'granted' };
+    // A community node is live while the hub's own health checks of it pass.
+    const community = COMMUNITY_NODES.get(target.node);
+    if (community) return { ...base, nodeId: target.node, availability: community.ok && !nodeDisabled(target.node) ? 'online' : 'offline', permission: 'granted' };
     const n = this.nodes.get(target.node);
     const st = n?.reg.observation?.status;
     if (nodeDisabled(target.node)) return { ...base, nodeId: target.node, availability: 'offline', permission: auth === 'request' ? 'request' : 'granted' };
@@ -362,13 +380,13 @@ class SdkGeonexus implements GeonexusClient {
   private async rpc(url: string, method: string, params: unknown, timeoutMs = 10000) {
     const id = `gh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const key = keyForUrl(url);
-    let res: Response;
+    let res: Awaited<ReturnType<typeof nodeFetch>>;
     try {
-      res = await fetch(`${url}/geomcp`, {
+      res = await nodeFetch(url, '/geomcp', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(key ? { 'X-API-Key': key } : {}) },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-        signal: AbortSignal.timeout(timeoutMs),
+        timeoutMs,
       });
     } catch (e) {
       this.seen.set(url, { ...this.seen.get(url), ok: false, at: Date.now(), error: (e as Error).message });
@@ -449,7 +467,7 @@ class SdkGeonexus implements GeonexusClient {
   /** Copy a result file a node kept on its own host (GET /artifact, with the node's key if it has one). */
   async fetchArtifact(nodeUrl: string, path: string, dest: string): Promise<number> {
     const key = keyForUrl(nodeUrl);
-    const res = await fetch(`${nodeUrl}/artifact?path=${encodeURIComponent(path)}`, { headers: key ? { 'X-API-Key': key } : {}, signal: AbortSignal.timeout(600_000) });
+    const res = await nodeFetch(nodeUrl, `/artifact?path=${encodeURIComponent(path)}`, { headers: key ? { 'X-API-Key': key } : {}, timeoutMs: 600_000 });
     if (!res.ok) throw new GeoMcpError(res.status, `fetching ${path.split('/').pop()} from ${nodeUrl} → HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`);
     const buf = Buffer.from(await res.arrayBuffer());
     mkdirSync(dirname(dest), { recursive: true });

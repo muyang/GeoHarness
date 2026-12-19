@@ -2,15 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../i18n/index.ts';
 import { api } from '../lib/api.ts';
 import { refreshSession, selectProject, useSession, type Project, type ProjectRole } from '../lib/session.ts';
-import { go } from '../lib/router.ts';
+import { go, href } from '../lib/router.ts';
 import { keepCommand, pendingConnect } from '../lib/team.ts';
 import { Icon } from '../components/Icon.tsx';
-import { ConnectCommand, PlanCard, WorkspacesPanel } from '../components/Workspaces.tsx';
+import { ConnectCommand, WorkspacesPanel } from '../components/Workspaces.tsx';
+import { stamp } from '../lib/time';
 
 export type Stats = Record<string, { sessions: number; runs: number; cards: number; lastActive?: string }>;
 
 const ROLES: ProjectRole[] = ['owner', 'editor', 'viewer'];
-const stamp = (iso: string) => iso.slice(0, 16).replace('T', ' ');
 
 /** A few members as initials, the rest as a count. */
 export function Avatars({ p, max = 5 }: { p: Project; max?: number }) {
@@ -67,9 +67,8 @@ export function WorkspacesTab({ p, onError }: { p: Project; onError: (m: string)
     <>
       <section className="card pad-l stack" aria-label={t('ws.title')}>
         <WorkspacesPanel projectId={p.id} owner={p.myRole === 'owner'} editor={p.myRole !== 'viewer'} onError={onError} />
-        <p className="xs muted">{t('hub.wsHint')}</p>
+        <p className="xs muted">{t('hub.wsHint')} <a href={href('account', 'membership')}>{t('hub.planLink')}</a></p>
       </section>
-      <PlanCard />
     </>
   );
 }
@@ -183,36 +182,7 @@ export function AllProjectsTab({ stats, onError, onChanged }: { stats: Stats; on
           );
         })}
       </div>
-      {s.user?.role === 'admin' && <Users onError={onError} />}
     </>
-  );
-}
-
-function Users({ onError }: { onError: (m: string) => void }) {
-  const { t } = useI18n();
-  const [users, setUsers] = useState<{ id: string; name: string; role: string; createdAt: string; plan: string }[]>([]);
-  const load = () => api('/users').then((r) => setUsers(r.users)).catch((e) => onError(e.message));
-  useEffect(() => { void load(); }, []);
-  return (
-    <section className="card pad-l stack">
-      <h2>{t('pj.users')}</h2>
-      <p className="small muted">{t('pj.usersHint')}</p>
-      <table className="tbl">
-        <thead><tr><th>{t('pj.member')}</th><th>{t('pj.siteRole')}</th><th>{t('pj.plan')}</th><th>{t('pj.joined')}</th></tr></thead>
-        <tbody>{users.map((u) => (
-          <tr key={u.id}>
-            <td>{u.name}</td>
-            <td><select aria-label={t('pj.siteRole')} value={u.role} onChange={(e) => api(`/users/${u.id}`, { role: e.target.value }, 'PUT').then(load).catch((x) => onError(x.message))}>
-              {['admin', 'reviewer', 'member'].map((r) => <option key={r} value={r}>{t(`role.${r}`)}</option>)}
-            </select></td>
-            <td><select aria-label={t('pj.plan')} value={u.plan} onChange={(e) => api(`/users/${u.id}/plan`, { plan: e.target.value }, 'PUT').then(load).catch((x) => onError(x.message))}>
-              {['free', 'pro', 'team'].map((r) => <option key={r} value={r}>{t(`plan.tier.${r}`)}</option>)}
-            </select></td>
-            <td className="xs muted">{u.createdAt.slice(0, 10)}</td>
-          </tr>
-        ))}</tbody>
-      </table>
-    </section>
   );
 }
 

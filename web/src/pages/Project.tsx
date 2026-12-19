@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon.tsx';
 import { useTeam } from '../lib/team.ts';
 import { Tasks } from './Tasks.tsx';
 import { AllProjectsTab, MembersTab, SettingsTab, WorkspacesTab, type Stats } from './Projects.tsx';
+import { stamp } from '../lib/time';
 
 const HUB_TABS = ['tasks', 'members', 'workspaces', 'settings', 'all'] as const;
 type HubTab = (typeof HUB_TABS)[number];
@@ -46,7 +47,7 @@ export function ProjectHub({ tab, sub, id }: { tab?: string; sub?: string; id?: 
                 <a href={href('project', 'tasks')}><Icon name="chat" size={13} />{t('pj.sessions', { n: st.sessions })}</a>
                 <a href={href('project', 'tasks')}><Icon name="runs" size={13} />{t('pj.runs', { n: st.runs })}</a>
                 <span><Icon name="register" size={13} />{t('pj.cards', { n: st.cards })}</span>
-                {st.lastActive && <span className="muted">{t('pj.lastActive', { when: st.lastActive.slice(0, 16).replace('T', ' ') })}</span>}
+                {st.lastActive && <span className="muted">{t('pj.lastActive', { when: stamp(st.lastActive) })}</span>}
               </div>
             )}
           </div>

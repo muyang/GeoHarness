@@ -3,6 +3,11 @@ import { useI18n } from '../i18n/index.ts';
 import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource, ImageSource, LngLatBoundsLike } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+
+// MapLibre finds its worker next to its own module. That holds in dev (the module is served from node_modules), but a
+// build folds MapLibre into the app bundle and the worker file is not there; the build emits it and names it here.
+if (import.meta.env.PROD) maplibregl.setWorkerUrl(workerUrl);
 
 export interface MapLayer {
   id: string;
@@ -23,6 +28,8 @@ export interface MapLayer {
   pickable?: boolean;
   /** Raster: the colour scale of the picture (values at its ends, colours light to dark, unit). */
   ramp?: { lo: number; hi: number; colors: string[]; unit?: string };
+  /** Raster: the classes of the picture, each with its colour (a classification, a yes/no extent). */
+  swatches?: { color: string; label: string }[];
   /** Starts hidden; "Show on map" puts it on the map. */
   off?: boolean;
   /** Circle: size by this numeric property (square-root scale, e.g. population), else a fixed small dot. */
@@ -301,6 +308,14 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
                   <span className="lg-t" title={l.label}>{l.label}</span>
                   <span className={`ramp${classes ? ' cls' : ''}`} title={classes ? [lo, ...classBreaks({ ...l, classes: true }), hi].map((v) => fmt(v, l.percent)).join(' · ') : undefined}><span className="tnum">{fmt(lo, l.percent)}</span>{RAMP.map((c) => <i key={c} style={{ background: c }} />)}<span className="tnum">{fmt(hi, l.percent)}</span></span>
                   {classes && <span className="xs muted tnum">{classBreaks({ ...l, classes: true }).map((v) => fmt(v, l.percent)).join(' · ')}</span>}
+                </span>
+              );
+            }
+            if (l.style === 'raster' && l.swatches?.length) {
+              return (
+                <span key={l.id} className="stack-s" style={{ gap: 3 }}>
+                  <span className="lg-t" title={l.label}>{l.label}</span>
+                  <span className="lg-classes">{l.swatches.map((c) => <span key={c.label}><i style={{ background: c.color }} />{c.label}</span>)}</span>
                 </span>
               );
             }

@@ -24,9 +24,12 @@ class Semaphore {
 const sems = new Map<string, Semaphore>();
 /** Default slots per node (GH_NODE_CONCURRENCY), and per-node overrides (GH_NODE_CONCURRENCY_<NODE>). */
 const NODE_DEFAULT = Number(process.env.GH_NODE_CONCURRENCY ?? 4);
+const declared = new Map<string, number>();
+/** A node that says how many calls it takes at once (a community node's capacity); the environment still overrides it. */
+export function setNodeMax(node: string, max: number) { declared.set(node, Math.max(1, Math.round(max))); }
 function nodeMax(node: string): number {
   const env = process.env[`GH_NODE_CONCURRENCY_${node.replace(/[^A-Za-z0-9]/g, '_').toUpperCase()}`];
-  return Math.max(1, Number(env ?? NODE_DEFAULT));
+  return Math.max(1, Number(env ?? declared.get(node) ?? NODE_DEFAULT));
 }
 
 function sem(key: string, max: number): Semaphore {

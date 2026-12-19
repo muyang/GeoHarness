@@ -7,6 +7,7 @@ import { go, href } from '../lib/router.ts';
 import { update, useApp } from '../lib/store.ts';
 import { Icon } from '../components/Icon.tsx';
 import { MapView, type MapLayer } from '../components/MapView.tsx';
+import { stamp } from '../lib/time';
 
 /**
  * Knowledge: the platform's knowledge services in one place, in two layers.
@@ -786,7 +787,7 @@ function Start({ layers, onExample }: { layers: Layers | null; onExample: (q: st
             <ul className="kn-sources">{st.sources.map((s) => (
               <li key={s.id}>{s.url ? <a href={s.url} target="_blank" rel="noopener noreferrer">{tx.srcName(s.id, s.name)}</a> : tx.srcName(s.id, s.name)} <span className="muted">· {num(s.entities)} · {tx.srcLicence(s.id, s.license)}{s.tier ? ` · ${s.tier}` : ''}</span></li>
             ))}</ul>
-            <p className="muted">{t('geo.version', { v: st.dataset_version, at: st.built_at.slice(0, 16).replace('T', ' ') })}</p>
+            <p className="muted">{t('geo.version', { v: st.dataset_version, at: stamp(st.built_at) })}</p>
           </details>
         </> : <p className="xs muted">{layers ? t('kn.geo.unavailable') : t('geo.loading')}</p>}
       </section>

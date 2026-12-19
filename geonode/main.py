@@ -141,6 +141,15 @@ SKILL_DOCS = {
     "access-share": "Rural Access Index: share of (rural) population within a distance of lines such as roads, per zone; rural cells from a degree-of-urbanisation raster when given.",
     "two-step-fca": "Two-step floating catchment area (Luo & Wang 2003): supply-to-demand ratio of facilities within a catchment, summed per population cell, population-weighted per zone (per 10,000 people).",
     "point-mean": "Mean of a numeric point attribute (e.g. relative wealth index tiles) inside each zone, with the number of points.",
+    "raster-threshold": "Cells of a continuous raster above or below a threshold, as a yes/no raster with its area (water from MNDWI, vegetation from NDVI); the threshold by Otsu's method when the values form two groups, else a stated fixed value.",
+    "builtup-mask": "Built-up land from surface reflectance: NDBI − NDVI above a threshold (Otsu, held to a plausible range), not water (MNDWI < 0), not vegetated (NDVI < 0.3); says where the rule is known to err.",
+    "mask-share": "Share (0–1) and area (km²) of each zone covered by a yes/no raster (water, built-up, burned); cells without data are left out of both.",
+    "raster-change": "Change between two rasters of one quantity, cell by cell: decrease / no clear change / increase against the scene's median change (robust threshold), lost / kept / gained for two yes/no rasters, or burn severity (dNBR, USGS classes) before and after a fire: given the two reflectance images (bands green, nir, swir16, swir22) it works out NBR itself and leaves out open water, snow and cells too dark to measure; given two NBR rasters it differences them as they are.",
+    "kmeans-classify": "Unsupervised classification of a multi-band image: k-means (k-means++ start) on standardised bands; classes are spectral groups with their mean spectrum and a suggested name, not a land-cover legend.",
+    "supervised-classify": "Supervised classification of a multi-band image trained on a reference class map of the same place: a small neural network on the bands and three indices (default), Gaussian maximum likelihood with spectral subclasses, or minimum distance; an image of another season can be given as a second input; class shares of the reference as priors, 3×3 majority filter. Reports agreement with the reference on held-out cells: confusion matrix, overall agreement, kappa, producer's and user's accuracy.",
+    "pop-within-distance": "Share of each zone's population within a straight-line distance of features (epicentres, storm tracks, facilities), optionally only features meeting a rule such as mag>=6.",
+    "zone-distance": "Mean straight-line distance (km) from the places of each zone to the nearest feature (road, power plant, city), sampled on a regular grid of points per zone.",
+    "weighted-overlay": "Suitability of every cell from several criterion rasters: each rescaled to 0–1, combined by a weighted sum, with optional exclusion raster; weights given or derived from pairwise comparisons (AHP) with the consistency ratio.",
 }
 
 

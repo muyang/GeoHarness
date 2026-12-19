@@ -8,29 +8,34 @@ import { dirname, extname, join, normalize, resolve as resolvePath, sep } from '
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { gzipSync } from 'node:zlib';
-import { currentUser, HttpError, login, logout, myProjects, publicUser, register, requireProject, requireUser, sessionCookie } from './auth.ts';
+import { audit, currentUser, HttpError, login, logout, metaOf, myProjects, publicUser, register, registration, requireProject, requireUser, sessionCookie } from './auth.ts';
 import { DATA_DIR, STUDY_AREA } from './seed.ts';
 import { Plan, TaskSpec, descriptionLevel, type GeoCard, type FailureClass, type Port, type Run } from '../shared/schema/index.ts';
 import { semanticRelation, validatePlan } from '../shared/validator/contract.ts';
 import { checkCard } from './cardcheck.ts';
 import { z } from 'zod';
-import { executePlan, reusePreview } from './executor.ts';
+import { executePlan, reuseCount } from './executor.ts';
 import { restoreGuests } from './guests.ts';
 import { cancelJob, getJob, listJobs, pickUp, resumable, resumeJob, runningJobs, startJob, sweepItems, type Job, type JobItem } from './jobs.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dataTheme, searchCards, validationContext } from './retrieval.ts';
 import { geonexus, OGE, PEERS } from './sdk/geonexus.ts';
-import { allCards, allConcepts, canSee, getCard, getConcept, newId, privateOwner, save, state, upsertUserCard, type ProjectRole, type Settings, type User } from './store.ts';
+import { allCards, allConcepts, canSee, flush, getCard, getConcept, newId, privateOwner, save, state, upsertUserCard, type ProjectRole, type Settings, type User } from './store.ts';
 import { currentProvider, llmAvailable, llmJson, refineTaskWithLlm } from './planner/llm.ts';
 import { provider, providerConfigured, providerModel, providerStatus, PROVIDERS, testProvider, listModels, chatModels } from './planner/providers.ts';
 import { projectKeyHints, setProjectKey, setSavedKey } from './planner/secrets.ts';
 import { ctxProject, ctxSession, reqCtx } from './context.ts';
 import { runManifest } from './report.ts';
 import { registerCollabRoutes } from './routes-collab.ts';
+import { registerAccountRoutes } from './routes-account.ts';
+import { backupNow, backupSettings, listBackups, startBackups, storeInfo } from './backup.ts';
+import { registerCommunityRoutes, RELAY_UPLOAD, serveRelayUpload } from './routes-community.ts';
+import { communityNodes, publicNode, restoreCommunity } from './community.ts';
+import { awardOnce, balanceOf, EARN, levelOf, onReview } from './points.ts';
 import { understand } from './planner/understand.ts';
 import { registerKnowledgeRoutes } from './routes-knowledge.ts';
-import { checkCompute, limitsOf, PLANS, planOf } from './plans.ts';
+import { checkCompute, limitsOf, PLANS, planOf, settleCompute } from './plans.ts';
 import { homeOf, policyOf, policyOwner } from './movement.ts';
 import { checkStorage, connectCommand, createWorkspace, projectWorkspace, publicWorkspace, writeCloudInventory } from './workspaces.ts';
 import { normalize as normalizePlan, planTask } from './planner/loop.ts';
@@ -39,13 +44,15 @@ import { diagnoseContext } from './diagnose-context.ts';
 import { compositeFromCriteria, goalById, goalChoices, parseTaskRules, type MapContext } from './planner/taskparse.ts';
 import { aboutResult, BACK as BACK_REF, supplementTask, type FollowUp } from './planner/followup.ts';
 import { findResources, RESOURCES } from './resources.ts';
-import { makeUploadCard, type UploadInput } from './uploads.ts';
+import { makeUploadCard, MAX_UPLOAD, type UploadInput } from './uploads.ts';
+import { API_HEADERS, BODY_MAX, crossSite, readBody, SECURE } from './httpguard.ts';
 import { getAcquire, probeLink, startAcquire, type AcquireItem } from './acquire.ts';
 import { interpret, Interpretation, selectionOf, type AssetBrief, type Selection, type Turn } from './planner/interpret.ts';
 import { repairPlan } from './planner/template.ts';
 import { answer, intentOf, LlmAnswer, type Answer, type AnswerDeps } from './planner/intent.ts';
 import { diagnose, LlmDiagnosis, type Stage } from './diagnose.ts';
 import { CASE, NINO, loadNinoCase } from './cases/nino.ts';
+import { canSeeCase, caseById, caseChecks, caseDraft, caseInfo, caseOfCard, caseReviewed, casesFor, caseTask, publishCase, removeCase, translateDraft, type CaseBody, type CaseText } from './casestudy.ts';
 import { cardPreview } from './preview.ts';
 import { countryAt, findPlaces, getPlace, listGroups, loadPeerCatalogs, peerCatalogs, placeShape, unloadPeer } from './peers.ts';
 import { methodFor } from './kg/graph.ts';
@@ -55,6 +62,7 @@ import { namedBy } from './kg/bridge.ts';
 const ninoStatus = await loadNinoCase();
 await loadPeerCatalogs();
 await restoreGuests().catch((e) => console.warn(`[guests] not restored: ${(e as Error).message}`));
+await restoreCommunity().catch((e) => console.warn(`[community] not restored: ${(e as Error).message}`));
 console.log(ninoStatus ? `[cases] ${NINO.id}: ${ninoStatus.cards} cards (${ninoStatus.live ? 'live' : 'from cache'})` : `[cases] ${NINO.id}: not loaded`);
 /** Live state comes from the registry every 5 s; refresh first if the last view is older than 2 s. */
 async function fresh() {
@@ -63,6 +71,8 @@ async function fresh() {
 }
 let panels: { crop: string; region: string }[] | undefined;
 
+/** The release this process runs (package.json). */
+const VERSION: string = (() => { try { return String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '0'); } catch { return '0'; } })();
 const PORT = Number(process.env.API_PORT ?? 8787);
 const HOST = process.env.API_HOST ?? '127.0.0.1';
 
@@ -76,6 +86,8 @@ function route(method: string, path: string, h: Handler) {
 const respHeaders = new WeakMap<IncomingMessage, Record<string, string>>();
 const setHeader = (req: IncomingMessage, k: string, v: string) => respHeaders.set(req, { ...respHeaders.get(req), [k]: v });
 
+/** Errors of modules that do not know HTTP carry a `status`: answer with it. */
+function asHttp<T>(f: () => T): T { try { return f(); } catch (e) { const st = (e as { status?: number }).status; throw st ? new HttpError(st, (e as Error).message) : e; } }
 function requireOwner(req: IncomingMessage, c: GeoCard) {
   const u = requireUser(req);
   if (state.ownership[c.id]?.userId !== u.id && u.role !== 'admin') throw new HttpError(403, 'only the card owner can do this');
@@ -84,44 +96,52 @@ function requireOwner(req: IncomingMessage, c: GeoCard) {
 
 // ── Accounts ────────────────────────────────────────────────────────────
 function me(u?: User) {
-  if (!u) return { user: null, projects: [], firstRun: state.users.length === 0 };
-  const names = new Map(state.users.map((x) => [x.id, x.name]));
+  if (!u) return { user: null, projects: [], firstRun: state.users.length === 0, registration: state.users.length ? registration() : 'open' };
+  const names = new Map(state.users.map((x) => [x.id, x.profile?.displayName || x.name]));
   return {
-    user: publicUser(u),
+    user: { ...publicUser(u), points: balanceOf(u.id), level: levelOf(u.id).level.id },
     firstRun: false,
     projects: myProjects(u).map((p) => ({ ...p, myRole: p.members.find((m) => m.userId === u.id)!.role, members: p.members.map((m) => ({ ...m, name: names.get(m.userId) ?? m.userId })) })),
   };
 }
 route('GET', '/api/auth/me', (req) => me(currentUser(req)));
 route('POST', '/api/auth/register', (req, _p, body) => {
-  register(String(body?.name ?? ''), String(body?.password ?? ''));
-  const { user, token } = login(body.name, body.password);
-  setHeader(req, 'set-cookie', sessionCookie(token));
-  return me(user);
+  const meta = metaOf(req);
+  const { user: made, recoveryCode } = register(String(body?.name ?? ''), String(body?.password ?? ''), { invite: body?.invite, ip: meta.ip });
+  awardOnce(made.id, 'signup', EARN.signup, 'signup', 'welcome');
+  const { user, token } = login(made.name, String(body.password), meta);
+  setHeader(req, 'set-cookie', sessionCookie(token, req));
+  // The recovery code is shown once, now: it resets the password without an administrator.
+  return { ...me(user), recoveryCode };
 });
 route('POST', '/api/auth/login', (req, _p, body) => {
-  const { user, token } = login(body?.name, body?.password);
-  setHeader(req, 'set-cookie', sessionCookie(token));
+  const { user, token } = login(body?.name, body?.password, metaOf(req));
+  setHeader(req, 'set-cookie', sessionCookie(token, req));
   return me(user);
 });
 route('POST', '/api/auth/logout', (req) => {
   logout(req);
-  setHeader(req, 'set-cookie', sessionCookie(null));
+  setHeader(req, 'set-cookie', sessionCookie(null, req));
   return { ok: true };
 });
-route('GET', '/api/users', (req) => {
-  requireUser(req, ['admin']);
-  return { users: state.users.map(publicUser) };
+registerAccountRoutes(route, { setCookie: (req, cookie) => setHeader(req, 'set-cookie', cookie) });
+registerCommunityRoutes(route);
+
+// ── Administration: the deployment itself (version, store, backups) ───────────────────────────────────────────────
+const STARTED = new Date().toISOString();
+const systemView = () => ({
+  version: VERSION, node: process.version, startedAt: STARTED, served: WEB_DIR ? 'api+web' : 'api',
+  store: storeInfo(),
+  counts: { users: state.users.filter((u) => !u.closedAt).length, projects: state.projects.length, tasks: state.tasks.length, runs: state.runs.length, cards: state.userCards.length, cases: state.cases?.length ?? 0 },
+  backups: { ...(({ hours, keep }) => ({ hours, keep }))(backupSettings()), list: listBackups() },
 });
-route('PUT', '/api/users/:id', (req, p, body) => {
-  const admin = requireUser(req, ['admin']);
-  const u = state.users.find((x) => x.id === p.id);
-  if (!u) throw new HttpError(404, 'unknown user');
-  if (!['admin', 'reviewer', 'member'].includes(body?.role)) throw new HttpError(400, 'role must be admin, reviewer or member');
-  if (u.id === admin.id && body.role !== 'admin' && state.users.filter((x) => x.role === 'admin').length === 1) throw new HttpError(409, 'keep at least one admin');
-  u.role = body.role;
-  save();
-  return publicUser(u);
+route('GET', '/api/admin/system', (req) => { requireUser(req, ['admin']); return systemView(); });
+route('POST', '/api/admin/backups', (req) => {
+  const a = requireUser(req, ['admin']);
+  const b = backupNow();
+  if (!b) throw new HttpError(409, 'there is no store file to copy yet');
+  audit(a, 'backup.create', b.name, `${(b.bytes / 1e6).toFixed(1)} MB`);
+  return systemView();
 });
 
 // ── Projects ────────────────────────────────────────────────────────────
@@ -387,7 +407,9 @@ route('GET', '/api/reviews', (req) => {
   const names = new Map(state.users.map((x) => [x.id, x.name]));
   const pending = state.userCards.filter((c) => c.status === 'review').map((c) => {
     const own = state.ownership[c.id];
-    return { card: { ...c, level: descriptionLevel(c) }, owner: own ? names.get(own.userId) : undefined, ownerId: own?.userId, submittedAt: own?.submittedAt, checks: checkCard(c).checks };
+    const cs = caseOfCard(c.id);
+    return { card: { ...c, level: descriptionLevel(c) }, owner: own ? names.get(own.userId) : undefined, ownerId: own?.userId, submittedAt: own?.submittedAt, checks: checkCard(c).checks,
+      ...(cs ? { case: { ...caseInfo(cs), checks: caseChecks(cs) } } : {}) };
   });
   return { pending, history: state.reviews.slice(-50).reverse().map((r) => ({ ...r, byName: names.get(r.by) ?? r.by })) };
 });
@@ -402,7 +424,10 @@ route('POST', '/api/reviews/:id', async (req, p, body: { decision: 'approve' | '
   let registry = 'recorded';
   try { await geonexus.review(card.id, body.decision, note, u.name); } catch (e) { registry = `registry not updated: ${(e as Error).message}`; }
   upsertUserCard({ ...card, status: body.decision === 'approve' ? 'public' : 'draft' });
+  caseReviewed(card.id, body.decision, note, u.id);
   state.reviews.push({ cardId: card.id, version: card.version, decision: body.decision, note, by: u.id, at: new Date().toISOString() });
+  onReview(card, body.decision, u.id);
+  audit(u, `review.${body.decision}`, card.id, note || undefined);
   save();
   return { status: body.decision === 'approve' ? 'public' : 'draft', registry };
 });
@@ -523,7 +548,7 @@ route('GET', '/api/cards/:id/demo', (req, p) => {
   for (const i of inputs) i.suggestions = i.suggestions.slice(0, 4);
   return { card: c.id, inputs, area: bbox ? { bbox, name: bbox.join(',') === STUDY.join(',') ? 'Central Wuhan' : 'Demo area' } : null, ready: inputs.every((i) => i.suggestions.length > 0) };
 });
-route('POST', '/api/cards/validate', (_r, _p, body) => checkCard(body));
+route('POST', '/api/cards/validate', (req, _p, body) => { requireUser(req); return checkCard(body); });
 route('POST', '/api/cards', (req, _p, body) => {
   const u = requireUser(req);
   const proj = requireProject(req, u, 'editor');
@@ -835,8 +860,8 @@ route('POST', '/api/plan', async (req, _p, body) => {
       if (r2.status === 'ok') { task = t2; r0 = r2; }
     }
   }
-  const reuse = r0.plan && r0.status === 'ok' ? reusePreview(r0.plan, task, { projectId: ctxProject() ?? undefined }) : [];
-  const r = { ...r0, ...(healed.dropped.length ? { task } : {}), ...(reuse.length ? { reuse } : {}) };
+  const { reuse, total: runSteps } = r0.plan && r0.status === 'ok' ? reuseCount(r0.plan, task, { projectId: ctxProject() ?? undefined }) : { reuse: [], total: 0 };
+  const r = { ...r0, ...(healed.dropped.length ? { task } : {}), ...(reuse.length ? { reuse, runSteps } : {}) };
   // The published method a plan follows (GeoKG case study, with its papers), shown on the plan card.
   let method: ReturnType<typeof methodFor>;
   try { method = methodFor(task.outputs.value?.[0]?.semantic, String(task.goal.value ?? '')); } catch { /* no citation */ }
@@ -883,13 +908,16 @@ route('POST', '/api/runs', async (req, _p, body) => {
 });
 /** Refuse to start more runs than the account's plan, the project's daily quota or the owner's storage allows. */
 function checkQuota(projectId: string, n: number, u?: User) {
-  if (u) checkCompute(u, n, runningJobs(u.id));
+  const compute = u ? checkCompute(u, n, runningJobs(u.id)) : undefined;
   checkStorage(projectId);
   const q = state.projects.find((x) => x.id === projectId)?.quota?.runsPerDay;
-  if (!q) return;
-  const since = Date.now() - 86_400_000;
-  const used = state.runs.filter((r) => r.projectId === projectId && Date.parse(r.createdAt) > since).length;
-  if (used + n > q) throw new HttpError(429, `project quota: ${used} of ${q} runs used in the last 24 h; this needs ${n} more`);
+  if (q) {
+    const since = Date.now() - 86_400_000;
+    const used = state.runs.filter((r) => r.projectId === projectId && Date.parse(r.createdAt) > since).length;
+    if (used + n > q) throw new HttpError(429, `project quota: ${used} of ${q} runs used in the last 24 h; this needs ${n} more`);
+  }
+  // Every check passed: runs beyond the plan's daily number are paid with points now.
+  if (u) settleCompute(u, compute, projectId);
 }
 function remember(items: JobItem[]) {
   for (const it of items) {
@@ -1033,22 +1061,20 @@ function workflowPorts(steps: Plan['steps']): Port[] {
     return { ...p, name: o.name };
   });
 }
-route('POST', '/api/runs/:id/publish', async (req, p, body: { name: string; nameZh?: string }) => {
-  const { u, run } = runAccess(req, p.id, 'editor');
-  if (run.status !== 'accepted') throw new HttpError(409, 'only accepted runs can be published');
+/** The method of a run as a workflow card: its steps, the task's acceptance criteria, and the task values it leaves open. */
+function workflowFromRun(run: Run, u: User, name: string, nameZh: string | undefined, status: GeoCard['status']): GeoCard {
   const plan = state.plans.find((pl) => pl.id === run.planId);
   const task = state.tasks.find((t) => t.id === run.taskId);
   if (!plan || !task) throw new HttpError(404, 'plan or task missing');
-  const slug = (body.name || 'workflow').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'workflow';
-  const last = plan.steps.map((s) => getCard(s.cardId)!).filter((c) => c.invocable);
+  const slug = (name || 'workflow').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || `workflow-${run.id.slice(-6).toLowerCase()}`;
   const card: GeoCard = {
     id: `gc:workflow/${slug}`,
     version: '0.1.0',
     type: 'workflow',
     source: 'local',
-    status: 'review',
+    status,
     discoverable: {
-      name: { en: body.name || slug, ...(body.nameZh ? { 'zh-CN': body.nameZh } : {}) },
+      name: { en: name || slug, ...(nameZh ? { 'zh-CN': nameZh } : {}) },
       summary: { en: `Reusable method from an accepted run (${plan.steps.length} steps). Reuse with your own area.`, 'zh-CN': `来自已验收运行的可复用方法（${plan.steps.length} 步）。替换研究区域即可复用。` },
       topics: [], concepts: task.goal.value ? [task.goal.value] : [], keywords: [],
       coverage: { bbox: task.area.value?.bbox ?? undefined }, provider: { id: u.id, name: u.name, node: 'local' }, license: 'CC-BY-4.0',
@@ -1067,6 +1093,12 @@ route('POST', '/api/runs/:id/publish', async (req, p, body: { name: string; name
     },
   };
   if (getCard(card.id) && state.ownership[card.id]?.userId !== u.id) throw new HttpError(409, `${card.id} exists; choose another name`);
+  return card;
+}
+route('POST', '/api/runs/:id/publish', async (req, p, body: { name: string; nameZh?: string }) => {
+  const { u, run } = runAccess(req, p.id, 'editor');
+  if (run.status !== 'accepted') throw new HttpError(409, 'only accepted runs can be published');
+  const card = workflowFromRun(run, u, body.name, body.nameZh, 'review');
   upsertUserCard(card);
   state.ownership[card.id] = { userId: u.id, projectId: run.projectId, submittedAt: new Date().toISOString() };
   run.publishedWorkflow = card.id;
@@ -1074,6 +1106,31 @@ route('POST', '/api/runs/:id/publish', async (req, p, body: { name: string; name
   try { await geonexus.submitForReview(card); } catch (e) { registry = `registry not reachable: ${(e as Error).message}`; }
   save();
   return { card, registry };
+});
+
+// ── Case studies from accepted runs (server/casestudy.ts) ───────────────
+route('GET', '/api/runs/:id/case-draft', (req, p, _b, url) => {
+  const { run } = runAccess(req, p.id, 'editor');
+  return asHttp(() => caseDraft(run, url.searchParams.get('lang') ?? 'en'));
+});
+route('POST', '/api/runs/:id/case-draft/translate', async (req, p, body: Partial<CaseText> & { lang?: string }) => {
+  runAccess(req, p.id, 'editor');
+  try { return await translateDraft(body ?? {}, body?.lang ?? 'en'); } catch (e) { throw new HttpError(400, (e as Error).message); }
+});
+route('POST', '/api/runs/:id/publish-case', async (req, p, body: CaseBody) => {
+  const { u, run } = runAccess(req, p.id, 'editor');
+  const r = asHttp(() => publishCase(run, u, body ?? {}, (name, status) => workflowFromRun(run, u, name, undefined, status)));
+  upsertUserCard(r.card);
+  state.ownership[r.card.id] = { userId: u.id, projectId: run.projectId, submittedAt: new Date().toISOString() };
+  let registry = r.submit ? 'pending in the GeoNexus registry' : 'kept in the project: not submitted';
+  if (r.submit) try { await geonexus.submitForReview(r.card); } catch (e) { registry = `registry not reachable: ${(e as Error).message}`; }
+  save();
+  return { case: caseInfo(r.case), card: r.card, registry };
+});
+route('DELETE', '/api/cases/:id', (req, p) => {
+  const u = requireUser(req);
+  asHttp(() => removeCase(p.id, u));
+  return { ok: true };
 });
 
 // ── Project settings: own LLM provider/model/key and quotas ─────────────
@@ -1200,11 +1257,13 @@ route('PUT', '/api/oge/account', async (req, _p, body: { username?: string; pass
   chmodSync(ogeAccountFile, 0o600);
   return { ...(await ogeStatus()), cards: peerCatalogs.get(OGE.id)?.cards ?? 0 };
 });
-route('GET', '/api/nodes', async () => ({
+route('GET', '/api/nodes', async (req) => (requireUser(req), {
   nodes: (await geonexus.queryNetwork()).map((n) => {
     const c = peerCatalogs.get(n.id);
     return c ? { ...n, catalog: { cards: c.cards, live: c.live, rejected: c.rejected.length } } : n;
   }),
+  // GeoNodes that accounts connected themselves and that were admitted (server/community.ts).
+  community: communityNodes().filter((n) => n.status === 'admitted').map(publicNode),
   removed: Object.entries(state.nodeAdmin ?? {}).filter(([, a]) => a.removed).map(([id, a]) => ({ id, at: a.at })),
   adapter: geonexus.kind, registry: { url: geonexus.registryUrl, ...geonexus.registryStatus() },
 }));
@@ -1275,11 +1334,12 @@ const llmView = (req: IncomingMessage) => ({
   credential: providerConfigured(currentProvider()),
   providers: providerStatus(currentUser(req)?.role === 'admin'),
 });
-route('GET', '/api/settings', (req) => ({ settings: state.settings, llm: llmView(req) }));
+route('GET', '/api/settings', (req) => { requireUser(req); return { settings: state.settings, llm: llmView(req) }; });
 route('PUT', '/api/settings', (req, _p, body: Partial<Settings>) => {
   requireUser(req, ['admin']);
   const { llm, ...rest } = body ?? {};
-  for (const k of Object.keys(rest) as (keyof typeof rest)[]) if (k in state.settings) Object.assign(state.settings[k], rest[k]);
+  // Planning, map and language only: who may register is set under Administration (server/routes-account.ts).
+  for (const k of ['planning', 'map', 'locale'] as const) if (rest[k] && typeof rest[k] === 'object') Object.assign(state.settings[k], rest[k]);
   if (llm) {
     const L = state.settings.llm;
     const ids = new Set<string>(PROVIDERS.map((x) => x.id));
@@ -1330,9 +1390,9 @@ route('POST', '/api/settings/llm/test', async (req, _p, body: { provider?: strin
   if (!p) throw new HttpError(400, 'unknown provider');
   return testProvider(p, String(body.model ?? '').trim() || undefined);
 });
-route('GET', '/api/metrics', () => state.metrics);
+route('GET', '/api/metrics', (req) => { requireUser(req); return state.metrics; });
 route('GET', '/api/cases', async (req) => {
-  requireUser(req);
+  const u = requireUser(req);
   if (!panels) {
     try {
       const r = await geonexus.execute({ node: NINO.id, skill: 'resource.ninocrop.data.rb-i1', geocards: ['ninocrop.data.rb-i1'], params: {}, raw: true });
@@ -1340,10 +1400,16 @@ route('GET', '/api/cases', async (req) => {
     } catch { /* node offline: the UI falls back to free text */ }
   }
   const live = geonexus.listNodes().find((n) => n.id === NINO.id);
-  return [{ ...CASE, node: { id: NINO.id, url: NINO.url, status: live?.status ?? 'offline', cards: live?.hosted.length ?? 0 }, loaded: !!ninoStatus, panels: panels ?? [] }];
+  return [{ ...CASE, node: { id: NINO.id, url: NINO.url, status: live?.status ?? 'offline', cards: live?.hosted.length ?? 0 }, loaded: !!ninoStatus, panels: panels ?? [] }, ...casesFor(u)];
 });
 route('POST', '/api/cases/:id/task', (req, p, body) => {
-  requireUser(req);
+  const u = requireUser(req);
+  // A published case: its frozen TaskSpec with the reader's values, and the plan that ran.
+  const stored = caseById(p.id);
+  if (stored) {
+    if (!canSeeCase(stored, u)) throw new HttpError(404, 'unknown case');
+    return asHttp(() => caseTask(stored, body ?? {}));
+  }
   if (p.id !== CASE.id) throw new HttpError(404, 'unknown case');
   const lang = body?.lang === 'zh-CN' ? 'zh-CN' : 'en';
   const task = parseTaskRules(lang === 'zh-CN' ? '复现厄尔尼诺作物风险案例' : 'Reproduce the ENSO crop-risk case', {}, lang);
@@ -1351,15 +1417,38 @@ route('POST', '/api/cases/:id/task', (req, p, body) => {
   if (Object.keys(given).length) task.params = { value: { ...(task.params.value as object), ...given } as Record<string, string | number>, status: 'explicit', source: 'user', blocking: false };
   return { task };
 });
-route('GET', '/api/health', () => ({ ok: true, geocard: cardSupport(), adapter: geonexus.kind, registry: geonexus.registryStatus(), llm: llmAvailable(), area: STUDY_AREA }));
+route('GET', '/api/health', () => ({ ok: true, version: VERSION, geocard: cardSupport(), adapter: geonexus.kind, registry: geonexus.registryStatus(), llm: llmAvailable(), area: STUDY_AREA }));
 
 // ── Static: the original clickable prototype stays available under /prototype/ ──
 const PROTO = new URL('../prototype/', import.meta.url).pathname;
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff',
+  '.map': 'application/json', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json',
+};
+
+// ── The built web app, when this process serves it too (npm start; GH_WEB_DIR) ─────────────────────────────────────
+const WEB_DIR = process.env.GH_WEB_DIR ? resolvePath(process.env.GH_WEB_DIR) : '';
+/** What the app's pages may load: itself, map tiles and fonts from elsewhere, nothing that runs from elsewhere. */
+const CSP = process.env.GH_CSP === 'off' ? '' : process.env.GH_CSP
+  ?? "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+async function serveWeb(res: ServerResponse, pathname: string) {
+  const rel = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, '').replace(/^[/\\]+/, '');
+  const file = rel && extname(rel) ? join(WEB_DIR, rel) : join(WEB_DIR, 'index.html');
+  if (!file.startsWith(WEB_DIR)) return void res.writeHead(404, SECURE).end('not found');
+  try {
+    const data = await readFile(file);
+    const page = file.endsWith('index.html');
+    // Built assets carry a hash in their name and never change; the page itself is asked for every time.
+    res.writeHead(200, { ...SECURE, 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': page ? 'no-cache' : rel.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600', ...(page && CSP ? { 'content-security-policy': CSP } : {}) }).end(data);
+  } catch {
+    res.writeHead(404, SECURE).end('not found');
+  }
+}
 
 registerCollabRoutes(route, { runAccess, sessionRuns: (req, id) => { const { c } = convAccess(req, id); return { title: c.title, runs: state.runs.filter((r) => r.sessionId === c.id) }; } });
 
-createServer(async (req: IncomingMessage, res: ServerResponse) => {
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname.startsWith('/prototype')) {
     const rel = normalize(decodeURIComponent(url.pathname.slice('/prototype'.length)) || '/').replace(/^(\.\.[/\\])+/, '');
@@ -1372,19 +1461,20 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     return;
   }
   if (req.method === 'GET' && url.pathname.startsWith('/api/files/')) return serveFile(req, res, decodeURIComponent(url.pathname.slice('/api/files/'.length)));
+  // A result file a relayed GeoNode sends back: the body is the file (server/relay.ts).
+  const upload = req.method === 'PUT' ? url.pathname.match(RELAY_UPLOAD) : null;
+  if (upload) return serveRelayUpload(req, res, upload[1], upload[2]);
   // Inputs for GeoNodes on other hosts: no session, one file per link (server/blob.ts).
   if (req.method === 'GET' && url.pathname.startsWith('/api/blob/')) return serveBlob(req, res, url.pathname.slice('/api/blob/'.length));
+  if (WEB_DIR && req.method === 'GET' && !url.pathname.startsWith('/api/')) return serveWeb(res, url.pathname);
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
-  if (!r) return void res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'not found' }));
+  if (!r) return void res.writeHead(404, { 'content-type': 'application/json', ...API_HEADERS }).end(JSON.stringify({ error: 'not found' }));
   const m = url.pathname.match(r.re)!;
   const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]]));
   try {
+    if (crossSite(req)) throw new HttpError(403, 'this request comes from another site');
     let body: unknown;
-    if (req.method !== 'GET') {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c as Buffer);
-      body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
-    }
+    if (req.method !== 'GET') body = await readBody(req, url.pathname === '/api/uploads' ? MAX_UPLOAD * 2.5 : BODY_MAX);
     // Project context for project credentials: only a project the signed-in user belongs to.
     const pid = String(req.headers['x-gh-project'] ?? '');
     const cu = pid ? currentUser(req) : undefined;
@@ -1393,15 +1483,34 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const sessionId = projectId && sid && state.conversations.some((c) => c.id === sid && c.projectId === projectId) ? sid : undefined;
     const out = await reqCtx.run({ projectId, sessionId, userId: (cu ?? currentUser(req))?.id }, () => r.h(req, params, body, url));
     const rawOut = (out as { __raw?: { type: string; body: string; filename?: string } } | null)?.__raw;
-    if (rawOut) return void res.writeHead(200, { 'content-type': rawOut.type, ...(rawOut.filename ? { 'content-disposition': `attachment; filename="${rawOut.filename}"` } : {}), ...respHeaders.get(req) }).end(rawOut.body);
+    if (rawOut) return void res.writeHead(200, { ...API_HEADERS, 'content-type': rawOut.type, ...(rawOut.filename ? { 'content-disposition': `attachment; filename="${rawOut.filename}"` } : {}), ...respHeaders.get(req) }).end(rawOut.body);
     const json = JSON.stringify(out);
     // Large JSON (card lists, run evidence) is gzipped; over Tailscale this is the difference between ~1 MB and ~100 kB.
     if (json.length > 16384 && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) {
-      res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', vary: 'accept-encoding', ...respHeaders.get(req) }).end(gzipSync(json, { level: 6 }));
-    } else res.writeHead(200, { 'content-type': 'application/json', ...respHeaders.get(req) }).end(json);
+      res.writeHead(200, { ...API_HEADERS, 'content-type': 'application/json', 'content-encoding': 'gzip', vary: 'accept-encoding', ...respHeaders.get(req) }).end(gzipSync(json, { level: 6 }));
+    } else res.writeHead(200, { ...API_HEADERS, 'content-type': 'application/json', ...respHeaders.get(req) }).end(json);
   } catch (err) {
     const status = err instanceof HttpError ? err.status : typeof (err as any)?.status === 'number' ? (err as any).status : (err as any)?.name === 'ZodError' ? 400 : 500;
     if (status === 500) console.error(err);
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+    // A failed protocol check says which checks failed (the node kit prints them).
+    const checks = (err as { checks?: unknown })?.checks;
+    // A body that was refused for its size is still arriving: the connection is closed once the answer is out.
+    if (status === 413) res.once('finish', () => req.destroy());
+    res.writeHead(status, { ...API_HEADERS, 'content-type': 'application/json', ...(status === 413 ? { connection: 'close' } : {}) }).end(JSON.stringify({ error: err instanceof Error ? err.message : String(err), ...(Array.isArray(checks) ? { checks } : {}) }));
   }
-}).listen(PORT, HOST, () => { pickUp(); console.log(`[api] http://${HOST}:${PORT}  adapter=${geonexus.kind}  llm=${llmAvailable() ? `${currentProvider().label} ${state.settings.llm.model}` : 'off (contract planner)'}`); });
+});
+// A request may take long (a relayed file, a long poll); a client that sends nothing at all does not hold a connection.
+server.headersTimeout = 30_000;
+server.requestTimeout = 15 * 60_000;
+// Stopping: what a save() is still waiting to write is written first, so the last change is never lost.
+process.on('exit', () => flush());
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  process.on(sig, () => {
+    console.log(`[api] ${sig}: saving and stopping`);
+    flush();
+    server.close();
+    // Open connections (long polls, streams) do not keep the process: it leaves after a moment either way.
+    setTimeout(() => process.exit(0), 300).unref();
+  });
+}
+server.listen(PORT, HOST, () => { pickUp(); startBackups(); console.log(`[api] http://${HOST}:${PORT}  adapter=${geonexus.kind}  llm=${llmAvailable() ? `${currentProvider().label} ${state.settings.llm.model}` : 'off (contract planner)'}`); });

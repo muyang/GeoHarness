@@ -8,6 +8,8 @@ import { MapView } from '../components/MapView.tsx';
 import { Spinner } from '../components/bits.tsx';
 import { StepOutputs, checkLabel } from '../components/Outputs.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { CasePublish } from '../components/CasePublish.tsx';
+import { stamp } from '../lib/time';
 
 const FAILURES: FailureClass[] = ['intent_unclear', 'missing_resource', 'contract_incompatible', 'execution_failed', 'result_unacceptable'];
 
@@ -41,7 +43,7 @@ export function Runs({ id, session }: { id?: string; session?: string }) {
             <thead><tr><th>{t('ss.when')}</th><th>{t('ss.question')}</th><th>{t('ss.session')}</th><th>{t('ss.status')}</th><th>{t('ss.by')}</th></tr></thead>
             <tbody>{list.map((r) => (
               <tr key={r.id} className={r.id === current ? 'on' : ''}>
-                <td className="xs mono"><a href={link(r.id)}>{r.createdAt.slice(0, 16).replace('T', ' ')}</a></td>
+                <td className="xs mono"><a href={link(r.id)}>{stamp(r.createdAt)}</a></td>
                 <td className="small">{r.label ? <span className="tag">{r.label}</span> : null} {r.task?.utterance ?? '—'}</td>
                 <td className="xs">{r.session ? <a href={href('runs', 'session', r.session.id)}>{r.session.title ?? r.session.id}</a> : <span className="muted">—</span>}</td>
                 <td><span className={`tag ${r.status === 'succeeded' || r.status === 'accepted' ? 'ok' : r.status === 'cancelled' ? '' : 'bad'}`}>{t(`ac.status.${r.status}`)}</span></td>
@@ -147,6 +149,8 @@ function RunView({ id }: { id: string }) {
       {msg && <div className={`notice ${msg.kind}`} role="status">{msg.text}</div>}
       {run.evidence.some((e) => e.simulated) ? <div className="notice info">{t('ac.simulatedNote')}</div> : run.evidence.length > 0 && <div className="notice ok">{t('ac.real')}</div>}
 
+      {run.status === 'accepted' && <CasePublish runId={run.id} onDone={load} />}
+
       <div className="cols">
         <section className="card" style={{ flex: '3 1 520px', padding: '4px 20px 8px' }} aria-labelledby="ev-h">
           <div className="row between" style={{ padding: '14px 0 10px' }}><h2 id="ev-h">{t('ac.evidence')}</h2></div>
@@ -219,7 +223,7 @@ function RunView({ id }: { id: string }) {
           )}
 
           {run.status === 'accepted' && (
-            <section className="card pad stack-s" style={{ borderColor: 'var(--accent)' }}>
+            <section className="card pad stack-s">
               <h2>{t('ac.publish')}</h2>
               <p className="small" style={{ color: 'var(--ink-2)' }}>{t('ac.publishHint')}</p>
               {run.publishedWorkflow ? (
