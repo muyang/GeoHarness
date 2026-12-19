@@ -8,10 +8,13 @@
 //! `data/`, `cards/`, `tasks/`, `reports/`. That sameness is the point — moving
 //! work between them must not change what the work looks like.
 //!
-//! Not ported here, and not pretended to be: syncing a local folder's inventory
-//! into cards, the outbox the connector pulls, and the private-node registry that
-//! lets a lent computer execute steps. A local workspace today can be created,
-//! connected and heartbeated; it does not yet run anything.
+//! The Rust server can create and connect a local workspace, send its
+//! open/ask/stay file policies, heartbeat the lease, keep the connector in the
+//! dynamic node registry, and queue the outbox the connector pulls. Not ported
+//! yet: loading the folder's inventory/cards from the node's `geo.describe` and
+//! `ws.profile`, reading its files through the connector's resource tool, and
+//! persisting the per-workspace node key across a restart. Local movement works
+//! where workspace cards/resources are supplied another way.
 
 use gh_core::User;
 use serde_json::{json, Map, Value};

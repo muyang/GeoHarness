@@ -30,7 +30,7 @@ All Python GeoNodes are loopback-only. Only Nginx is exposed. Data stays in `dat
   used by `npm run start`.
 - Python 3.12. The GeoNodes and Python-side checks need the SDK in a local venv:
   `python3.12 -m venv .venv` then install `geonexus-core[http]` and `geonexus-sdk[server,geo]` from the
-  pinned SDK commit (see README → Setup), plus `pillow`.
+  pinned SDK commit (see README → Setup), plus `pillow` and `rasterio` (the local raster adapter uses rasterio through `scripts/raster_io.py`).
   On the delivery machine the venv was linked to an existing SDK 1.2.0 environment; any venv with the two
   distributions at 1.2.0 works.
 - The study-area data (`data/sources/wuhan/`) or another area populated with `npm run fetch`.
@@ -59,6 +59,10 @@ TypeScript server is loaded directly: user/session keys use TypeScript's camelCa
 cards are backfilled on load. Local GeoNodes are configured peers, not registry-discovered ones, so
 `GH_PEERS` must name them (the dev script and `deploy/geoharness.env.example` do).
 
+The release deployment must include `scripts/raster_io.py` (or set `GH_RASTER_HELPER`), and its Python
+environment must have `rasterio` for raster uploads/reads. The helper is only invoked for raster cards; vector
+uploads and all runs without raster data work without it.
+
 Copy `deploy/geoharness.env.example` to `/etc/geoharness/geoharness.env` and fill in at least
 `GH_REGISTRY_KEY` (the same random value for nodes and API) and `GH_PUBLIC_URL` (must be reachable by the
 nodes; blob links use it). When the deployment is on one host at `HOST:8188` during development, set
@@ -82,7 +86,9 @@ Environment variables used by the server (selected):
 | `GH_STORE` | `data/store.json` | accounts/projects/conversations/jobs store |
 | `GH_DATA_DIR` | `data` | run/cache/data root (peer catalogue cache lives under `data/cache`) |
 | `GH_WORKSPACE_DIR`, `GH_UPLOAD_DIR`, `GH_PUBLISHED_DIR`, `GH_MERGES_DIR` | under `data/` | files owned by projects and runs |
-| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys |
+| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys, guest-node keys (`guest-node-keys.json`, 0600) |
+| `GH_RASTER_PYTHON` | `.venv/bin/python`, else `python3` | Python interpreter with rasterio for local raster reads |
+| `GH_RASTER_HELPER` | `scripts/raster_io.py` beside the app | path to the raster helper when the deployment moves it |
 | `OGE_ACCOUNT_FILE` | `~/.config/geonexus/oge-account.json` | OGE account (0600) |
 | `GH_AREA` | `wuhan` | study area name; sources under `data/sources/<area>` |
 | `GH_RUN_PARALLEL` | 6 | steps a run starts at once |
@@ -163,8 +169,8 @@ new host — the manifests still record what was used.
   `docs/DELIVERY.md`).
 - Scientific validity of a result is a human judgement; the platform records evidence, manifests and
   acceptance checks but does not certify correctness.
-- The Rust baseline's open parity gaps (task-interpretation quality, local raster adapter, board report
-  without a merge, guest-node persistence, placement details, storage quota) are listed in
+- The Rust baseline's open parity gaps (task-interpretation quality, answer retrieval, the real
+  local-workspace connector inventory/read/key-persistence path, runtime-replanned/workflow placement) are listed in
   `rust/PORT-STATUS.md` and `docs/DELIVERY.md`; the TypeScript reference server is available for comparison.
 - The test suites depend on running GeoNodes, the Python venv and external peers; a clean CI run should
   provision them.

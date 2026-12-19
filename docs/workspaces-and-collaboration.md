@@ -91,6 +91,8 @@ What happens when you run it:
 
 GeoHarness has to know what each file means. It reads the concept from `workspace.json` notes or the inventory's `knowledge_refs`. If neither has one, it suggests a GeoKG concept from the file and column names, and you confirm or change it in the workspace table (*What it holds*). A file with no concept stays *not usable yet*.
 
+**Rust baseline status (2026-12-20).** The Rust server can create a local workspace, return its connect token, carry the owner's open/ask/stay policy and heartbeat the lease, but it does not yet load the folder's `geo.describe`/`ws.profile` inventory into cards, read its files through the connector's resource tool, or persist the per-workspace node key across a server restart. Use the TypeScript reference (`npm run dev:ts`) for local-workspace work until those paths are ported; see `docs/DELIVERY.md` §5.
+
 **Network.** GeoHarness calls the local node directly ("push mode"), so the computer must be reachable from the GeoHarness host, for example on the same LAN or over Tailscale. The connector reports its address itself; set `GH_LOCAL_HOST` or `GH_LOCAL_ENDPOINT` to override it. *Design only:* a pull/relay mode for computers behind NAT, where the connector holds a long poll and GeoHarness queues read requests on it.
 
 ### Privacy of local data

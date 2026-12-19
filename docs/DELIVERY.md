@@ -1,6 +1,6 @@
 # GeoHarness delivery baseline — Rust
 
-Date: 2026-12-17 (switch to Rust). Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
+Date: 2026-12-17 (switch to Rust); phase-7 update 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
 decision, what changed to make the Rust server the default, what was verified, and the parity gaps that are
 still open. Command-level evidence is in
 [`docs/evidence/2026-12-17-rust-switch.md`](evidence/2026-12-17-rust-switch.md).
@@ -24,14 +24,15 @@ triggered fallback chains; phase-4 adds rules-only question/search routing when 
 model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
 artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations and
 discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. `cargo test
---workspace` is 346 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+--workspace` is 354 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
 HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
-execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. Remaining
+execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). Remaining
 planner/runtime gaps: the answer's lexical GeoKG retrieval, resource-directory hits, GeoKG geo-entity mentions
-and live peer-knowledge refresh; unauthorized workspace-private steps remain on the guarded refusal path. The
-local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`)
-remains the comparison target while those are closed.
+and live peer-knowledge refresh; unauthorized workspace-private steps remain on the guarded refusal path.
+Phase 7 closes the local raster adapter, owner cloud-storage quota, guest persistence, board reports from parts
+and the listed placement approximations; §5 records what remains (the real local-workspace connector path and
+runtime-replanned/workflow placement). The TypeScript reference (`npm run dev:ts`) remains the comparison target.
 
 ## 2. What changed for the switch
 
@@ -41,7 +42,7 @@ remains the comparison target while those are closed.
 | Existing data | Rust state loading accepts TypeScript's `passwordHash`/`createdAt`/`userCards` field names; a TS store has no Rust seed cards, so missing seed cards are backfilled on load. Users, projects, settings and sessions from the live TS store were loaded and used in the verification. |
 | Catalogue | Rust imports each configured node's catalogue at startup (background). A cache under `data/cache/<node>-catalog.json` is read first; live imports write it; `POST /api/nodes/{id}/reload` forces a live refresh. The dev script and `deploy/geoharness.env.example` list the local GeoNodes in `GH_PEERS`. |
 | Card semantics | Built-in GeoNodes (gh-data-01 / gh-compute-01) publish generic conversions of their cards. Importing them shadowed `gc:skill/uncertainty-note`, added 26 duplicate skills, and overwrote seed data cards such as `worldpop-2020` (their quantities became `data.generic`). The importer now keeps existing seed cards for built-in nodes and imports only new IDs; startup also restores a seed card whose stored copy is bound to a built-in node. Local card semantics then match the TS catalogue (828 vs 827 cards in this environment). |
-| Quotas | `runsPerDay` is enforced for the account's plan and per project (429), concurrent-jobs limit is checked, and the run-entry routes (run, sweep, batch, rerun) plus the board run path (account limit) call the check. **Storage quota is still not enforced** (see §5). |
+| Quotas | `runsPerDay` and concurrent jobs are enforced for the account's plan and per project (429), and the run-entry routes (run, sweep, batch, rerun) plus the board run path (account limit) call the check. The project owner's cloud storage is enforced before runs and uploads (507); `/api/me/usage` counts cloud workspaces, owned projects' run outputs and uploads. |
 | Registry | `POST /api/cards/{id}/submit`, `POST /api/reviews/{id}` and published-result cards now call the GeoNexus registry (`/cards`, `/cards/{id}/{decision}`) with `X-API-Key: $GH_REGISTRY_KEY`. Failures are reported in the response's `registry` string and do not pretend to have succeeded. |
 | Health | `/api/health` now reports actual LLM availability (was hardcoded `false`). It reports `adapter`, `area`, registry reachability and card count. |
 | Web host | Vite's default host is now `127.0.0.1` instead of a fixed LAN address. `API_HOST`/`API_PORT` are accepted by the Rust server; the dev script binds loopback by default. |
@@ -53,7 +54,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **346 passing** (60 gh-core, 136 gh-api lib, 137 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **354 passing** (60 gh-core, 136 gh-api lib, 145 gh-api HTTP, 4 + 7 + 2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -138,21 +139,19 @@ data, not committed); record them with the environment.
    graph's multi-hop activation, resource-directory hits, GeoKG geo-entity mentions, live peer-knowledge
    refresh, and the chain planner's specialised shapes. Unauthorized workspace-private steps remain on the
    guarded refusal path.
-2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
-3. Guest nodes are in memory (the connector re-registers them).
-4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
-   output is counted downstream rather than with the TS consumer rule.
-5. Board report only reports a merged version; the TS server can report from parts' runs without a merge.
-6. Board `run`/`accept` are implemented but not covered end-to-end by tests.
-7. Storage quota is not enforced (runs/day, concurrent jobs and project daily quota are).
-8. AutoGIS is a Python bridge outside the crate (by design); OGE data movement to OGE is not implemented
+2. **The real local-workspace connector path is not complete.** Rust can create a computer workspace, send its
+   open/ask/stay file policies, heartbeat the lease and register the node; it does not yet load the folder's
+   inventory/cards from the node (`geo.describe` + `ws.profile`), read workspace files through the connector's
+   resource tool, or persist the per-workspace node key across a restart. Until that is ported, local movement
+   works where workspace cards/resources are supplied another way. The TypeScript server has that path.
+3. **Runtime-replanned and workflow-expanded steps are not re-placed.** Placement is computed for the expanded
+   authored plan, including fallbacks, and enforced for those steps. A step created at run time by the
+   alternative-source replanner, and steps from workflow cards (which this port does not expand), are not passed
+   through placement. Alternative sources require public auth, so the run-time case is narrow.
+4. AutoGIS is a Python bridge outside the crate (by design); OGE data movement to OGE is not implemented
    (OGE execution needs an account).
-9. Registry write and quota paths need dedicated integration tests; the store migration covered users,
+5. Registry write and quota paths need dedicated integration tests; the store migration covered users,
    projects, settings and sessions in one live store, not every historical state shape.
-10. **Node data handoff — fixed in the follow-up.** Blob links, a `/api/blob/{token}` endpoint,
-    `/artifact` bring-back and period-pinned card reads are now implemented and verified (§7). Automatic
-    execution spot checks pass; the phase-2 final run executed all 29 runnable cases, including the
-    previously failing period and transfer cases.
 
 ## 6. Acceptance checklist for a pilot
 
@@ -167,6 +166,9 @@ data, not committed); record them with the environment.
       **29/29**, acceptance **29/29** (expected-gap case excluded). Rows:
       `docs/evidence/bench-rust-2026-12-18-run-final.json`; phase-2 changes and data-service probes:
       `docs/evidence/2026-12-18-phase2.md`.
+- [x] The phase-7 build repeats the full 30-case `--run` (2026-12-20) at **29/29 execution and 29/29
+      acceptance**; rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`, narrative
+      `docs/evidence/2026-12-20-phase7.md`.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -252,7 +254,7 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
   ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
   ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
-- `cargo test --workspace`: **312 passing at that point** (now 346; 60 + 136 + 137 + 4 + 7 + 2). Tests cover loop expansion,
+- `cargo test --workspace`: **312 passing at that point** (now 354; 60 + 136 + 145 + 4 + 7 + 2). Tests cover loop expansion,
   `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
   zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
@@ -313,15 +315,40 @@ consumers. `cargo test --workspace` is 346 passing. Its plan-only run is 30/30 a
 limitation is deliberate: the Rust answer's KG retrieval is lexical (not the TS graph activation), reads cached
 peer knowledge, and does not yet include open-source resource hits or GeoKG geo-entity mentions.
 
+### Phase 7 (2026-12-20): raster, quotas, guests, board and movement
+
+Phase 7 adds the local raster adapter (`scripts/raster_io.py` with rasterio; GeoTIFF uploads and published
+results, WGS84 coverage, native-CRS ports and bbox crops on read; 45 MB upload body limit and a GeoTIFF picker
+in the workbench), enforced owner cloud storage (HTTP 507; usage now counts cloud workspaces, run outputs,
+uploads and running jobs), persisted guest nodes/keys (keys in `GH_SECRETS_DIR/guest-node-keys.json`, mode 0600;
+active stays restored at startup, expired stays removed and hidden), board reports from the parts' runs before
+a merge, and board run/accept coverage. The movement checklist expands loops before placement; a run preflights
+the expanded plan, refuses data needs before calling nodes, commits the grants it used (spending a `once` grant),
+runs operator steps on the placed node, passes/reads restricted inputs in place, keeps restricted outputs on the
+node, passes `_release` for granted releases, records movement evidence and renders movement flows, in-place
+reads and kept outputs in reports. Node evidence outputs now carry the TypeScript-shaped `uri`/`file`/`geojson`
+fields alongside the raw artifacts, and local workspace files use the UI/TS open/ask/stay policy vocabulary.
+The real local-workspace connector path (loading `geo.describe`/`ws.profile` inventory and reading through the
+resource tool) and re-placement of runtime-replanned/workflow steps remain open, as does the TypeScript movement
+scenario that depends on the former.
+
+`cargo test --workspace` is **354 passing** (60 + 136 + 145 + 4 + 7 + 2). New HTTP tests cover owner storage
+accounting/507, guest keys/restart/expiry, board run/accept and pre-merge reports, raster upload/read and raster
+result publication, loop-expanded placement, read-only checks, once grants (including a granted release) and a
+workspace read/keep route with simulated nodes. The phase-7 plan-only run is **30/30 discovery and 30/30
+composability** (`docs/evidence/bench-rust-2026-12-19-plan-phase7.json`). The full benchmark result:
+**30/30 discovery, 30/30 composability, 29/29 execution, 29/29 acceptance** (rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`; plan-only rows `docs/evidence/bench-rust-2026-12-19-plan-phase7.json`; narrative `docs/evidence/2026-12-20-phase7.md`).
+
 ## 8. Residual work before external production
 
 1. Close the remaining answer-rendering gaps: lexical GeoKG retrieval (instead of graph activation),
    open-source resource hits, GeoKG geo-entity mentions, and live peer-knowledge refresh from
    `catalog.knowledge`.
-2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
-3. Add integration tests for registry submission/review, quotas and store migration.
-4. Re-run the full benchmark with `--run` after any further planner/runtime change; the current final build
-   records 29/29 execution and 29/29 acceptance on the Rust server. The TypeScript reference was not re-run
-   in this phase.
+2. Close the real local-workspace connector inventory/read path, and pass runtime-replanned/workflow steps through movement placement; the listed adapter/board/guest/placement approximations are closed.
+3. Add integration tests for registry submission/review and store migration; quota and storage paths now have integration tests.
+4. Re-run the full benchmark with `--run` after any further planner/runtime change; the phase-7 final build
+   records 29/29 execution and 29/29 acceptance on the Rust server (rows
+   `docs/evidence/bench-rust-2026-12-20-run-phase7.json`). The TypeScript reference was not re-run in this
+   phase.
 5. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
    `docs/DEPLOYMENT.md`.
