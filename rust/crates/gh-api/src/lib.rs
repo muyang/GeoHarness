@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod cards;
 pub mod acquire;
+mod answer_kg;
 pub mod aliases;
 pub mod board;
 pub mod bridges;
@@ -1008,7 +1009,7 @@ async fn answer_message(
 /// `POST /api/tasks/parse`: the model reads the message first when one is
 /// configured and can return a task, follow-up, clarification, view change, or
 /// question/search answer. Without a usable model reading, the rules build and
-/// check a task and handle explicit follow-ups.
+/// check a task, handle explicit follow-ups, and answer questions/searches.
 async fn parse_task(
     State(store): State<Shared>,
     headers: HeaderMap,
@@ -1177,15 +1178,15 @@ async fn parse_task(
     if previous.is_none() {
         let probe = planner::parse_task_rules(&store, &utterance, &map, lang);
         if crate::intent::intent_of(&utterance, &probe) == "compute" {
-        let parts = composite::tasks(&store, &utterance, lang, &map);
-        if parts.len() > 1 {
-            let first = parts[0].clone();
-            return Ok(Json(json!({
-                "task": first,
-                "parts": parts,
-                "followUp": false,
-            })));
-        }
+            let parts = composite::tasks(&store, &utterance, lang, &map);
+            if parts.len() > 1 {
+                let first = parts[0].clone();
+                return Ok(Json(json!({
+                    "task": first,
+                    "parts": parts,
+                    "followUp": false,
+                })));
+            }
         }
     }
 

@@ -25,6 +25,17 @@ fn fixture() -> Fixture {
     Fixture { _dir: dir, app: app(store) }
 }
 
+/// A store preloaded with peer knowledge, so answer tests do not depend on the
+/// developer's `data/cache/*-knowledge.json`.
+fn fixture_with_extra(extra: Value) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.json");
+    let mut state = State::fresh();
+    state.extra.insert("peerKnowledge".into(), extra);
+    let store = std::sync::Arc::new(SharedState::new(state, path));
+    Fixture { _dir: dir, app: app(store) }
+}
+
 async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, header::HeaderMap, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -2028,6 +2039,69 @@ async fn a_data_search_falls_back_to_rules_after_a_model_failure() {
     assert_eq!(body["answer"]["by"], "rules", "{body}");
     assert!(body["llmError"].as_str().unwrap().contains("mock model unavailable"), "{body}");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the answer must not retry the failed model");
+}
+
+#[tokio::test]
+async fn a_rule_answer_cites_peer_case_studies_and_discovery_leads() {
+    let knowledge = serde_json::json!({
+        "cases": [{
+            "id": "rural-access-index",
+            "name": { "en": "Rural Access Index (SDG 9.1.1)", "zh-CN": "农村道路可达性指数（SDG 9.1.1）" },
+            "summary": { "en": "Share of rural people within 2 km of an all-season road.", "zh-CN": "全天候道路 2 公里内农村人口比例。" },
+            "steps": [{ "en": "Gridded population" }, { "en": "Road buffer" }],
+            "concept": "accessibility.rural_access",
+            "goal": "indicator.rural_access",
+            "papers": ["10.1596/1813-9450-7876"],
+            "operators": ["gc:operator/access-share"],
+            "example": { "en": "Rural access index by county in Kenya", "zh-CN": "肯尼亚各县农村道路可达性指数" }
+        }],
+        "papers": [{
+            "doi": "10.1596/1813-9450-7876",
+            "title": "New Rural Access Index",
+            "authors": "Iimi A, Ahmed F",
+            "year": 2016,
+            "url": "https://doi.org/10.1596/1813-9450-7876"
+        }],
+        "candidates": { "datasets": [{
+            "id": "10.5281/zenodo.1",
+            "doi": "10.5281/zenodo.1",
+            "theme": "cropland",
+            "title": "Global cropland extent fractions 2000-2022 at 250 m",
+            "url": "https://doi.org/10.5281/zenodo.1",
+            "licence": "cc-by-sa-4.0",
+            "papers": [],
+            "status": "needs-review",
+            "reasons": ["no paper DOI documents it"]
+        }] }
+    });
+    let f = fixture_with_extra(knowledge);
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "How is the rural access index computed?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["intent"], "query", "{body}");
+    assert_eq!(body["answer"]["kg"]["cases"][0]["id"], "case:rural-access-index", "{body}");
+    assert_eq!(body["answer"]["kg"]["cases"][0]["papers"][0]["doi"], "10.1596/1813-9450-7876", "{body}");
+    assert!(body["answer"]["text"].as_str().unwrap().contains("doi:10.1596/1813-9450-7876"), "{body}");
+    assert!(body["answer"]["followUps"].as_array().unwrap().iter().any(|q| q.as_str().unwrap().contains("Kenya")), "{body}");
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "Find data on global cropland extent", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["intent"], "retrieval", "{body}");
+    assert_eq!(body["answer"]["kg"]["discovered"][0]["id"], "cand:10.5281/zenodo.1", "{body}");
+    assert_eq!(body["answer"]["kg"]["discovered"][0]["ready"], false, "{body}");
+    assert!(body["answer"]["text"].as_str().unwrap().contains("leads only"), "{body}");
 }
 
 #[tokio::test]
