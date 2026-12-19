@@ -17,6 +17,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = gh_store::default_path();
     let store = SharedState::load(path.clone())?;
     tracing::info!(store = %path.display(), "state loaded");
+    let guests = gh_api::guests::restore(&store);
+    tracing::info!(restored = %guests["restored"], expired = %guests["expired"], "guest nodes restored");
 
     // Import each configured node's catalogue at startup, like the TypeScript
     // server's loadPeerCatalogs(). A large peer (GGPG) takes tens of seconds;

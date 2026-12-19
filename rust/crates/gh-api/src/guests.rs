@@ -2,6 +2,10 @@
 //! for a limited time — its cards are visible to that project's members, and to
 //! nobody else. Nothing about it is installed into the platform's own catalogue.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
 use gh_core::{Project, ProjectRole, User};
 use serde_json::{json, Value};
 
@@ -32,6 +36,74 @@ fn lets_iso(ms: i64) -> String {
     chrono::DateTime::from_timestamp(ms / 1000, 0)
         .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_else(gh_core::now_iso)
+}
+
+fn secrets_dir() -> PathBuf {
+    std::env::var("GH_SECRETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            PathBuf::from(format!("{home}/.config/geoharness"))
+        })
+}
+
+fn keys_path() -> PathBuf {
+    secrets_dir().join("guest-node-keys.json")
+}
+
+fn read_keys() -> HashMap<String, String> {
+    std::fs::read(keys_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Writes the guest-node key map with owner-only access. Keys never enter the
+/// store; they live beside the LLM key files, as in the TypeScript server.
+fn write_keys(keys: &HashMap<String, String>) -> Result<(), ApiError> {
+    let dir = secrets_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError::new(500, format!("guest keys directory: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = keys_path();
+    let bytes = serde_json::to_vec(keys).unwrap_or_else(|_| b"{}".to_vec());
+    std::fs::write(&path, bytes).map_err(|e| ApiError::new(500, format!("guest key file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+static KEYS_LOCK: Mutex<()> = Mutex::new(());
+
+fn remember_key(id: &str, key: Option<&str>) -> Result<(), ApiError> {
+    let _guard = KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = read_keys();
+    let changed = match key {
+        Some(key) if !key.is_empty() => {
+            let changed = keys.get(id).map(String::as_str) != Some(key);
+            keys.insert(id.to_string(), key.to_string());
+            changed
+        }
+        _ => keys.remove(id).is_some(),
+    };
+    if changed || (key.is_some() && !keys_path().exists()) {
+        write_keys(&keys)?;
+    }
+    Ok(())
+}
+
+fn forget_key(id: &str) {
+    let _guard = KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = read_keys();
+    if keys.remove(id).is_some() {
+        let _ = write_keys(&keys);
+    }
 }
 
 fn guests(store: &Shared) -> Vec<Value> {
@@ -243,6 +315,7 @@ pub fn join(
         "ok": true,
         "keyed": key.is_some(),
     });
+    remember_key(&node_id, key)?;
     // Register the node and read its cards, then mark them as the guest's own:
     // visible to this project's members, and only to them.
     crate::node::register_dynamic(Node {
@@ -358,6 +431,7 @@ pub fn leave(store: &Shared, id: &str) -> Result<bool, ApiError> {
         return Ok(false);
     }
     crate::node::unregister_dynamic(id);
+    forget_key(id);
     {
         let mut state = store.lock();
         state.cards.retain(|card| {
@@ -390,4 +464,39 @@ pub fn active_for(store: &Shared, node_id: &str) -> Option<Value> {
         g.get("id").and_then(Value::as_str) == Some(node_id)
             && g.get("until").and_then(Value::as_str).and_then(parse_iso).map(|t| t > now_ms()).unwrap_or(false)
     })
+}
+
+/// Re-admit active guests after a restart: register each node again with its
+/// saved key, and remove stays that have expired. Cards and the guest record are
+/// already in the store, so no network call is needed to make them usable.
+pub fn restore(store: &Shared) -> Value {
+    let keys = read_keys();
+    let now = now_ms();
+    let mut restored = 0usize;
+    let mut expired = 0usize;
+    for guest in guests(store) {
+        let Some(id) = guest.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
+        let active = guest
+            .get("until")
+            .and_then(Value::as_str)
+            .and_then(parse_iso)
+            .map(|until| until > now)
+            .unwrap_or(false);
+        if !active {
+            if leave(store, &id).unwrap_or(false) {
+                expired += 1;
+            }
+            continue;
+        }
+        let Some(url) = guest.get("url").and_then(Value::as_str) else { continue };
+        let key = keys.get(&id).cloned();
+        crate::node::register_dynamic(Node {
+            id: id.clone(),
+            url: url.trim_end_matches('/').to_string(),
+            label: format!("guest {id}"),
+            key,
+        });
+        restored += 1;
+    }
+    json!({ "restored": restored, "expired": expired })
 }

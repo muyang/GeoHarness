@@ -3932,6 +3932,73 @@ async fn the_owners_cloud_storage_is_measured_and_enforced() {
 }
 
 #[tokio::test]
+async fn guest_keys_survive_a_restart_and_expired_guests_disappear() {
+    let _guard = lock_secrets();
+    let secrets = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", secrets.path());
+    let _peers = set_peers("geokg=http://127.0.0.1:9");
+    let url = mock_guest_node().await;
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let _project = a_project(&owner, &f.app, "Nairobi").await;
+
+    let (status, _, joined) = send(
+        &f.app,
+        with_cookie("POST", "/api/guests", &owner, Some(serde_json::json!({
+            "endpoint": url, "hours": 8, "key": "guest-secret-123"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["keyed"], true, "{joined}");
+    assert!(gh_api::node::dynamic_nodes().iter().any(|n| n.id == "guest-x" && n.key.as_deref() == Some("guest-secret-123")));
+    let key_file = secrets.path().join("guest-node-keys.json");
+    let keys: Value = serde_json::from_slice(&std::fs::read(&key_file).unwrap()).unwrap();
+    assert_eq!(keys["guest-x"], "guest-secret-123");
+
+    // Simulated restart: the in-memory registry is gone, but the saved key and
+    // the verified guest record restore the node at startup.
+    gh_api::node::unregister_dynamic("guest-x");
+    assert!(gh_api::node::dynamic_nodes().iter().all(|n| n.id != "guest-x"));
+    let restored = gh_api::guests::restore(&store);
+    assert_eq!(restored["restored"], 1, "{restored}");
+    assert!(gh_api::node::dynamic_nodes().iter().any(|n| n.id == "guest-x" && n.key.as_deref() == Some("guest-secret-123")));
+    let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Guest%20demo", &owner, None)).await;
+    assert!(mine["cards"].as_array().unwrap().iter().any(|c| c["id"] == "gc:data/guest-demo"), "{mine}");
+
+    // Let the stay run out in the store: the card is hidden immediately, and a
+    // restore removes the stale record, card and secret.
+    {
+        let mut state = store.lock();
+        if let Some(list) = state.extra.get_mut("guests").and_then(Value::as_array_mut) {
+            for guest in list {
+                guest["until"] = serde_json::json!("2020-01-01T00:00:00.000Z");
+            }
+        }
+        for card in state.cards.iter_mut() {
+            if let Some(tag) = card.pointer_mut("/extensions/guest/until") {
+                *tag = serde_json::json!("2020-01-01T00:00:00.000Z");
+            }
+        }
+        for card in state.user_cards.iter_mut() {
+            if let Some(tag) = card.pointer_mut("/extensions/guest/until") {
+                *tag = serde_json::json!("2020-01-01T00:00:00.000Z");
+            }
+        }
+    }
+    let (_, _, hidden) = send(&f.app, with_cookie("GET", "/api/cards?q=Guest%20demo", &owner, None)).await;
+    assert!(!hidden["cards"].as_array().unwrap().iter().any(|c| c["id"] == "gc:data/guest-demo"), "an expired guest card must not be visible: {hidden}");
+    let expired = gh_api::guests::restore(&store);
+    assert_eq!(expired["expired"], 1, "{expired}");
+    let (_, _, left) = send(&f.app, with_cookie("GET", "/api/guests", &owner, None)).await;
+    assert_eq!(left["guests"].as_array().unwrap().len(), 0, "{left}");
+    let empty: Value = serde_json::from_slice(&std::fs::read(&key_file).unwrap()).unwrap();
+    assert!(empty.get("guest-x").is_none(), "{empty}");
+    std::env::remove_var("GH_SECRETS_DIR");
+    gh_api::node::unregister_dynamic("guest-x");
+}
+
+#[tokio::test]
 async fn a_cards_owner_sets_how_its_data_moves() {
     let f = fixture();
     let owner = sign_in(&f.app, "ann").await;

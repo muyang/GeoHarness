@@ -129,6 +129,15 @@ fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
     // A guest node's cards belong to the project that admitted it, and to nobody
     // else: they are not part of the platform's own catalogue.
     if let Some(project_id) = card.pointer("/extensions/guest/project").and_then(Value::as_str) {
+        let expired = card
+            .pointer("/extensions/guest/until")
+            .and_then(Value::as_str)
+            .and_then(|until| chrono::DateTime::parse_from_rfc3339(until).ok())
+            .map(|until| until.timestamp_millis() <= chrono::Utc::now().timestamp_millis())
+            .unwrap_or(true);
+        if expired {
+            return false;
+        }
         let Some(user) = user else { return false };
         let state = store.lock();
         return state
