@@ -329,6 +329,7 @@ pub fn answer(
     history: &[Value],
     topic: &str,
     user: Option<&gh_core::User>,
+    use_model: bool,
 ) -> Value {
     let intent = if intent == "retrieval" { "retrieval" } else { "query" };
     let mut places_found: Vec<Value> = places::find(store, utterance).unwrap_or_default();
@@ -352,7 +353,7 @@ pub fn answer(
     let top_cards: Vec<Value> = cards.iter().take(8).cloned().collect();
     let hits: Vec<Value> = cards.iter().take(8).map(|c| card_hit(c, lang)).collect();
     let fact_text = facts(&places_found, &top_cards, lang);
-    let (text, follow_ups, by) = if llm::enabled(store) {
+    let (text, follow_ups, by) = if use_model && llm::enabled(store) {
         let provider_id = llm::active_provider_id(store).unwrap_or_else(|| "anthropic".into());
         let model = llm::provider(&provider_id).map(|p| llm::model_of(store, p)).unwrap_or_default();
         let system = "You are the assistant of GeoHarness, a geospatial analysis platform for GIS analysts. \

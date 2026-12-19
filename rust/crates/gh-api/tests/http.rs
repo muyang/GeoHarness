@@ -1707,6 +1707,45 @@ async fn mock_model(reply: &'static str) -> String {
     format!("http://{addr}")
 }
 
+/// A model endpoint that fails the routing call, then answers a later call.
+/// The call counter lets a test prove that the rules fallback did not ask the
+/// answer model after the routing failure.
+async fn mock_model_fail_then_answer(reply: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::routing::post;
+    use axum::Json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = std::sync::Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/chat/completions",
+        post({
+            let hits = hits.clone();
+            move || {
+                let hits = hits.clone();
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": { "message": "mock model unavailable" } })),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "choices": [{ "message": { "content": reply } }] })),
+                        )
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), hits)
+}
+
 async fn enable_mock_model(f: &Fixture, admin: &str, url: &str) {
     let (status, _, body) = send(
         &f.app,
@@ -1933,6 +1972,62 @@ async fn a_rules_only_question_is_answered_without_a_model() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["task"].is_object(), "a computation still becomes a task: {body}");
+}
+
+#[tokio::test]
+async fn a_question_falls_back_to_rules_after_a_model_failure() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let (url, calls) = mock_model_fail_then_answer(
+        r#"{"answer":"This must not be called while routing failed.","followUps":[]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "What is population density?", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "a failed model must not force a task: {body}");
+    assert_eq!(body["answer"]["intent"], "query", "{body}");
+    assert_eq!(body["answer"]["by"], "rules", "{body}");
+    assert!(body["llmError"].as_str().unwrap().contains("mock model unavailable"), "{body}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the answer must not retry the failed model");
+}
+
+#[tokio::test]
+async fn a_data_search_falls_back_to_rules_after_a_model_failure() {
+    let f = fixture();
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", dir.path());
+    let admin = sign_in(&f.app, "ann").await;
+    let (url, calls) = mock_model_fail_then_answer(
+        r#"{"answer":"This must not be called while routing failed.","followUps":[]}"#,
+    )
+    .await;
+    enable_mock_model(&f, &admin, &url).await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &admin, Some(serde_json::json!({
+            "utterance": "Is there rainfall data for Kenya?", "lang": "en"
+        }))),
+    )
+    .await;
+    std::env::remove_var("GH_SECRETS_DIR");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "a failed model must not force a data search into a task: {body}");
+    assert_eq!(body["answer"]["intent"], "retrieval", "{body}");
+    assert_eq!(body["answer"]["by"], "rules", "{body}");
+    assert!(body["llmError"].as_str().unwrap().contains("mock model unavailable"), "{body}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the answer must not retry the failed model");
 }
 
 #[tokio::test]

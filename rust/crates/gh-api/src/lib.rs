@@ -983,12 +983,13 @@ async fn answer_message(
     lang: String,
     history: Vec<Value>,
     topic: String,
+    use_model: bool,
 ) -> Value {
     let intent_label = intent.clone();
     let joined = tokio::task::spawn_blocking(move || {
         llm::with_project(project.as_deref(), || {
             crate::intent::answer(
-                &store, &intent, &utterance, &lang, &history, &topic, Some(&user),
+                &store, &intent, &utterance, &lang, &history, &topic, Some(&user), use_model,
             )
         })
     })
@@ -1031,6 +1032,8 @@ async fn parse_task(
         .cloned()
         .unwrap_or_default();
     let mut llm_error: Option<String> = None;
+    let mut llm_tried = false;
+    let mut model_built_task = false;
     let session_id = body
         .get("sessionId")
         .and_then(Value::as_str)
@@ -1063,6 +1066,7 @@ async fn parse_task(
     // checked builder for follow-up tasks.
     if let Some(previous) = previous.as_ref() {
         if llm::enabled(&store) {
+            llm_tried = true;
             let project = project_context(&store, &headers);
             let rules = planner::parse_task_rules(&store, &utterance, &map, lang);
             let follow_lang = lang
@@ -1120,6 +1124,7 @@ async fn parse_task(
                         follow_lang.clone(),
                         history.clone(),
                         topic,
+                        true,
                     )
                     .await;
                     return Ok(Json(json!({ "answer": answer, "refined": true })));
@@ -1170,6 +1175,8 @@ async fn parse_task(
     // A compound question is several questions: each part gets its own task, so
     // each gets its own area, period and checks.
     if previous.is_none() {
+        let probe = planner::parse_task_rules(&store, &utterance, &map, lang);
+        if crate::intent::intent_of(&utterance, &probe) == "compute" {
         let parts = composite::tasks(&store, &utterance, lang, &map);
         if parts.len() > 1 {
             let first = parts[0].clone();
@@ -1178,6 +1185,7 @@ async fn parse_task(
                 "parts": parts,
                 "followUp": false,
             })));
+        }
         }
     }
 
@@ -1236,7 +1244,8 @@ async fn parse_task(
     // A configured model may fill what the rules left open. It runs on the
     // blocking pool (it is a blocking HTTP call) and every failure is reported
     // rather than swallowed: the task then stays exactly as the rules left it.
-    if llm::enabled(&store) {
+    if llm::enabled(&store) && !llm_tried {
+        llm_tried = true;
         let project = project_context(&store, &headers);
         // A new question is read by the model first. The model's reading is checked
         // against the catalogue and the gazetteer; if it is not a new computation
@@ -1279,6 +1288,7 @@ async fn parse_task(
         .await;
         match outcome {
             Ok(Ok(ParseModelCall::Built(interpret::BuiltMessage::Task { task: model_task, .. }))) => {
+                model_built_task = true;
                 task = model_task;
                 if let Some(interpretation) = task.get_mut("interpretation") {
                     if interpretation.get("applied").is_none() {
@@ -1321,6 +1331,7 @@ async fn parse_task(
                     model_lang,
                     history.clone(),
                     topic,
+                    true,
                 )
                 .await;
                 let mut view = json!({ "answer": answer, "refined": true });
@@ -1342,10 +1353,12 @@ async fn parse_task(
             Err(_) => llm_error = Some("the model call could not be scheduled".into()),
         }
     }
-    // With no model configured, the rules' reading of the kind of message is
-    // authoritative: a question or data search is answered from the platform
-    // facts, and only a computation becomes a task.
-    if !llm::enabled(&store) {
+    // When no model-built task stands, the rules' reading of the kind of message
+    // is authoritative: a question or data search is answered from the platform
+    // facts (rules-only, like the TypeScript fallback), and only a computation
+    // becomes a task. This runs after a failed model call or a model reply that
+    // did not settle on a task; a built task is not overridden.
+    if !model_built_task {
         let intent_kind = crate::intent::intent_of(&utterance, &task);
         if intent_kind != "compute" {
             let answer_lang = task
@@ -1362,9 +1375,14 @@ async fn parse_task(
                 answer_lang,
                 history.clone(),
                 String::new(),
+                false,
             )
             .await;
-            return Ok(Json(json!({ "answer": answer, "refined": false })));
+            let mut view = json!({ "answer": answer, "refined": false });
+            if let Some(error) = llm_error {
+                view["llmError"] = json!(error);
+            }
+            return Ok(Json(view));
         }
     }
     if let Some(id) = &session_id {
