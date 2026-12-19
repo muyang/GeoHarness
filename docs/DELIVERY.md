@@ -27,7 +27,7 @@ discovery leads in answers, authorized workspace concurrency and fallback-cycle 
 --workspace` is 363 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
 HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
-execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). The phase-8 build's plan-only run is **30/30 discovery and 30/30 composability** (§7). Phase 8 closes the real local-workspace connector, re-placement of runtime-replanned and workflow-expanded steps, the GeoKG answer graph, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh. Remaining
+execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). The phase-8 build's plan-only run is **30/30 discovery and 30/30 composability** (§7); its full 30-case `--run` completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29**. Phase 8 closes the real local-workspace connector, re-placement of runtime-replanned and workflow-expanded steps, the GeoKG answer graph, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh. Remaining
 planner/runtime gaps: the chain planner's specialised shapes, workflow-internal fallback metadata, placement of
 steps downstream of a runtime alternative, and the answer graph's missing goal/provider/licence node types;
 unauthorized workspace-private steps remain on the guarded refusal path. §5 records the remaining small edges.
@@ -53,7 +53,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **354 passing** (60 gh-core, 136 gh-api lib, 145 gh-api HTTP, 4 + 7 + 2 in the other suites).
+- `cargo test --workspace`: **363 passing** (60 gh-core, 138 gh-api lib, 152 gh-api HTTP, 4 + 7 + 2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -158,6 +158,12 @@ data, not committed); record them with the environment.
 - [x] The phase-7 build repeats the full 30-case `--run` (2026-12-20) at **29/29 execution and 29/29
       acceptance**; rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`, narrative
       `docs/evidence/2026-12-20-phase7.md`.
+- [x] The phase-8 build's real movement scenario passes **32/32** against a live local node and the Python
+      GeoNodes; record `docs/evidence/movement-scenario-2026-12-20-phase8.json`.
+- [x] The phase-8 build repeats the full 30-case `--run` (2026-12-20) at **29/29 execution and 29/29
+      acceptance**; rows `docs/evidence/bench-rust-2026-12-20-run-phase8.json`, plan-only
+      `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`, narrative
+      `docs/evidence/2026-12-20-phase8.md`.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -328,16 +334,44 @@ workspace read/keep route with simulated nodes. The phase-7 plan-only run is **3
 composability** (`docs/evidence/bench-rust-2026-12-19-plan-phase7.json`). The full benchmark result:
 **30/30 discovery, 30/30 composability, 29/29 execution, 29/29 acceptance** (rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`; plan-only rows `docs/evidence/bench-rust-2026-12-19-plan-phase7.json`; narrative `docs/evidence/2026-12-20-phase7.md`).
 
+
+### Phase 8 (2026-12-20): runtime placement, GeoKG answers and the real connector
+
+Phase 8 makes movement preflight cover steps that are not authored. Workflow cards are expanded into their
+inner steps (nested workflows, exposed inputs/outputs and loop groups) before placement and execution. A step
+produced at run time by the alternative-source replanner is placed again with the current mover state and
+grants before it runs; private workspace/guest cards are never used as alternatives, and the plan endpoints
+filter candidate cards to the caller so another user's workspace file cannot enter a plan.
+
+Answers now use graph activation over catalogue cards, concepts, peer case studies, GIS knowledge and
+discovery candidates instead of lexical card matching, and add open-source resource-directory hits and GeoKG
+geo-entity mentions to both retrieval and generated answers. Peer knowledge is refreshed from
+`catalog.knowledge` on node import/reload and merged into the answer graph (`docs/evidence/2026-12-20-phase8.md`).
+
+The real local-workspace connector path is complete: `geo.describe` + `ws.profile` inventories become private
+cards, resource-tool reads go through the connector, the per-workspace node key is persisted in
+`GH_SECRETS_DIR/workspace-node-keys.json` (0600) and restored at startup, and restricted results stay on the
+node unless an `ask` grant releases them. The real movement scenario passes **32/32**, including the kept and
+released result paths (`docs/evidence/movement-scenario-2026-12-20-phase8.json`).
+
+`cargo test --workspace` is **363 passing** (60 + 138 + 152 + 4 + 7 + 2). New tests cover workflow expansion
+and re-placement in `/api/movement/check`, runtime alternative re-placement, graph activation, resource and
+GeoKG entity hits, live peer knowledge, the real connector inventory/key lifecycle and planner visibility of
+private workspace data. The phase-8 plan-only run is **30/30 discovery and 30/30 composability**
+(`docs/evidence/bench-rust-2026-12-20-plan-phase8.json`). The full phase-8 benchmark result:
+**30/30 discovery, 30/30 composability, 29/29 execution, 29/29 acceptance** (full rows
+`docs/evidence/bench-rust-2026-12-20-run-phase8.json`; plan-only rows `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`; narrative `docs/evidence/2026-12-20-phase8.md`).
+
 ## 8. Residual work before external production
 
-1. Close the remaining answer-rendering gaps: lexical GeoKG retrieval (instead of graph activation),
-   open-source resource hits, GeoKG geo-entity mentions, and live peer-knowledge refresh from
-   `catalog.knowledge`.
-2. Close the real local-workspace connector inventory/read path, and pass runtime-replanned/workflow steps through movement placement; the listed adapter/board/guest/placement approximations are closed.
-3. Add integration tests for registry submission/review and store migration; quota and storage paths now have integration tests.
-4. Re-run the full benchmark with `--run` after any further planner/runtime change; the phase-7 final build
-   records 29/29 execution and 29/29 acceptance on the Rust server (rows
-   `docs/evidence/bench-rust-2026-12-20-run-phase7.json`). The TypeScript reference was not re-run in this
+1. Close the remaining small parity edges: the chain planner's specialised shapes; workflow-internal
+   fallback metadata; placement of downstream steps after a runtime alternative; and answer-graph
+   goal/provider/licence node types. Unverified workspace loans stay on the guarded refusal path.
+2. Add integration tests for registry submission/review and store migration; quota and storage paths now have integration tests.
+3. Re-run the full benchmark with `--run` after any further planner/runtime change; the phase-8 final build
+   records **30/30 discovery, 30/30 composability, 29/29 execution, 29/29 acceptance** (rows
+   `docs/evidence/bench-rust-2026-12-20-run-phase8.json`; plan-only
+   `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`). The TypeScript reference was not re-run in this
    phase.
-5. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
+4. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
    `docs/DEPLOYMENT.md`.
