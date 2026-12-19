@@ -1828,6 +1828,37 @@ fn run_needed_steps(
     peak
 }
 
+/// Every workspace-private card in the plan is usable by this user. A plan that
+/// fails this check stays on the guarded sequential path, where each workspace
+/// step can fail with its own evidence instead of being prefetched or run in a
+/// batch without checking the loan.
+fn all_workspaces_usable(
+    store: &Shared,
+    by_id: &std::collections::HashMap<String, Value>,
+    ordered: &[String],
+    user: &gh_core::User,
+) -> bool {
+    for id in ordered {
+        let Some(card) = by_id
+            .get(id)
+            .and_then(|step| step.get("cardId"))
+            .and_then(Value::as_str)
+            .and_then(|card_id| card_by_id(store, card_id))
+        else {
+            continue;
+        };
+        if let Some(workspace) = card.pointer("/extensions/workspace") {
+            let Some(workspace_id) = workspace.get("id").and_then(Value::as_str) else {
+                return false;
+            };
+            if !crate::workspaces::may_use(store, workspace_id, user) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Execute a plan level by level, running every ready primary step in a level
 /// concurrently. Fallback chains are still handled inline by the master (with
 /// their standby steps), and dependency levels include the primary steps a
@@ -1846,20 +1877,12 @@ fn run_wave_plan(
     fallback_uses: &std::collections::HashSet<String>,
     rank: &mut std::collections::HashMap<String, f64>,
     parallel: usize,
+    workspace_allowed: bool,
 ) -> Option<(Vec<Value>, bool, usize, std::collections::HashSet<String>)> {
-    // Workspace-private cards are left to the guarded sequential path.
-    for id in ordered {
-        let Some(card) = by_id
-            .get(id)
-            .and_then(|step| step.get("cardId"))
-            .and_then(Value::as_str)
-            .and_then(|card_id| card_by_id(store, card_id))
-        else {
-            continue;
-        };
-        if card.pointer("/extensions/workspace").is_some() {
-            return None;
-        }
+    // A workspace-private card whose loan was not verified stays on the guarded
+    // sequential path, where its step can carry the specific refusal evidence.
+    if !workspace_allowed {
+        return None;
     }
 
     let primary_set: std::collections::HashSet<String> = ordered
@@ -2171,6 +2194,7 @@ pub fn execute_plan(
         .unwrap_or(6)
         .clamp(1, 32);
     let mut parallel_peak = 1usize;
+    let workspace_allowed = all_workspaces_usable(store, &by_id, &ordered, user);
     let wave = run_wave_plan(
         store,
         task,
@@ -2185,6 +2209,7 @@ pub fn execute_plan(
         &fallback_uses,
         &mut rank,
         parallel,
+        workspace_allowed,
     );
     if let Some((wave_evidence, wave_failed, wave_peak, wave_executed)) = wave {
         evidence = wave_evidence;
@@ -2210,15 +2235,16 @@ pub fn execute_plan(
         })
         .filter_map(|id| {
             let step = by_id.get(id)?.clone();
-            // A workspace card must pass the loan check before it runs; leave
-            // those roots to the guarded sequential path.
+            // A workspace card whose loan was not verified stays on the guarded
+            // sequential path. If every workspace card is usable, its roots can
+            // be prefetched like any others.
             let private = step
                 .get("cardId")
                 .and_then(Value::as_str)
                 .and_then(|card_id| card_by_id(store, card_id))
                 .map(|card| card.pointer("/extensions/workspace").is_some())
                 .unwrap_or(false);
-            (!private).then_some(step)
+            (!private || workspace_allowed).then_some(step)
         })
         .collect();
     let (mut prefetched, prefetch_peak) = if parallel > 1 && root_steps.len() > 1 {

@@ -222,6 +222,101 @@ pub fn validate_plan(store: &Shared, plan: &Value, task: Option<&Value>) -> Valu
         }
     }
 
+    // Fallback wiring: a fallback stands in for one step and must not be read
+    // by the plan's consumers, must not depend on the step it would replace,
+    // and must be unique per step. These are the TypeScript validator's
+    // FALLBACK_INVALID rules; without them a cyclic fallback dependency could
+    // reach the executor and be forced onto its guarded path.
+    let mut deps: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut consumers: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for step in &steps {
+        let Some(id) = step.get("id").and_then(Value::as_str) else { continue };
+        let mut ds: Vec<String> = Vec::new();
+        if let Some(inputs) = step.get("inputs").and_then(Value::as_object) {
+            for reference in inputs.values().filter_map(Value::as_str) {
+                if let Some(crate::executor::InputRef::Step { step: from, .. }) = parse_ref(reference) {
+                    if !ds.contains(&from) {
+                        ds.push(from);
+                    }
+                }
+            }
+        }
+        for from in &ds {
+            consumers.entry(from.clone()).or_default().push(id.to_string());
+        }
+        deps.insert(id.to_string(), ds);
+    }
+    if let Some(fallbacks) = plan.get("fallbacks").and_then(Value::as_array) {
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for fallback in fallbacks {
+            let step_id = fallback.get("step").and_then(Value::as_str).unwrap_or("");
+            let use_id = fallback.get("use").and_then(Value::as_str).unwrap_or("");
+            let invalid = |message: String| {
+                at(issue("error", "FALLBACK_INVALID", message), step_id, None)
+            };
+            if !deps.contains_key(step_id) || !deps.contains_key(use_id) {
+                issues.push(invalid(format!(
+                    "Fallback {step_id} → {use_id}: {} is not a step of the plan.",
+                    if deps.contains_key(step_id) { use_id } else { step_id }
+                )));
+                continue;
+            }
+            if step_id == use_id {
+                issues.push(invalid(format!("Step {step_id} cannot be its own fallback.")));
+                continue;
+            }
+            *counts.entry(step_id.to_string()).or_default() += 1;
+            if let Some(readers) = consumers.get(use_id) {
+                if !readers.is_empty() {
+                    issues.push(invalid(format!(
+                        "Fallback {use_id} is read by {}; a fallback only runs in place of {step_id}.",
+                        readers.join(", ")
+                    )));
+                    continue;
+                }
+            }
+            let mut ancestors: Vec<String> = vec![use_id.to_string()];
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut cycle = false;
+            while let Some(current) = ancestors.pop() {
+                if !seen.insert(current.clone()) {
+                    continue;
+                }
+                if current == step_id {
+                    cycle = true;
+                    break;
+                }
+                if let Some(dependencies) = deps.get(&current) {
+                    for dependency in dependencies {
+                        ancestors.push(dependency.clone());
+                    }
+                }
+            }
+            if cycle {
+                issues.push(invalid(format!(
+                    "Fallback {use_id} depends on {step_id}, the step it would replace."
+                )));
+            }
+        }
+        let mut doubled: Vec<String> = counts
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        doubled.sort();
+        for step_id in doubled {
+            issues.push(at(
+                issue(
+                    "error",
+                    "FALLBACK_INVALID",
+                    format!("Step {step_id} has more than one fallback; chain them instead."),
+                ),
+                &step_id,
+                None,
+            ));
+        }
+    }
+
     // The contract half: CRS, resolution and temporal. Kept in its own module
     // because the rules are value-level, not wiring-level.
     let contract = crate::contract::issues(&cards, &steps, task);
@@ -268,6 +363,23 @@ mod tests {
                   "inputs": { "features": "step:s1.table" }, "params": { "classes": 5 } },
             ],
         })
+    }
+
+    #[test]
+    fn a_fallback_that_depends_on_its_primary_is_invalid() {
+        let plan = json!({
+            "id": "plan_fb_cycle",
+            "origin": "manual",
+            "steps": [
+                { "id": "s1", "cardId": "gc:operator/zonal-density", "inputs": { "values": "card:gc:data/worldpop-2020" }, "params": {} },
+                { "id": "s2", "cardId": "gc:operator/choropleth", "inputs": { "features": "step:s1.table" }, "params": {} },
+            ],
+            "fallbacks": [{ "step": "s1", "use": "s2", "when": ["failed"] }],
+        });
+        let report = validate_plan(&store(), &plan, None);
+        let issues: Vec<&Value> = report["issues"].as_array().unwrap().iter().collect();
+        let bad = issues.iter().find(|i| i["code"] == "FALLBACK_INVALID").expect("fallback issue");
+        assert!(bad["message"].as_str().unwrap().contains("depends on s1"));
     }
 
     #[test]

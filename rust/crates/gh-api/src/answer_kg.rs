@@ -56,7 +56,7 @@ pub fn terms(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
     let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
-    let mut flush = |current: &mut String, tokens: &mut Vec<String>| {
+    let flush = |current: &mut String, tokens: &mut Vec<String>| {
         let word = current.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_string();
         current.clear();
         if word.len() > 1 {

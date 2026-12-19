@@ -36,6 +36,14 @@ fn fixture_with_extra(extra: Value) -> Fixture {
     Fixture { _dir: dir, app: app(store) }
 }
 
+fn fixture_with_shared() -> (Fixture, gh_api::store::Shared) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.json");
+    let store = std::sync::Arc::new(SharedState::new(State::fresh(), path));
+    let fixture = Fixture { _dir: dir, app: app(store.clone()) };
+    (fixture, store)
+}
+
 async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, header::HeaderMap, Value) {
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
@@ -4450,6 +4458,93 @@ async fn independent_steps_in_a_later_level_also_run_concurrently() {
     assert_eq!(run["status"], "succeeded", "{run}");
     assert_eq!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, true, "{}", run["timing"]);
     assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "later independent steps were not concurrent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn authorized_workspace_private_roots_are_run_concurrently() {
+    let _guard = lock_secrets();
+    let (slow_url, peak) = mock_slow_node().await;
+    let _peers = set_peers(format!("slow={slow_url}"));
+    let (f, store) = fixture_with_shared();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &cookie, None)).await;
+    let owner = me["user"]["id"].as_str().unwrap().to_string();
+    {
+        let mut state = store.lock();
+        state.extra.insert(
+            "workspaces".into(),
+            serde_json::json!([{ "id": "ws_concurrent", "ownerId": owner, "projectId": "", "name": "Concurrent" }]),
+        );
+        for name in ["a", "b"] {
+            state.user_cards.push(serde_json::json!({
+                "id": format!("gc:data/ws-concurrent-{name}"),
+                "version": "1.0.0",
+                "type": "data",
+                "source": "local",
+                "status": "public",
+                "discoverable": {
+                    "name": { "en": format!("Workspace layer {name}") },
+                    "summary": { "en": "A private layer" },
+                    "provider": { "id": owner, "name": "local workspace" },
+                    "license": "CC0-1.0"
+                },
+                "invocable": {
+                    "binding": { "protocol": "geomcp", "uri": "geomcp://slow/layer.get" },
+                    "auth": "public",
+                    "inputs": [],
+                    "outputs": [{ "name": "features", "kind": "vector" }]
+                },
+                "extensions": { "workspace": { "id": "ws_concurrent", "owner": owner, "resource": name } }
+            }));
+        }
+    }
+    let task = serde_json::json!({
+        "id": "t_ws_concurrent", "utterance": "read two private layers",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_ws_concurrent", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [
+            { "id": "s1", "cardId": "gc:data/ws-concurrent-a", "inputs": {}, "params": {} },
+            { "id": "s2", "cardId": "gc:data/ws-concurrent-b", "inputs": {}, "params": {} }
+        ]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert!(run["timing"]["parallel"].as_u64().unwrap_or(0) >= 2, "{}", run["timing"]);
+    assert!(peak.load(std::sync::atomic::Ordering::Relaxed) >= 2, "workspace roots were not run concurrently");
+
+    // The same plan is refused once the computer is no longer lent to this user;
+    // it must not have been prefetched by the fast path.
+    {
+        let mut state = store.lock();
+        if let Some(list) = state.extra.get_mut("workspaces").and_then(Value::as_array_mut) {
+            for workspace in list {
+                workspace["ownerId"] = serde_json::json!("u_someone_else");
+            }
+        }
+    }
+    let (status, _, blocked) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_ne!(blocked["status"], "succeeded", "{blocked}");
+    let refused = blocked["evidence"].as_array().unwrap().iter().any(|e| {
+        e["checks"].as_array().map(|checks| checks.iter().any(|c| c["name"] == "workspace:shared" && c["ok"] == false)).unwrap_or(false)
+    });
+    assert!(refused, "{blocked}");
+    assert!(blocked["timing"]["parallel"].as_u64().unwrap_or(1) < 2, "{}", blocked["timing"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

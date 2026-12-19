@@ -1246,7 +1246,6 @@ async fn parse_task(
     // blocking pool (it is a blocking HTTP call) and every failure is reported
     // rather than swallowed: the task then stays exactly as the rules left it.
     if llm::enabled(&store) && !llm_tried {
-        llm_tried = true;
         let project = project_context(&store, &headers);
         // A new question is read by the model first. The model's reading is checked
         // against the catalogue and the gazetteer; if it is not a new computation
