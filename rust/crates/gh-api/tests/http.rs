@@ -2205,6 +2205,113 @@ async fn the_board_creates_claims_and_closes_tasks() {
     assert!(detail["events"].as_array().unwrap().len() >= 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn board_parts_run_accept_and_report_without_a_merge() {
+    let _guard = lock_secrets();
+    let (slow_url, _peak) = mock_slow_node().await;
+    let _peers = set_peers(format!("slow={slow_url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, card) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:data/board-demo", "version": "1.0.0", "type": "data", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Board demo" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0", "coverage": {} },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://slow/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector", "crs": "EPSG:4326" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+
+    let task = |id: &str| serde_json::json!({
+        "id": id, "lang": "en", "utterance": "board demo",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "source": "default", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "params": { "value": {}, "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = |id: &str| serde_json::json!({
+        "id": id, "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:data/board-demo", "inputs": {}, "params": {} }]
+    });
+    let (status, _, root) = send(
+        &f.app,
+        with_cookie("POST", "/api/board", &cookie, Some(serde_json::json!({ "title": "Board parts" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{root}");
+    let root_id = root["id"].as_str().unwrap().to_string();
+    let mut parts = Vec::new();
+    for name in ["North", "South"] {
+        let (status, _, made) = send(
+            &f.app,
+            with_cookie("POST", "/api/board", &cookie, Some(serde_json::json!({
+                "title": name, "parentId": root_id, "task": task(&format!("t_board_{name}")), "plan": plan(&format!("p_board_{name}"))
+            }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+        parts.push(made["id"].as_str().unwrap().to_string());
+    }
+    let (status, _, before_run) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/board/{root_id}/report"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{before_run}");
+
+    let (status, _, job) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/board/{root_id}/run"), &cookie, Some(serde_json::json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{job}");
+    let items = job["job"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{job}");
+    let mut run_for = std::collections::HashMap::new();
+    for item in items {
+        assert_eq!(item["status"], "succeeded", "{job}");
+        run_for.insert(item["label"].as_str().unwrap().to_string(), item["runId"].as_str().unwrap().to_string());
+    }
+
+    // The board reports what the parts found before anyone merges or accepts.
+    let (status, _, report) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/board/{root_id}/report?format=json"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["report"]["parts"].as_array().unwrap().len(), 2, "{report}");
+    assert_eq!(report["report"]["title"], "Board parts", "{report}");
+    assert_eq!(report["report"]["method"].as_array().unwrap().len(), 2, "{report}");
+    let (status, _, html) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/board/{root_id}/report?format=html"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+
+    for part in &parts {
+        let run_id = run_for.get(part).expect("run for part").clone();
+        let (status, _, accepted) = send(
+            &f.app,
+            with_cookie("POST", &format!("/api/board/{part}/accept"), &cookie, Some(serde_json::json!({ "runId": run_id }))),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        assert_eq!(accepted["acceptedRunId"], run_id, "{accepted}");
+    }
+    let (status, _, after_accept) = send(
+        &f.app,
+        with_cookie("GET", &format!("/api/board/{root_id}/report?format=json"), &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after_accept}");
+    assert_eq!(after_accept["report"]["parts"].as_array().unwrap().len(), 2, "{after_accept}");
+}
+
 #[tokio::test]
 async fn an_unknown_board_task_is_a_404_not_an_empty_shell() {
     let f = fixture();

@@ -3,6 +3,8 @@
 //! from). Both are built from evidence — a value is only claimed if a step
 //! produced it.
 
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -344,6 +346,166 @@ pub fn report(store: &Shared, run: &Value, task: &Value, lang: &str) -> Value {
             "software": { "geoharness": env!("CARGO_PKG_VERSION"), "node": "rust" },
         },
     })
+}
+
+/// A report over several part runs: each part is reported on the same terms as
+/// a single run, then their methods, results, contributions and citations are
+/// combined. This is the board report before a merge exists (and the part view
+/// behind a merged report).
+pub fn combined(
+    store: &Shared,
+    root: &Value,
+    task: &Value,
+    lang: &str,
+    parts: &[(Value, String)],
+) -> Result<Value, ApiError> {
+    let mut base: Option<Value> = None;
+    let mut parts_out: Vec<Value> = Vec::new();
+    let mut method: Vec<Value> = Vec::new();
+    let mut results: Vec<Value> = Vec::new();
+    let mut contributions: Vec<Value> = Vec::new();
+    let mut citations: Vec<Value> = Vec::new();
+    let mut caveats: Vec<String> = Vec::new();
+    let mut assumptions: Vec<String> = Vec::new();
+    let mut runs_out: Vec<Value> = Vec::new();
+    let names: HashMap<String, String> = {
+        let state = store.lock();
+        state.users.iter().map(|u| (u.id.clone(), u.name.clone())).collect()
+    };
+    for (index, (run, label)) in parts.iter().enumerate() {
+        let one = report(store, run, task, lang);
+        if index == 0 {
+            base = Some(one.clone());
+        }
+        if let Some(mut entry) = one.pointer("/parts/0").cloned() {
+            entry["label"] = json!(label);
+            if let Some(user) = run.get("userId").and_then(Value::as_str) {
+                if let Some(name) = names.get(user) {
+                    entry["by"] = json!(name);
+                }
+            }
+            parts_out.push(entry);
+        }
+        // Citations are numbered per report; remap every method reference into
+        // the combined numbering by the card id.
+        let mut remap: HashMap<u64, u64> = HashMap::new();
+        for citation in one.get("citations").and_then(Value::as_array).into_iter().flatten() {
+            let old = citation.get("n").and_then(Value::as_u64).unwrap_or(0);
+            let card_id = citation.get("cardId").and_then(Value::as_str).unwrap_or("");
+            let new = if let Some(found) = citations.iter().find(|c| c.get("cardId").and_then(Value::as_str) == Some(card_id)) {
+                found.get("n").and_then(Value::as_u64).unwrap_or(0)
+            } else {
+                let mut copy = citation.clone();
+                let n = citations.len() as u64 + 1;
+                copy["n"] = json!(n);
+                citations.push(copy);
+                n
+            };
+            remap.insert(old, new);
+        }
+        for m in one.get("method").and_then(Value::as_array).into_iter().flatten() {
+            let mut entry = m.clone();
+            if parts.len() > 1 {
+                if let Some(step) = entry.get("step").and_then(Value::as_str).map(str::to_string) {
+                    entry["step"] = json!(format!("{label}:{step}"));
+                }
+            }
+            entry["part"] = json!(label);
+            let mut cites: Vec<Value> = entry
+                .get("cites")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|n| remap.get(&n).copied())
+                        .map(|n| json!(n))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if parts.len() > 1 && cites.is_empty() {
+                if let Some(card) = entry.get("card").and_then(Value::as_str) {
+                    let card_id = card.split('@').next().unwrap_or(card);
+                    if let Some(found) = citations.iter().find(|c| c.get("cardId").and_then(Value::as_str) == Some(card_id)) {
+                        if let Some(n) = found.get("n").and_then(Value::as_u64) {
+                            cites.push(json!(n));
+                        }
+                    }
+                }
+            }
+            entry["cites"] = Value::Array(cites);
+            method.push(entry);
+        }
+        for r in one.get("results").and_then(Value::as_array).into_iter().flatten() {
+            let mut entry = r.clone();
+            let original = entry.get("label").and_then(Value::as_str).unwrap_or("result").to_string();
+            entry["part"] = json!(label);
+            if !label.is_empty() {
+                entry["label"] = json!(if parts.len() > 1 { format!("{label} · {original}") } else { label.clone() });
+            }
+            if original != "result" && !label.is_empty() {
+                entry["port"] = json!(original);
+            }
+            results.push(entry);
+        }
+        for contribution in one.get("contributions").and_then(Value::as_array).into_iter().flatten() {
+            let node = contribution.get("node").cloned().unwrap_or(Value::Null);
+            if let Some(existing) = contributions.iter_mut().find(|c| c.get("node") == Some(&node)) {
+                for key in ["cards", "steps"] {
+                    let incoming: Vec<Value> = contribution.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+                    let list = existing.get_mut(key).and_then(Value::as_array_mut);
+                    if let Some(list) = list {
+                        for item in incoming {
+                            if !list.contains(&item) {
+                                list.push(item);
+                            }
+                        }
+                    }
+                }
+                let produced = contribution.get("outputs").and_then(Value::as_u64).unwrap_or(0);
+                let total = existing.get("outputs").and_then(Value::as_u64).unwrap_or(0) + produced;
+                existing["outputs"] = json!(total);
+            } else {
+                contributions.push(contribution.clone());
+            }
+        }
+        for caveat in one.get("caveats").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(text) = caveat.as_str() {
+                let line = if label.is_empty() { text.to_string() } else { format!("{label} · {text}") };
+                if !caveats.contains(&line) {
+                    caveats.push(line);
+                }
+            }
+        }
+        for assumption in one.get("assumptions").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(text) = assumption.as_str() {
+                if !assumptions.contains(&text.to_string()) {
+                    assumptions.push(text.to_string());
+                }
+            }
+        }
+        for run_entry in one.get("reproducibility").and_then(|r| r.get("runs")).and_then(Value::as_array).into_iter().flatten() {
+            runs_out.push(run_entry.clone());
+        }
+    }
+    let Some(mut out) = base else {
+        return Err(ApiError::new(409, "nothing has run yet"));
+    };
+    out["generatedAt"] = json!(gh_core::now_iso());
+    if let Some(title) = root.get("title").and_then(Value::as_str) {
+        out["title"] = json!(title);
+    }
+    out["parts"] = Value::Array(parts_out);
+    out["method"] = Value::Array(method);
+    out["results"] = Value::Array(results);
+    out["contributions"] = Value::Array(contributions);
+    out["citations"] = Value::Array(citations);
+    out["caveats"] = Value::Array(caveats.into_iter().map(Value::String).collect());
+    out["assumptions"] = Value::Array(assumptions.into_iter().map(Value::String).collect());
+    if let Some(software) = out.get_mut("reproducibility").and_then(|r| r.get_mut("software")).cloned() {
+        out["reproducibility"]["software"] = software;
+    }
+    out["reproducibility"]["runs"] = Value::Array(runs_out);
+    Ok(out)
 }
 
 fn parse_time(text: &str) -> Option<i64> {

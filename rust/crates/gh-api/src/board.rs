@@ -1211,6 +1211,120 @@ fn part_run(store: &Shared, part: &Value, include_latest: bool) -> Option<Value>
         .and_then(|runs| runs.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(run_id.as_str())).cloned())
 }
 
+/// The runs a board report should cover, and the plan/task context to render it
+/// with. A report exists without a merge: it covers each part's accepted run,
+/// or its latest finished one. With a merge it covers the runs listed by that
+/// merge version. Mirrors the inputs `boardReport()` collects in TypeScript.
+pub struct ReportData {
+    pub root: Value,
+    pub spec: Value,
+    pub parts: Vec<(Value, String)>,
+    pub merge: Option<Value>,
+}
+
+fn report_run(store: &Shared, run_id: &str) -> Option<Value> {
+    let state = store.lock();
+    state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .and_then(|runs| runs.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(run_id)).cloned())
+}
+
+fn finished_part_run(store: &Shared, part: &Value) -> Option<Value> {
+    let run_id = part
+        .get("acceptedRunId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            part.get("runs")
+                .and_then(Value::as_array)
+                .and_then(|runs| {
+                    runs.iter()
+                        .rev()
+                        .find(|r| matches!(r.get("status").and_then(Value::as_str), Some("succeeded") | Some("accepted")))
+                        .and_then(|r| r.get("runId").and_then(Value::as_str))
+                        .map(str::to_string)
+                })
+        })?;
+    report_run(store, &run_id)
+}
+
+/// `GET /api/board/{id}/report` data: the root task, its task spec and the runs
+/// for each part. `merge_version` picks an exact merged version, like the query
+/// parameter in the TypeScript route; without one the latest merge is used.
+pub fn report_data(
+    store: &Shared,
+    project_id: &str,
+    id: &str,
+    merge_version: Option<u64>,
+) -> Result<ReportData, ApiError> {
+    let tasks = board(store);
+    let index = find_task(&tasks, id).ok_or_else(|| ApiError::not_found("unknown task"))?;
+    if tasks[index].get("projectId").and_then(Value::as_str) != Some(project_id) {
+        return Err(ApiError::not_found("unknown task"));
+    }
+    let root = if let Some(parent) = tasks[index].get("parentId").and_then(Value::as_str) {
+        tasks
+            .iter()
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(parent))
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("unknown task"))?
+    } else {
+        tasks[index].clone()
+    };
+    let merges = root.get("merges").and_then(Value::as_array).cloned().unwrap_or_default();
+    let merge = match merge_version {
+        Some(v) => merges.iter().find(|m| m.get("v").and_then(Value::as_u64) == Some(v)).cloned(),
+        None => merges.last().cloned(),
+    };
+    let mut parts: Vec<(Value, String)> = Vec::new();
+    if let Some(merge) = &merge {
+        for p in merge.get("parts").and_then(Value::as_array).into_iter().flatten() {
+            let label = p
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(run_id) = p.get("runId").and_then(Value::as_str) {
+                if let Some(run) = report_run(store, run_id) {
+                    parts.push((run, label));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        let children: Vec<Value> = tasks
+            .iter()
+            .filter(|t| t.get("parentId").and_then(Value::as_str) == Some(root.get("id").and_then(Value::as_str).unwrap_or("")))
+            .cloned()
+            .collect();
+        let targets = if children.is_empty() { vec![root.clone()] } else { children };
+        for part in targets {
+            if let Some(run) = finished_part_run(store, &part) {
+                let label = part
+                    .pointer("/split/value")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.get("title").and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                parts.push((run, label));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(ApiError::new(409, "nothing has run yet"));
+    }
+    let spec = spec_of(store, &root).or_else(|| {
+        let children: Vec<&Value> = tasks
+            .iter()
+            .filter(|t| t.get("parentId").and_then(Value::as_str) == Some(root.get("id").and_then(Value::as_str).unwrap_or("")))
+            .collect();
+        children.iter().find_map(|part| spec_of(store, part))
+    }).unwrap_or(Value::Null);
+    Ok(ReportData { root, spec, parts, merge })
+}
+
 /// `POST /api/board/{id}/merge`: join the parts' results into one version.
 pub fn merge_results(
     store: &Shared,

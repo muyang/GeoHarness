@@ -3521,11 +3521,10 @@ async fn board_merge_get(
     }
 }
 
-/// `GET /api/board/{id}/report`: the report of the latest merged version (or `v`).
-///
-/// A board without a merge has no report here: the TS server builds one from the
-/// parts' runs; this port reports the merged result when one exists and says so
-/// when none does.
+/// `GET /api/board/{id}/report`: a report of the merged version (or `v`), or —
+/// when no merge exists — a combined report of the parts' own runs. A report
+/// from parts mirrors the TypeScript boardReport, which does not require a merge
+/// before the team can read what the parts found.
 async fn board_report(
     State(store): State<Shared>,
     headers: HeaderMap,
@@ -3534,28 +3533,16 @@ async fn board_report(
 ) -> Result<Response, ApiError> {
     let user = caller(&store, &headers)?;
     let project = auth::require_project(&store, &user, project_header(&headers), gh_core::ProjectRole::Viewer)?;
-    let _ = project;
-    let merges: Vec<Value> = {
-        let state = store.lock();
-        state
-            .extra
-            .get("boardTasks")
-            .and_then(Value::as_array)
-            .and_then(|tasks| tasks.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(id.as_str())))
-            .and_then(|t| t.get("merges").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-    };
     let wanted = query.get("v").and_then(|v| v.parse::<u64>().ok());
-    let merge = wanted
-        .and_then(|v| merges.iter().find(|m| m.get("v").and_then(Value::as_u64) == Some(v)).cloned())
-        .or_else(|| merges.last().cloned());
-    let Some(merge) = merge else {
-        return Err(ApiError::new(409, "this task has no merged result yet: merge its parts first"));
-    };
-    let run_id = merge.get("runId").and_then(Value::as_str).unwrap_or("");
-    let (run, task, _plan) = report::run_and_plan(&store, run_id)?;
+    let data = board::report_data(&store, &project.id, &id, wanted)?;
     let lang = query.get("lang").map(String::as_str).unwrap_or("en");
-    let report = report::report(&store, &run, &task, lang);
+    let report = if let Some(merge) = data.merge.as_ref() {
+        let run_id = merge.get("runId").and_then(Value::as_str).unwrap_or("");
+        let (run, task, _plan) = report::run_and_plan(&store, run_id)?;
+        report::report(&store, &run, &task, lang)
+    } else {
+        report::combined(&store, &data.root, &data.spec, lang, &data.parts)?
+    };
     let markdown = report::markdown(&report);
     let format = query.get("format").map(String::as_str).unwrap_or("json");
     let (content_type, body) = match format {
