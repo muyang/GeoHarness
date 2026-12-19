@@ -563,7 +563,7 @@ fn card_crs(card: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn runs_root() -> std::path::PathBuf {
+pub(crate) fn runs_root() -> std::path::PathBuf {
     std::env::var("GH_RUNS_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {

@@ -20,7 +20,7 @@ pub fn is_local(card: &Value) -> bool {
 }
 
 /// Where the card's file is: `upload:<file>`, `upload:<ws>/<file>`, `result:<file>`.
-fn file_of(card: &Value) -> Option<PathBuf> {
+pub(crate) fn file_of(card: &Value) -> Option<PathBuf> {
     let uri = card.pointer("/invocable/binding/uri").and_then(Value::as_str)?;
     if let Some(rest) = uri.strip_prefix("upload:") {
         return Some(match rest.split_once('/') {

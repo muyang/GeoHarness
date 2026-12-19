@@ -3099,9 +3099,122 @@ pub(crate) fn check_compute(store: &Shared, user: &gh_core::User, n: usize) -> R
     Ok(())
 }
 
-/// The server's `checkQuota`: plan limits, then the project's own runs-per-day
-/// limit (set by an admin, counted over runs in the last 24 h). The account
-/// check runs first, matching the TypeScript server.
+/// Cloud storage an account uses: its cloud workspaces, the run outputs of
+/// projects it owns, and its uploads outside a cloud workspace. Mirrors
+/// `storageUsed()` in the TypeScript server.
+fn storage_used(store: &Shared, user_id: &str) -> Value {
+    let (workspaces, _owned_projects, runs, uploads) = {
+        let state = store.lock();
+        let owned: Vec<String> = state
+            .projects
+            .iter()
+            .filter(|p| p.members.iter().any(|m| m.user_id == user_id && m.role == gh_core::ProjectRole::Owner))
+            .map(|p| p.id.clone())
+            .collect();
+        let runs: Vec<String> = state
+            .extra
+            .get("runs")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter(|r| {
+                        r.get("projectId")
+                            .and_then(Value::as_str)
+                            .map(|id| owned.iter().any(|owned| owned == id))
+                            .unwrap_or(false)
+                    })
+                    .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let uploads: Vec<std::path::PathBuf> = state
+            .user_cards
+            .iter()
+            .filter(|card| {
+                card.get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| state.ownership.get(id))
+                    .map(|owner| owner.user_id == user_id)
+                    .unwrap_or(false)
+            })
+            .filter_map(|card| crate::local_adapter::file_of(card))
+            .filter(|path| path.starts_with(crate::uploads::upload_dir()))
+            .collect();
+        let workspaces: Vec<(String, String)> = state
+            .extra
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|w| {
+                        let id = w.get("id").and_then(Value::as_str)?.to_string();
+                        let owner = w.get("ownerId").and_then(Value::as_str).unwrap_or("");
+                        let kind = w.get("kind").and_then(Value::as_str).unwrap_or("");
+                        (owner == user_id && kind == "cloud").then_some((id, kind.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (workspaces, owned, runs, uploads)
+    };
+    let workspaces_bytes: u64 = workspaces
+        .iter()
+        .map(|(id, _)| dir_size(&workspaces::workspace_dir(id)))
+        .sum();
+    let runs_bytes: u64 = runs
+        .iter()
+        .map(|id| dir_size(&executor::runs_root().join(id)))
+        .sum();
+    let uploads_bytes: u64 = uploads.iter().map(|path| dir_size(path)).sum();
+    json!({
+        "bytes": workspaces_bytes + runs_bytes + uploads_bytes,
+        "workspaces": workspaces_bytes,
+        "runs": runs_bytes,
+        "uploads": uploads_bytes,
+    })
+}
+
+/// `checkStorage` in the TypeScript server: before work that writes to the
+/// cloud, the project owner must still be under the plan's storage limit.
+pub(crate) fn check_storage(store: &Shared, project: &gh_core::Project) -> Result<(), ApiError> {
+    let owner_id = project
+        .members
+        .iter()
+        .find(|m| m.role == gh_core::ProjectRole::Owner)
+        .map(|m| m.user_id.as_str());
+    let Some(owner_id) = owner_id else { return Ok(()) };
+    let owner = {
+        let state = store.lock();
+        state.users.iter().find(|u| u.id == owner_id).cloned()
+    };
+    let Some(owner) = owner else { return Ok(()) };
+    let tier = plan_of(&owner);
+    let max = plan_limits(tier)
+        .get("storageMB")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f64;
+    let used_bytes = storage_used(store, &owner.id)
+        .get("bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let used_mb = used_bytes as f64 / 1e6;
+    if used_mb >= max {
+        return Err(ApiError::new(
+            507,
+            format!(
+                "the project owner's {} plan has {} MB of cloud storage and {} MB are used: delete old runs, move data to a local workspace, or ask an admin for a larger plan",
+                plan_name(tier),
+                max,
+                used_mb.round()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The server's `checkQuota`: plan limits, the project owner's cloud storage,
+/// then the project's own runs-per-day limit (set by an admin, counted over runs
+/// in the last 24 h). The account check runs first, matching the TypeScript server.
 pub(crate) fn check_quota(
     store: &Shared,
     user: &gh_core::User,
@@ -3109,6 +3222,7 @@ pub(crate) fn check_quota(
     n: usize,
 ) -> Result<(), ApiError> {
     check_compute(store, user, n)?;
+    check_storage(store, project)?;
     let Some(q) = project
         .quota
         .as_ref()
@@ -3178,15 +3292,12 @@ async fn my_usage(State(store): State<Shared>, headers: HeaderMap) -> Result<Jso
         .collect();
     let cloud = mine.iter().filter(|w| w.get("kind").and_then(Value::as_str) == Some("cloud")).count();
     let local = mine.iter().filter(|w| w.get("kind").and_then(Value::as_str) == Some("local")).count();
+    let jobs = running_jobs_for_user(&state, &user.id);
     drop(state);
-    let mut bytes = 0u64;
-    for ws in &mine {
-        if ws.get("kind").and_then(Value::as_str) != Some("cloud") {
-            continue;
-        }
-        let id = ws.get("id").and_then(Value::as_str).unwrap_or("");
-        bytes += dir_size(&workspaces::workspace_dir(id));
-    }
+    let bytes = storage_used(&store, &user.id)
+        .get("bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let tiers = ["free", "pro", "team"];
     let names = [("free", "Free", "免费版", "free", "免费"), ("pro", "Pro", "专业版", "paid, per user", "付费，按用户"), ("team", "Team", "团队版", "paid, per organisation", "付费，按机构")];
     let plans: serde_json::Map<String, Value> = names
@@ -3211,7 +3322,7 @@ async fn my_usage(State(store): State<Shared>, headers: HeaderMap) -> Result<Jso
         "limits": plan_limits(tier),
         "used": {
             "runsToday": runs_today,
-            "jobs": 0,
+            "jobs": jobs,
             "storageMB": ((bytes as f64 / 1e6).round() * 10.0) / 10.0,
             "cloudWorkspaces": cloud,
             "localWorkspaces": local,
@@ -3748,6 +3859,7 @@ async fn upload_data(
             .map(|w| w.get("kind").and_then(Value::as_str) == Some("cloud"))
             .unwrap_or(false)
     });
+    check_storage(&store, &project)?;
     let (card, checks) = uploads::make(&store, &user, &body, workspace)?;
     let checked = cards::check_card(&card);
     let Some(card) = checked.card else {

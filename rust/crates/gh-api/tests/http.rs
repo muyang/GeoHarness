@@ -3864,6 +3864,74 @@ async fn restoring_a_node_takes_its_removal_back() {
 }
 
 #[tokio::test]
+async fn the_owners_cloud_storage_is_measured_and_enforced() {
+    let (f, store) = fixture_with_shared();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &cookie, None)).await;
+    let uid = me["user"]["id"].as_str().unwrap().to_string();
+    let project = me["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["myRole"] == "owner")
+        .and_then(|p| p["id"].as_str())
+        .unwrap()
+        .to_string();
+    let (status, _, plan) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/users/{uid}/plan"), &cookie, Some(serde_json::json!({ "plan": "free" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+
+    // Project run outputs count against the owner's cloud storage even when the
+    // run directory isn't registered in this fresh test store's extra yet.
+    let run_id = "run_storage_quota_test";
+    let runs_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/runs");
+    let dir = runs_root.join(run_id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("big.bin");
+    let file = std::fs::File::create(&big).unwrap();
+    file.set_len(1_030_000_000).unwrap();
+    drop(file);
+    {
+        let mut state = store.lock();
+        state
+            .extra
+            .entry("runs".into())
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": run_id, "projectId": project, "userId": uid, "status": "succeeded", "createdAt": "2026-12-19T00:00:00.000Z" }));
+    }
+
+    let (status, _, usage) = send(&f.app, with_cookie("GET", "/api/me/usage", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert!(usage["used"]["storageMB"].as_f64().unwrap() >= 1024.0, "{usage}");
+
+    let (status, _, refused) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "One more", "semantic": "facility.hospital", "filename": "c.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}}]}"#
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{refused}");
+
+    let (status, _, refused_run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({
+            "plan": { "id": "p_storage", "origin": "manual", "attempt": 1, "steps": [{ "id": "s1", "cardId": "gc:operator/choropleth", "inputs": {}, "params": {} }] },
+            "task": { "id": "t_storage", "goal": { "value": "sandbox", "status": "explicit", "blocking": false }, "area": { "status": "explicit", "blocking": false }, "time": { "status": "assumption", "blocking": false }, "outputs": { "value": [], "status": "missing", "blocking": false } }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{refused_run}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn a_cards_owner_sets_how_its_data_moves() {
     let f = fixture();
     let owner = sign_in(&f.app, "ann").await;
