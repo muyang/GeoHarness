@@ -129,6 +129,329 @@ fn place_view(place: &Value, lang: &str) -> Value {
     view
 }
 
+/// Curated open sources for the concept or words in a search. The reference
+/// server's `findResources`: exact, narrower, broader then related concepts,
+/// and a keyword fallback for the listed names.
+fn resource_hits(store: &Shared, concept: Option<&str>, topic: &str, limit: usize) -> Vec<Value> {
+    let resources = store
+        .lock()
+        .extra
+        .get("resources")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let concepts = store
+        .lock()
+        .extra
+        .get("concepts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let concept_map: std::collections::HashMap<String, Value> = concepts
+        .iter()
+        .filter_map(|c| c.get("id").and_then(Value::as_str).map(|id| (id.to_string(), c.clone())))
+        .collect();
+    let words: Vec<String> = topic
+        .to_lowercase()
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '?' | '？' | '，'))
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_string)
+        .collect();
+    let mut scored: Vec<(i32, String, Value)> = Vec::new();
+    for resource in resources {
+        let mut best: Option<i32> = None;
+        if let Some(wanted) = concept.filter(|c| !c.is_empty()) {
+            let related: std::collections::HashSet<String> = concept_map
+                .get(wanted)
+                .and_then(|c| c.get("related").and_then(Value::as_array))
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let broader: std::collections::HashSet<String> = concept_map
+                .get(wanted)
+                .and_then(|c| c.get("broader").and_then(Value::as_array))
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            for x in resource.get("concepts").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                let score = if x == wanted {
+                    Some(0)
+                } else if x.starts_with(&format!("{wanted}.")) {
+                    Some(1)
+                } else if broader.contains(x) {
+                    Some(2)
+                } else if related.contains(x)
+                    || concept_map
+                        .get(x)
+                        .and_then(|c| c.get("related").and_then(Value::as_array))
+                        .map(|list| list.iter().filter_map(Value::as_str).any(|r| r == wanted))
+                        .unwrap_or(false)
+                {
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(score) = score {
+                    best = Some(best.map_or(score, |current| current.min(score)));
+                }
+            }
+        }
+        if best.is_none() && !words.is_empty() {
+            let hay = format!(
+                "{} {} {} {}",
+                resource.get("name").and_then(Value::as_str).unwrap_or(""),
+                resource.get("provider").and_then(Value::as_str).unwrap_or(""),
+                resource.get("note").and_then(Value::as_str).unwrap_or(""),
+                resource
+                    .get("concepts")
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default(),
+            )
+            .to_lowercase();
+            if words.iter().any(|w| hay.contains(w)) {
+                best = Some(5);
+            }
+        }
+        if let Some(score) = best {
+            scored.push((score, resource.get("name").and_then(Value::as_str).unwrap_or("").to_string(), resource));
+        }
+    }
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(limit);
+    scored
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (_, _, resource))| {
+            let url = resource
+                .get("url")
+                .and_then(Value::as_str)
+                .or_else(|| resource.get("id").and_then(Value::as_str))?;
+            Some(json!({
+                "kind": "resource",
+                "id": url,
+                "type": "resource",
+                "name": resource.get("name").cloned().unwrap_or(Value::Null),
+                "sub": resource.get("provider").cloned().unwrap_or(Value::Null),
+                "provider": resource.get("provider").cloned().unwrap_or(Value::Null),
+                "url": url,
+                "score": 1.0 - (i as f64) * 0.1,
+                "from": "resources",
+            }))
+        })
+        .collect()
+}
+
+fn resource_fact_lines(resources: &[Value]) -> Vec<String> {
+    resources
+        .iter()
+        .filter_map(|r| {
+            let name = r.get("name").and_then(Value::as_str)?;
+            let provider = r.get("provider").and_then(Value::as_str).unwrap_or("");
+            let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+            Some(format!("{name} — {provider}: {url}"))
+        })
+        .collect()
+}
+
+fn call_outputs(result: &Value) -> Value {
+    let outputs = result.get("outputs").cloned().unwrap_or(Value::Null);
+    if outputs.get("outputs").is_some() {
+        outputs.get("outputs").cloned().unwrap_or(Value::Null)
+    } else {
+        outputs
+    }
+}
+
+/// GeoKG geo-entities named by the message (`kg.link`), none when the node is
+/// absent or down. Mirrors the reference server's shallow GEOKG call.
+fn geokg_mentions(utterance: &str) -> Vec<Value> {
+    let Some(geokg) = crate::node::find("geokg") else { return Vec::new() };
+    let text: String = utterance.chars().take(1500).collect();
+    let call = crate::node::execute_with_timeout(
+        &geokg,
+        json!({ "skill": "kg.link", "params": { "text": text, "limit": 8 } }),
+        3,
+    );
+    if !call.ok {
+        return Vec::new();
+    }
+    call_outputs(&call.result)
+        .get("mentions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn geo_known(places: &[Value], text: &Value) -> bool {
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for place in places {
+        for key in ["name", "name_en", "name_zh"] {
+            if let Some(name) = place.get(key).and_then(Value::as_str) {
+                known.insert(name.to_lowercase());
+            }
+        }
+    }
+    if let Some(entity) = text.get("entity") {
+        for key in ["name", "id"] {
+            if let Some(name) = entity.get(key).and_then(Value::as_str) {
+                if known.contains(&name.to_lowercase()) {
+                    return true;
+                }
+            }
+        }
+        if let Some(names) = entity.get("names_zh").and_then(Value::as_array) {
+            if names.iter().filter_map(Value::as_str).any(|name| known.contains(&name.to_lowercase())) {
+                return true;
+            }
+        }
+    }
+    if let Some(mention) = text.get("text").and_then(Value::as_str) {
+        if known.contains(&mention.to_lowercase()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn geo_hit(mention: &Value, zh: bool, score: f64) -> Option<Value> {
+    let entity = mention.get("entity")?;
+    let id = entity.get("id").and_then(Value::as_str)?;
+    let kind = match entity.get("type").and_then(Value::as_str).unwrap_or("") {
+        "Place" | "AdminRegion" | "Country" | "Region" => "place",
+        _ => "knowledge",
+    };
+    let name_zh = entity
+        .get("names_zh")
+        .and_then(Value::as_array)
+        .and_then(|names| names.first())
+        .and_then(Value::as_str);
+    let name = if zh { name_zh.or_else(|| entity.get("name").and_then(Value::as_str)) } else { entity.get("name").and_then(Value::as_str) };
+    let path = entity
+        .get("path")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect::<Vec<_>>().join(" › "))
+        .unwrap_or_default();
+    let population = entity.get("population").and_then(Value::as_f64);
+    let mut sub: Vec<String> = Vec::new();
+    if let Some(feature) = entity.get("feature").and_then(Value::as_str) {
+        sub.push(feature.to_string());
+    }
+    if !path.is_empty() {
+        sub.push(path);
+    }
+    if let Some(pop) = population {
+        sub.push(format!("{:.0}", pop));
+    }
+    let mut hit = json!({
+        "kind": kind,
+        "id": id,
+        "type": entity.get("type").cloned().unwrap_or(Value::Null),
+        "name": name,
+        "score": score,
+        "from": "geokg",
+    });
+    if !sub.is_empty() {
+        hit["sub"] = json!(sub.join(" · "));
+    }
+    for key in ["lon", "lat"] {
+        if let Some(value) = entity.get(key) {
+            hit[key] = value.clone();
+        }
+    }
+    if let Some(pop) = population {
+        hit["population"] = json!(pop);
+    }
+    Some(hit)
+}
+
+fn geo_fact(mention: &Value) -> Option<String> {
+    let entity = mention.get("entity")?;
+    let etype = entity.get("type").and_then(Value::as_str).unwrap_or("");
+    let name = entity.get("name").and_then(Value::as_str)?;
+    let text = mention.get("text").and_then(Value::as_str).unwrap_or(name);
+    let id = entity.get("id").and_then(Value::as_str).unwrap_or("");
+    let zh = entity
+        .get("names_zh")
+        .and_then(Value::as_array)
+        .and_then(|names| names.first())
+        .and_then(Value::as_str)
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    let what = if etype == "Place" {
+        entity.get("feature").and_then(Value::as_str).unwrap_or("populated place").to_string()
+    } else {
+        etype.to_string()
+    };
+    let path = entity
+        .get("path")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).collect::<Vec<_>>().join(" › "))
+        .unwrap_or_default();
+    let population = entity.get("population").and_then(Value::as_f64).map(|p| format!("population {p:.0}"));
+    Some(
+        [
+            format!("{text} → {name}{zh} [{id}]: {what}"),
+            if path.is_empty() { String::new() } else { format!("in {path}") },
+            population.unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; "),
+    )
+}
+
+fn geo_line(mention: &Value, zh: bool) -> Option<String> {
+    let entity = mention.get("entity")?;
+    let etype = entity.get("type").and_then(Value::as_str).unwrap_or("");
+    let name = entity.get("name").and_then(Value::as_str)?;
+    let names_zh = entity
+        .get("names_zh")
+        .and_then(Value::as_array)
+        .and_then(|names| names.first())
+        .and_then(Value::as_str);
+    let path = entity
+        .get("path")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|p| p.get("name").and_then(Value::as_str)).take(3).collect::<Vec<_>>().join(if zh { "，" } else { ", " }))
+        .unwrap_or_default();
+    let population = entity.get("population").and_then(Value::as_f64);
+    let pop = population.map(|p| if zh { format!("，人口约 {p:.0}") } else { format!(", population about {p:.0}") }).unwrap_or_default();
+    let what = match etype {
+        "Place" => if zh { "居民点" } else { "a populated place" },
+        "AdminRegion" => if zh { "行政区" } else { "an administrative unit" },
+        other => other,
+    };
+    Some(if zh {
+        format!("GeoKG：{}（{name}）是{}{what}{pop}（GeoNames）。", names_zh.unwrap_or(name), if path.is_empty() { String::new() } else { format!("{path}的") })
+    } else {
+        format!("GeoKG: {name} is {what}{}{pop} (GeoNames).", if path.is_empty() { String::new() } else { format!(" in {path}") })
+    })
+}
+
+fn concept_named_in_topic(store: &Shared, id: &str, topic: &str) -> bool {
+    let topic = topic.to_lowercase();
+    store
+        .lock()
+        .extra
+        .get("concepts")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id)))
+        .and_then(|c| c.get("label").and_then(Value::as_object))
+        .map(|labels| {
+            labels.values().filter_map(Value::as_str).any(|label| {
+                let label = label.to_lowercase();
+                !label.is_empty() && topic.contains(&label)
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn query_type(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
     if lower.contains("operator") || lower.contains("tool") || lower.contains("算子") || lower.contains("工具") {
@@ -275,7 +598,7 @@ fn parse_answer(reply: &str) -> Option<(String, Vec<String>)> {
     Some((text, follow_ups))
 }
 
-fn rules_text(places_found: &[Value], cards: &[Value], lang: &str, intent: &str) -> (String, Vec<String>) {
+fn rules_text(places_found: &[Value], cards: &[Value], resources: &[Value], lang: &str, intent: &str) -> (String, Vec<String>) {
     let zh = lang.starts_with("zh");
     let mut follow_ups: Vec<String> = Vec::new();
     for place in places_found {
@@ -300,6 +623,32 @@ fn rules_text(places_found: &[Value], cards: &[Value], lang: &str, intent: &str)
                 );
             }
         }
+    }
+    if intent == "retrieval" && (!cards.is_empty() || !resources.is_empty()) {
+        let resource_names: Vec<String> = resources
+            .iter()
+            .take(4)
+            .filter_map(|r| {
+                let name = r.get("name").and_then(Value::as_str)?;
+                let provider = r.get("provider").and_then(Value::as_str).unwrap_or("");
+                Some(if provider.is_empty() { name.to_string() } else { format!("{name} ({provider})") })
+            })
+            .collect();
+        let mut line = if zh {
+            format!("平台上匹配的 GeoCard 有 {} 个", cards.len())
+        } else {
+            format!("{} GeoCard{} on the platform match", cards.len(), if cards.len() == 1 { "" } else { "s" })
+        };
+        if !resources.is_empty() {
+            line.push_str(&if zh {
+                format!("，平台外有 {} 个开放数据源：{}。", resources.len(), resource_names.join("、"))
+            } else {
+                format!(", and {} open source{} outside it: {}.", resources.len(), if resources.len() == 1 { "" } else { "s" }, resource_names.join("; "))
+            });
+        } else {
+            line.push(if zh { '。' } else { '.' });
+        }
+        return (line, follow_ups);
     }
     if !cards.is_empty() {
         let names: Vec<String> = cards
@@ -350,12 +699,40 @@ pub fn answer(
     if let Some(kind) = query_type(utterance) {
         query["type"] = json!(kind);
     }
-    let (cards, _concepts, _terms) = retrieval::search_cards(store, &query, user);
-    let top_cards: Vec<Value> = cards.iter().take(8).cloned().collect();
-    let hits: Vec<Value> = cards.iter().take(8).map(|c| card_hit(c, lang)).collect();
+    let (cards, mut concepts, _terms) = retrieval::search_cards(store, &query, user);
+    concepts.sort_by_key(|id| !concept_named_in_topic(store, id, q));
+    let concept = concepts.first().cloned();
+    let resources = if intent == "retrieval" && (concept.is_some() || !q.trim().is_empty()) {
+        resource_hits(store, concept.as_deref(), if concept.is_some() { "" } else { q }, 6)
+    } else {
+        Vec::new()
+    };
+    let geo_all = geokg_mentions(utterance);
+    let geo: Vec<Value> = geo_all
+        .into_iter()
+        .filter(|mention| !geo_known(&places_found, mention))
+        .take(4)
+        .collect();
     let zh = lang.starts_with("zh") || utterance.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let top_cards: Vec<Value> = cards.iter().take(8).cloned().collect();
+    let mut hits: Vec<Value> = cards.iter().take(8).map(|c| card_hit(c, lang)).collect();
+    hits.extend(resources.iter().cloned());
+    hits.extend(geo.iter().enumerate().filter_map(|(i, mention)| geo_hit(mention, zh, 1.0 - (i as f64) * 0.05)));
     let enrichment = crate::answer_kg::KnowledgeData::load(store).retrieve(utterance, zh);
     let mut fact_text = facts(&places_found, &top_cards, lang);
+    if !resources.is_empty() {
+        fact_text.push_str("\n\n## Open sources outside the platform (resource directory)\n");
+        fact_text.push_str(&resource_fact_lines(&resources).join("\n"));
+    }
+    if !geo.is_empty() {
+        fact_text.push_str("\n\n## GeoKG geo-entities the message names (GeoKG node; places from GeoNames, CC BY 4.0 — cite \"GeoNames\" for populations)\n");
+        for mention in &geo {
+            if let Some(line) = geo_fact(mention) {
+                fact_text.push_str(&line);
+                fact_text.push('\n');
+            }
+        }
+    }
     if let Some(knowledge) = enrichment.as_ref() {
         if !knowledge.context.is_empty() {
             fact_text.push_str("\n\n## GeoKG knowledge (published case studies with their papers; GIS methods, principles and pitfalls)\n");
@@ -373,7 +750,8 @@ pub fn answer(
         let model = llm::provider(&provider_id).map(|p| llm::model_of(store, p)).unwrap_or_default();
         let system = "You are the assistant of GeoHarness, a geospatial analysis platform for GIS analysts. \
                       Answer questions that need no computation on data, using platform facts. \
-                      If asked what data or tools exist, name matching published cards from the facts; never invent cards, datasets or URLs. \
+                      If asked what data or tools exist, name matching published cards from the facts; open sources in the resource directory are leads outside the platform, not published cards. \
+                      Geo-entities from the GeoKG node are reference facts: use them where they apply and cite GeoNames for population figures. \
                       When GeoKG knowledge applies (a published case study, a method, a principle, a pitfall), ground the answer in it: name the method and its data, and cite its papers with first author, year and DOI. Never invent references. \
                       Datasets from discovery are unreviewed leads, not sources on this platform; mention them only as leads to review. \
                       If a question touches something the platform can compute, answer what you can and offer complete compute questions in followUps. \
@@ -383,28 +761,45 @@ pub fn answer(
             Ok(reply) => match parse_answer(&reply) {
                 Some((text, follow_ups)) => (text, follow_ups, "llm"),
                 None => {
-                    let (text, follow_ups) = rules_text(&places_found, &top_cards, lang, intent);
+                    let (text, follow_ups) = rules_text(&places_found, &top_cards, &resources, lang, intent);
                     (text, follow_ups, "rules")
                 }
             },
             Err(_) => {
-                let (text, follow_ups) = rules_text(&places_found, &top_cards, lang, intent);
+                let (text, follow_ups) = rules_text(&places_found, &top_cards, &resources, lang, intent);
                 (text, follow_ups, "rules")
             }
         }
     } else {
-        let (text, follow_ups) = rules_text(&places_found, &top_cards, lang, intent);
+        let (text, follow_ups) = rules_text(&places_found, &top_cards, &resources, lang, intent);
         (text, follow_ups, "rules")
     };
     if by == "rules" {
+        let mut prefix: Vec<String> = Vec::new();
         if let Some(knowledge) = enrichment.as_ref() {
             if !knowledge.rules.is_empty() {
-                text = if text.is_empty() {
-                    knowledge.rules.clone()
-                } else {
-                    format!("{}\n{}", knowledge.rules, text)
-                };
+                prefix.push(knowledge.rules.clone());
             }
+        }
+        if intent == "query" && places_found.is_empty() {
+            let geo_lines: Vec<String> = geo
+                .iter()
+                .filter(|m| matches!(m.pointer("/entity/type").and_then(Value::as_str), Some("Place" | "AdminRegion")))
+                .take(2)
+                .filter_map(|m| geo_line(m, zh))
+                .collect();
+            if !geo_lines.is_empty() {
+                prefix.push(geo_lines.join("\n"));
+            }
+        }
+        if !prefix.is_empty() {
+            text = if text.is_empty() {
+                prefix.join("\n")
+            } else {
+                format!("{}\n{}", prefix.join("\n"), text)
+            };
+        }
+        if let Some(knowledge) = enrichment.as_ref() {
             for candidate in &knowledge.follow_ups {
                 if follow_ups.len() >= 3 {
                     break;

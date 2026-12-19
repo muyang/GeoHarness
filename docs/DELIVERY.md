@@ -1,6 +1,6 @@
 # GeoHarness delivery baseline — Rust
 
-Date: 2026-12-17 (switch to Rust); phase-7 update 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
+Date: 2026-12-17 (switch to Rust); phase-8 update 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
 decision, what changed to make the Rust server the default, what was verified, and the parity gaps that are
 still open. Command-level evidence is in
 [`docs/evidence/2026-12-17-rust-switch.md`](evidence/2026-12-17-rust-switch.md).
@@ -24,15 +24,14 @@ triggered fallback chains; phase-4 adds rules-only question/search routing when 
 model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
 artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations and
 discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. `cargo test
---workspace` is 354 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+--workspace` is 363 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
 HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
-execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). Remaining
-planner/runtime gaps: the answer's lexical GeoKG retrieval, resource-directory hits, GeoKG geo-entity mentions
-and live peer-knowledge refresh; unauthorized workspace-private steps remain on the guarded refusal path.
-Phase 7 closes the local raster adapter, owner cloud-storage quota, guest persistence, board reports from parts
-and the listed placement approximations; §5 records what remains (the real local-workspace connector path and
-runtime-replanned/workflow placement). The TypeScript reference (`npm run dev:ts`) remains the comparison target.
+execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). The phase-8 build's plan-only run is **30/30 discovery and 30/30 composability** (§7). Phase 8 closes the real local-workspace connector, re-placement of runtime-replanned and workflow-expanded steps, the GeoKG answer graph, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh. Remaining
+planner/runtime gaps: the chain planner's specialised shapes, workflow-internal fallback metadata, placement of
+steps downstream of a runtime alternative, and the answer graph's missing goal/provider/licence node types;
+unauthorized workspace-private steps remain on the guarded refusal path. §5 records the remaining small edges.
+The TypeScript reference (`npm run dev:ts`) remains the comparison target.
 
 ## 2. What changed for the switch
 
@@ -133,24 +132,14 @@ data, not committed); record them with the environment.
    node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
    another public source, runs the plan's ready levels and triggered fallback closures concurrently, streams remote
    artifact downloads under per-read timeouts and retries them, and keeps independent-root prefetch for guarded paths. The phase-5 full
-   `--run` completed at **29/29 execution and 29/29 acceptance**. Phase-6 adds model-failure question
-   fallback, GeoKG case/paper citations and discovery leads in answers, authorized workspace-private
-   concurrency, and fallback-cycle validation. Remaining: lexical answer retrieval instead of the TS
-   graph's multi-hop activation, resource-directory hits, GeoKG geo-entity mentions, live peer-knowledge
-   refresh, and the chain planner's specialised shapes. Unauthorized workspace-private steps remain on the
-   guarded refusal path.
-2. **The real local-workspace connector path is not complete.** Rust can create a computer workspace, send its
-   open/ask/stay file policies, heartbeat the lease and register the node; it does not yet load the folder's
-   inventory/cards from the node (`geo.describe` + `ws.profile`), read workspace files through the connector's
-   resource tool, or persist the per-workspace node key across a restart. Until that is ported, local movement
-   works where workspace cards/resources are supplied another way. The TypeScript server has that path.
-3. **Runtime-replanned and workflow-expanded steps are not re-placed.** Placement is computed for the expanded
-   authored plan, including fallbacks, and enforced for those steps. A step created at run time by the
-   alternative-source replanner, and steps from workflow cards (which this port does not expand), are not passed
-   through placement. Alternative sources require public auth, so the run-time case is narrow.
-4. AutoGIS is a Python bridge outside the crate (by design); OGE data movement to OGE is not implemented
+   `--run` completed at **29/29 execution and 29/29 acceptance**. Phase 8 expands workflow cards before
+   placement and execution and re-places the runtime alternative step. Remaining small edges: the chain
+   planner's specialised shapes; workflow-internal fallback metadata; placement of downstream steps when a
+   runtime alternative changes its result's home; and the answer graph's missing TypeScript goal/provider/licence
+   node types. Unauthorized workspace-private steps remain on the guarded refusal path.
+2. AutoGIS is a Python bridge outside the crate (by design); OGE data movement to OGE is not implemented
    (OGE execution needs an account).
-5. Registry write and quota paths need dedicated integration tests; the store migration covered users,
+3. Registry write and quota paths need dedicated integration tests; the store migration covered users,
    projects, settings and sessions in one live store, not every historical state shape.
 
 ## 6. Acceptance checklist for a pilot
@@ -329,8 +318,8 @@ node, passes `_release` for granted releases, records movement evidence and rend
 reads and kept outputs in reports. Node evidence outputs now carry the TypeScript-shaped `uri`/`file`/`geojson`
 fields alongside the raw artifacts, and local workspace files use the UI/TS open/ask/stay policy vocabulary.
 The real local-workspace connector path (loading `geo.describe`/`ws.profile` inventory and reading through the
-resource tool) and re-placement of runtime-replanned/workflow steps remain open, as does the TypeScript movement
-scenario that depends on the former.
+resource tool) and re-placement of runtime-replanned/workflow steps remained open at phase 7. Phase 8 closes
+them; the real movement scenario now passes 32/32.
 
 `cargo test --workspace` is **354 passing** (60 + 136 + 145 + 4 + 7 + 2). New HTTP tests cover owner storage
 accounting/507, guest keys/restart/expiry, board run/accept and pre-merge reports, raster upload/read and raster

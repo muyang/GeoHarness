@@ -1296,6 +1296,16 @@ fn parse_task_rules_base(
 // issues that stopped it — the same shape the TypeScript server sends, so the
 // workbench can draw the plan and say what is missing.
 
+/// Cards the caller may plan with. Private workspace files and unpublished user
+/// cards of other people never enter a plan, even though the executor could not
+/// run them for this caller anyway.
+fn cards_for(store: &Shared, user: Option<&gh_core::User>) -> Vec<Value> {
+    cards_of(store)
+        .into_iter()
+        .filter(|card| crate::retrieval::can_see(store, card, user))
+        .collect()
+}
+
 fn cards_of(store: &Shared) -> Vec<Value> {
     let state = store.lock();
     state
@@ -1906,6 +1916,9 @@ fn alternative_card<'a>(
         if id == primary_id || card.get("type").and_then(Value::as_str) != Some("data") {
             continue;
         }
+        if card.pointer("/extensions/workspace").is_some() || card.pointer("/extensions/guest").is_some() {
+            continue;
+        }
         let status = card.get("status").and_then(Value::as_str).unwrap_or("");
         let source = card.get("source").and_then(Value::as_str).unwrap_or("");
         if status != "public" && source != "local" {
@@ -1964,6 +1977,9 @@ fn alternative_card_any<'a>(
     for card in cards {
         let id = card.get("id").and_then(Value::as_str).unwrap_or("");
         if id == primary_id || avoid.iter().any(|a| a == id) || card.get("type").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        if card.pointer("/extensions/workspace").is_some() || card.pointer("/extensions/guest").is_some() {
             continue;
         }
         let status = card.get("status").and_then(Value::as_str).unwrap_or("");
@@ -2111,13 +2127,13 @@ fn add_fallbacks(chain: &mut Chain, task: &Value) {
 /// The caller returns them as `gaps` and leaves the plan empty — the honest
 /// answer when the requested quantity cannot be read, not a plausible chain
 /// over a different quantity.
-fn missing_composite_criteria(store: &Shared, task: &Value) -> Vec<Value> {
+fn missing_composite_criteria(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> Vec<Value> {
     let Some(goal) = task.pointer("/goal/value").and_then(Value::as_str) else { return vec![] };
     if !goal.starts_with("composite.") {
         return vec![];
     }
     let Some(criteria) = task.pointer("/composite/value/criteria").and_then(Value::as_array) else { return vec![] };
-    let cards = cards_of(store);
+    let cards = cards_for(store, user);
     let area = task_bbox(task);
     let mut gaps = Vec::new();
     for criterion in criteria {
@@ -2142,7 +2158,7 @@ fn missing_composite_criteria(store: &Shared, task: &Value) -> Vec<Value> {
     gaps
 }
 
-fn specialized_plan(store: &Shared, task: &Value) -> Option<Value> {
+fn specialized_plan(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> Option<Value> {
     let goal = task.pointer("/goal/value").and_then(Value::as_str)?;
     if !(goal.starts_with("indicator.") || goal.starts_with("composite.") || goal.starts_with("kg:")) {
         return None;
@@ -2156,7 +2172,7 @@ fn specialized_plan(store: &Shared, task: &Value) -> Option<Value> {
     if !(rest.contains(&"cartography.map") && rest.contains(&"report.uncertainty")) {
         return None;
     }
-    let cards = cards_of(store);
+    let cards = cards_for(store, user);
     let mut chain = Chain::new(&cards);
     if goal.starts_with("composite.") {
         composite_chain(&mut chain, task)?;
@@ -2191,7 +2207,7 @@ fn specialized_plan(store: &Shared, task: &Value) -> Option<Value> {
 }
 
 /// `POST /api/plan`: turn a TaskSpec into steps over the catalogue.
-pub fn plan_task(store: &Shared, task: &Value) -> Value {
+pub fn plan_task(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> Value {
     let planner = "template";
     let gaps = task_gaps(task);
     if !gaps.is_empty() {
@@ -2205,10 +2221,10 @@ pub fn plan_task(store: &Shared, task: &Value) -> Value {
         });
     }
 
-    if let Some(view) = specialized_plan(store, task) {
+    if let Some(view) = specialized_plan(store, task, user) {
         return view;
     }
-    let gaps = missing_composite_criteria(store, task);
+    let gaps = missing_composite_criteria(store, task, user);
     if !gaps.is_empty() {
         return json!({
             "status": "failed",
@@ -2228,7 +2244,7 @@ pub fn plan_task(store: &Shared, task: &Value) -> Value {
         });
     }
 
-    let cards = cards_of(store);
+    let cards = cards_for(store, user);
     let requirements: Vec<Value> = task
         .get("outputs")
         .and_then(|o| o.get("value"))

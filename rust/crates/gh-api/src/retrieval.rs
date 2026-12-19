@@ -125,7 +125,7 @@ struct Query<'a> {
 /// Is this card visible to the caller? Mirrors `canSee()` for the cases the port
 /// models: workspace-owned cards are private to their owner, public cards are
 /// open, local cards belong to their owner or project members.
-fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
+pub(crate) fn can_see(store: &Shared, card: &Value, user: Option<&gh_core::User>) -> bool {
     // A guest node's cards belong to the project that admitted it, and to nobody
     // else: they are not part of the platform's own catalogue.
     if let Some(project_id) = card.pointer("/extensions/guest/project").and_then(Value::as_str) {

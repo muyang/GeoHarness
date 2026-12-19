@@ -909,6 +909,73 @@ async fn a_task_with_a_blocking_gap_is_asked_about_instead_of_planned() {
 }
 
 #[tokio::test]
+async fn private_workspace_data_does_not_enter_another_users_plan() {
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &owner, None)).await;
+    let owner_id = me["user"]["id"].as_str().unwrap().to_string();
+    {
+        let mut state = store.lock();
+        state.extra.insert("workspaces".into(), serde_json::json!([{
+            "id": "ws_private", "ownerId": owner_id, "projectId": "", "name": "Private",
+            "kind": "local", "movement": {},
+            "node": { "id": "local-private", "lastSeen": gh_core::now_iso(), "skills": [] }
+        }]));
+        state.user_cards.push(serde_json::json!({
+            "id": "gc:data/ws-private-hospitals", "version": "1.0.0", "type": "data", "source": "local", "status": "draft",
+            "discoverable": {
+                "name": { "en": "Private hospitals" }, "summary": { "en": "x" },
+                "coverage": { "bbox": [12.2, -13.5, 31.3, 5.4] },
+                "provider": { "id": owner_id, "name": "ann" }, "license": "CC0-1.0"
+            },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://local-private/layer.get" },
+                "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector", "semantic": "facility.hospital" }]
+            },
+            "extensions": { "workspace": { "id": "ws_private", "owner": owner_id, "resource": "ws-private-hospitals" } }
+        }));
+        state.user_cards.push(serde_json::json!({
+            "id": "gc:data/ws-private-pop", "version": "1.0.0", "type": "data", "source": "local", "status": "draft",
+            "discoverable": {
+                "name": { "en": "Private population" }, "summary": { "en": "x" },
+                "coverage": { "bbox": [12.2, -13.5, 31.3, 5.4] },
+                "provider": { "id": owner_id, "name": "ann" }, "license": "CC0-1.0"
+            },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://local-private/layer.get" },
+                "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector", "semantic": "population.count" }]
+            },
+            "extensions": { "workspace": { "id": "ws_private", "owner": owner_id, "resource": "ws-private-pop" } }
+        }));
+    }
+    let task = parse(
+        &f.app,
+        &owner,
+        serde_json::json!({
+            "utterance": "hospitals per 100,000 people by province in the Democratic Republic of the Congo",
+            "map": { "bbox": [12.2, -13.5, 31.3, 5.4], "selection": "Democratic Republic of the Congo" }
+        }),
+    )
+    .await;
+    assert_eq!(task["goal"]["value"], "composite.ratio", "{task}");
+
+    // The owner may plan with their own file.
+    let (_, _, own) = send(&f.app, with_cookie("POST", "/api/plan", &owner, Some(serde_json::json!({ "task": task })))).await;
+    assert_eq!(own["status"], "planned", "{own}");
+    assert!(own["plan"]["steps"].as_array().unwrap().iter().any(|s| s["inputs"].as_object().map(|i| i.values().any(|v| v == "card:gc:data/ws-private-hospitals")).unwrap_or(false)), "{own}");
+
+    // Another user gets the honest gap instead of planning with someone else's file.
+    let other = sign_in(&f.app, "bob").await;
+    let (_, _, gap) = send(&f.app, with_cookie("POST", "/api/plan", &other, Some(serde_json::json!({ "task": task })))).await;
+    assert_eq!(gap["status"], "failed", "{gap}");
+    assert!(gap["gaps"].as_array().unwrap().iter().any(|g| g["semantic"] == "facility.hospital"), "{gap}");
+    assert!(
+        gap["report"]["issues"].as_array().unwrap().iter().all(|i| i["code"] != "UNKNOWN_CARD" || !i["message"].as_str().unwrap_or("").contains("Missing")),
+        "{gap}"
+    );
+}
+
+#[tokio::test]
 async fn an_indicator_task_plans_a_zone_statistic_over_the_catalogue() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
@@ -2113,6 +2180,82 @@ async fn a_rule_answer_cites_peer_case_studies_and_discovery_leads() {
 }
 
 #[tokio::test]
+async fn a_retrieval_answer_lists_open_sources_from_the_resource_directory() {
+    let _peers = set_peers("");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "Is there rainfall data for Kenya?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["intent"], "retrieval", "{body}");
+    let hits = body["answer"]["hits"].as_array().expect("hits");
+    assert!(
+        hits.iter().any(|h| h["from"] == "resources" && h["kind"] == "resource" && h["url"].is_string()),
+        "the resource directory is not in the answer hits: {body}"
+    );
+    let text = body["answer"]["text"].as_str().unwrap_or("").to_lowercase();
+    assert!(text.contains("open source"), "the rules answer does not name open sources: {body}");
+}
+
+#[tokio::test]
+async fn geo_entities_the_gazetteer_does_not_know_reach_the_answer() {
+    let _guard = lock_secrets();
+    let url = mock_geokg_link().await;
+    let _peers = set_peers(format!("geokg={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "Where is Zzlandia?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["intent"], "query", "{body}");
+    let hits = body["answer"]["hits"].as_array().unwrap_or(&vec![]).clone();
+    assert!(
+        hits.iter().any(|h| h["from"] == "geokg" && h["id"] == "place.zz"),
+        "the GeoKG mention is not in the answer hits: {body}"
+    );
+    let text = body["answer"]["text"].as_str().unwrap_or("");
+    assert!(text.contains("Zzlandia") && text.contains("GeoNames"), "the rules answer lacks the geo-entity fact: {body}");
+}
+
+#[tokio::test]
+async fn a_node_reload_refreshes_peer_case_studies_for_answers() {
+    let _guard = lock_secrets();
+    let url = mock_live_knowledge_node().await;
+    let _peers = set_peers(format!("liveknow={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, _, reloaded) = send(
+        &f.app,
+        with_cookie("POST", "/api/nodes/liveknow/reload", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reloaded}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/tasks/parse", &cookie, Some(serde_json::json!({
+            "utterance": "How is the quux method computed?", "lang": "en"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cases = body["answer"]["kg"]["cases"].as_array().expect("answer knowledge");
+    assert!(
+        cases.iter().any(|c| c["id"] == "case:quux-method"),
+        "catalog.knowledge was not refreshed into the answer: {body}"
+    );
+}
+
+#[tokio::test]
 async fn a_model_first_reply_can_split_separate_questions() {
     let f = fixture();
     let _guard = lock_secrets();
@@ -3293,6 +3436,76 @@ async fn a_connected_computer_is_a_node_while_it_is_connected() {
 }
 
 #[tokio::test]
+async fn a_real_connector_inventory_becomes_private_cards_and_its_key_survives_restart() {
+    let _guard = lock_secrets();
+    let secrets = tempfile::tempdir().unwrap();
+    std::env::set_var("GH_SECRETS_DIR", secrets.path());
+    let url = mock_workspace_connector().await;
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let project = a_project(&owner, &f.app, "Nairobi").await;
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", &format!("/api/projects/{project}/workspaces"), &owner, Some(serde_json::json!({ "kind": "local" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let id = made["workspace"]["id"].as_str().unwrap().to_string();
+    let token = made["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
+    let node_id = format!("local-{}", id.trim_start_matches("ws_"));
+    let key = "workspace-node-key-123456";
+    let mut request = with_cookie(
+        "POST",
+        &format!("/api/workspaces/{id}/connect"),
+        "",
+        Some(serde_json::json!({
+            "endpoint": url, "node_id": node_id, "key": key, "revision": 1,
+            "folder": "/tmp/ws", "host": "test", "layout": "geoharness.workspace/1",
+            "skills": ["ws.profile"]
+        })),
+    );
+    request.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    let (status, _, connected) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{connected}");
+
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &owner, None)).await;
+    let ws = &list["workspaces"][0];
+    let resources = ws["resources"].as_array().expect("resources loaded from ws.profile");
+    assert_eq!(resources[0]["features"], 3, "{ws}");
+    assert_eq!(resources[0]["geometry"], "point", "{ws}");
+    assert!(resources[0].get("cardId").is_none(), "a file without a concept is not a usable card yet: {ws}");
+    let resource_id = resources[0]["id"].as_str().unwrap().to_string();
+
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/workspaces/{id}/concepts"), &owner, Some(serde_json::json!({
+            "resource": resource_id, "concept": "facility.hospital"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, list) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &owner, None)).await;
+    let card_id = list["workspaces"][0]["resources"][0]["cardId"].as_str().expect("concept creates the card").to_string();
+    assert!(card_id.contains("data.ws-demo.abc"), "{card_id}");
+    let (_, _, found) = send(&f.app, with_cookie("GET", "/api/cards?q=Demo%20layer", &owner, None)).await;
+    assert!(found["cards"].as_array().unwrap().iter().any(|c| c["id"] == card_id), "{found}");
+
+    let key_file = secrets.path().join("workspace-node-keys.json");
+    let keys: Value = serde_json::from_slice(&std::fs::read(&key_file).unwrap()).unwrap();
+    assert_eq!(keys[&id], key);
+
+    // Simulated restart: the in-memory registry is gone; the key and the node
+    // address in the workspace restore the computer as a callable node.
+    gh_api::node::unregister_dynamic(&node_id);
+    assert!(gh_api::node::dynamic_nodes().iter().all(|n| n.id != node_id));
+    let restored = gh_api::workspaces::restore(&store);
+    assert!(restored >= 1, "{restored}");
+    assert!(gh_api::node::dynamic_nodes().iter().any(|n| n.id == node_id && n.key.as_deref() == Some(key)));
+    std::env::remove_var("GH_SECRETS_DIR");
+    gh_api::node::unregister_dynamic(&node_id);
+}
+
+#[tokio::test]
 async fn a_lent_computer_shares_its_files_with_the_project() {
     let f = fixture();
     let owner = sign_in(&f.app, "ann").await;
@@ -3898,6 +4111,150 @@ async fn mock_geokg() -> String {
     format!("http://{addr}")
 }
 
+async fn mock_geokg_link() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(|Json(body): Json<Value>| async move {
+            let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+            Json(serde_json::json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "status": "ok", "outputs": { "mentions": [{
+                    "text": "Zzlandia", "at": 9, "candidates": 1,
+                    "entity": {
+                        "id": "place.zz", "type": "Place", "name": "Zzlandia", "country": "KEN",
+                        "lat": -1.2, "lon": 36.8, "population": 1234, "feature": "populated place",
+                        "names_zh": ["兹兰迪亚"],
+                        "path": [{ "id": "country.KEN", "type": "Country", "name": "Kenya" }]
+                    }
+                }] } }
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+/// A real connector shape: health, a card description and `ws.profile`.
+async fn mock_workspace_connector() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(|Json(body): Json<Value>| async move {
+            let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+            let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+            let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("");
+            let result = if method == "geo.health" {
+                serde_json::json!({ "status": "ok", "node": "workspace-mock", "protocol": "geomcp", "version": "1.0.0" })
+            } else if method == "geo.describe" {
+                serde_json::json!({
+                    "geocards": [{
+                        "id": "data.ws-demo.abc", "type": "data", "name": "Demo layer",
+                        "description": "demo.geojson in the local workspace demo",
+                        "x-geonexus": { "profile": "geojson/1", "artifact_sha256": "abc123def456" }
+                    }],
+                    "skills": [
+                        { "name": "resource.data.ws-demo.abc", "geocard_id": "data.ws-demo.abc" },
+                        { "name": "ws.profile", "geocard_id": null }
+                    ]
+                })
+            } else if skill == "ws.profile" {
+                serde_json::json!({ "status": "ok", "outputs": {
+                    "resources": {
+                        "data.ws-demo.abc": {
+                            "sha256": "abc123def456", "features": 3, "geometry": "point",
+                            "bbox": [36.7, -1.4, 37.0, -1.2]
+                        }
+                    },
+                    "compute": false
+                } })
+            } else {
+                return Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": 2001, "message": format!("Skill not found: {skill}") }
+                }));
+            };
+            Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+/// A peer that serves a card catalogue and a case study with its paper through
+/// `catalog.knowledge`: what a live answer refresh has to load.
+async fn mock_live_knowledge_node() -> String {
+    use axum::routing::post;
+    use axum::Json;
+    let card = serde_json::json!({
+        "id": "gc:data/liveknow-card", "version": "1.0.0", "type": "data",
+        "source": "local", "status": "public",
+        "discoverable": {
+            "name": { "en": "Live knowledge card" }, "summary": { "en": "x" },
+            "provider": { "id": "liveknow", "name": "Live" }, "license": "CC0-1.0"
+        },
+        "invocable": {
+            "binding": { "protocol": "geomcp", "uri": "geomcp://liveknow/layer.get" },
+            "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }]
+        }
+    });
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| {
+            let card = card.clone();
+            async move {
+                let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("");
+                let result = if method == "geo.health" {
+                    serde_json::json!({ "status": "ok", "node": "liveknow", "protocol": "geomcp", "version": "1.0.0" })
+                } else if method == "geo.describe" {
+                    serde_json::json!({ "geocards": [card.clone()], "skills": [] })
+                } else if skill == "catalog.cards" {
+                    serde_json::json!({ "status": "ok", "outputs": { "cards": [card.clone()] } })
+                } else if skill == "catalog.knowledge" {
+                    serde_json::json!({ "status": "ok", "outputs": {
+                        "cases": [{
+                            "id": "quux-method",
+                            "name": { "en": "Quux method", "zh-CN": "Quux 方法" },
+                            "summary": { "en": "The quux method sums quux values per zone.", "zh-CN": "Quux 方法按分区汇总 Quux 值。" },
+                            "steps": [{ "en": "Collect quux values" }],
+                            "concept": "zphase.quux",
+                            "goal": "indicator.quux",
+                            "papers": ["10.1234/quux"],
+                            "operators": [],
+                            "example": { "en": "Quux per district", "zh-CN": "各区 Quux" }
+                        }],
+                        "papers": [{ "doi": "10.1234/quux", "title": "The Quux Method", "authors": "Quux Q", "year": 2024 }]
+                    } })
+                } else {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": { "code": 2001, "message": format!("Skill not found: {skill}") }
+                    }));
+                };
+                Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
 #[tokio::test]
 async fn geo_near_and_within_ask_the_geokg_node_with_bounded_limits() {
     let _guard = lock_secrets();
@@ -4270,6 +4627,60 @@ async fn a_movement_check_places_the_expanded_loop_steps() {
     let result_needs: Vec<&Value> = check["needs"].as_array().unwrap().iter().filter(|n| n["kind"] == "result").collect();
     assert_eq!(result_needs.len(), 2, "{check}");
     assert!(result_needs.iter().any(|n| n["step"] == "s1-2000"), "{check}");
+}
+
+#[tokio::test]
+async fn a_movement_check_expands_a_workflow_before_placing_its_steps() {
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &owner, None)).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_string();
+    let now = gh_core::now_iso();
+    {
+        let mut state = store.lock();
+        state.extra.insert("workspaces".into(), serde_json::json!([{
+            "id": "ws_flow", "ownerId": user_id, "projectId": "", "name": "Flow workspace",
+            "kind": "local", "movement": {},
+            "node": { "id": "local-flow", "lastSeen": now, "skills": ["mv-op"] }
+        }]));
+        state.cards.push(serde_json::json!({
+            "id": "gc:data/ws-flow", "version": "1.0.0", "type": "data", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Flow layer" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://local-flow/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] },
+            "extensions": { "workspace": { "id": "ws_flow", "owner": user_id, "resource": "ws-flow" } }
+        }));
+        state.cards.push(serde_json::json!({
+            "id": "gc:operator/mv-flow", "version": "1.0.0", "type": "operator", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Flow operator" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-compute-01/mv-op" }, "auth": "public",
+                "inputs": [{ "name": "features", "kind": "vector" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }));
+        state.cards.push(serde_json::json!({
+            "id": "gc:workflow/mv-flow", "version": "0.1.0", "type": "workflow", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Flow workflow" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "local", "uri": "workflow://flow" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "out", "kind": "vector" }] },
+            "workflow": {
+                "steps": [{ "id": "s1", "cardId": "gc:operator/mv-flow", "inputs": {}, "params": {} }],
+                "inputs": [{ "name": "features", "to": ["s1.features"] }],
+                "outputs": [{ "name": "out", "from": "s1.out" }]
+            }
+        }));
+    }
+    let plan = serde_json::json!({
+        "id": "p_flow", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "w", "cardId": "gc:workflow/mv-flow", "inputs": { "features": "card:gc:data/ws-flow" }, "params": {} }]
+    });
+    let (status, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+    let steps = check["steps"].as_array().unwrap();
+    assert!(
+        steps.iter().any(|s| s["step"] == "w-s1" && s["node"] == "local-flow" && s["kept"] == true),
+        "the workflow's inner step was not placed: {check}"
+    );
+    assert!(!steps.iter().any(|s| s["step"] == "w"), "the workflow itself must not remain an executable step: {check}");
 }
 
 #[tokio::test]
@@ -5398,6 +5809,81 @@ async fn a_failed_data_read_is_replanned_with_an_alternative_source() {
     assert!(primary["replacedBy"].as_str().unwrap_or("").starts_with("s1r"), "{primary}");
     let replanned = evidence.iter().find(|e| e["stepId"].as_str().unwrap_or("").starts_with("s1r")).expect("replanned evidence");
     assert_eq!(replanned["status"], "ok", "{replanned}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_runtime_replanned_step_is_placed_again_before_it_runs() {
+    let _guard = lock_secrets();
+    let url = mock_failover_node().await;
+    let _peers = set_peers(format!("mock={url}"));
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let make_data = |id: &str, node: &str| serde_json::json!({
+        "id": id, "version": "1.0.0", "type": "data", "source": "local", "status": "public",
+        "discoverable": { "name": { "en": "Replan layer" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+        "invocable": { "binding": { "protocol": "geomcp", "uri": format!("geomcp://{node}/layer.get") }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector", "geometry": "point", "valueKind": "none", "semantic": "zphase.alt" }] }
+    });
+    for (id, node) in [("gc:data/zphase-primary", "mock"), ("gc:data/zphase-alt", "local-alt-09")] {
+        let (status, _, made) = send(&f.app, with_cookie("POST", "/api/cards", &cookie, Some(make_data(id, node)))).await;
+        assert_eq!(status, StatusCode::OK, "{made}");
+    }
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &cookie, Some(serde_json::json!({
+            "id": "gc:operator/zphase-compose", "version": "1.0.0", "type": "operator", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Zphase compose" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://mock/compose" }, "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }], "outputs": [{ "name": "composite", "kind": "vector" }] }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    // The alternative source is on another, unconnected computer and may not
+    // leave it without approval. Placing the replanned step must notice that
+    // (without placement it would simply try the alternative card and fail on
+    // the missing node instead).
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", "/api/cards/gc:data%2Fzphase-alt/movement", &cookie, Some(serde_json::json!({ "policy": "ask" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = serde_json::json!({
+        "id": "t_replan_placed", "utterance": "compose",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_replan_placed", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/zphase-compose", "inputs": { "features": "card:gc:data/zphase-primary" }, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "failed", "{run}");
+    let evidence = run["evidence"].as_array().unwrap();
+    let replanned = evidence
+        .iter()
+        .find(|e| e["stepId"].as_str().unwrap_or("").starts_with("s1r"))
+        .expect("replanned evidence");
+    assert_eq!(replanned["status"], "failed", "{replanned}");
+    assert!(
+        replanned["checks"].as_array().unwrap().iter().any(|c| c["name"] == "movement" && c["ok"] == false),
+        "the replanned step was not placed: {replanned}"
+    );
+    assert!(
+        replanned["movement"]["needs"].as_array().unwrap().iter().any(|n| n["kind"] == "data" && n["cardId"] == "gc:data/zphase-alt"),
+        "{replanned}"
+    );
+    assert!(
+        replanned["checks"].as_array().unwrap().iter().all(|c| c["name"] != "read:gc:data/zphase-alt"),
+        "a blocked replanned source must not be read: {replanned}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

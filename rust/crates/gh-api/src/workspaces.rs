@@ -9,17 +9,18 @@
 //! work between them must not change what the work looks like.
 //!
 //! The Rust server can create and connect a local workspace, send its
-//! open/ask/stay file policies, heartbeat the lease, keep the connector in the
-//! dynamic node registry, and queue the outbox the connector pulls. Not ported
-//! yet: loading the folder's inventory/cards from the node's `geo.describe` and
-//! `ws.profile`, reading its files through the connector's resource tool, and
-//! persisting the per-workspace node key across a restart. Local movement works
-//! where workspace cards/resources are supplied another way.
+//! open/ask/stay file policies, heartbeat the lease, load the folder's inventory
+//! (`geo.describe` + `ws.profile`) into private cards, read its files through the
+//! connector's resource tool, keep the connector in the dynamic node registry,
+//! queue the outbox the connector pulls, and persist the per-workspace node key
+//! across a restart.
 
 use gh_core::User;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::error::ApiError;
 use crate::store::Shared;
@@ -70,6 +71,109 @@ fn hash(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
     format!("{:x}", hasher.finalize())
+}
+
+fn secrets_dir() -> PathBuf {
+    std::env::var("GH_SECRETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            PathBuf::from(format!("{home}/.config/geoharness"))
+        })
+}
+
+fn node_keys_path() -> PathBuf {
+    secrets_dir().join("workspace-node-keys.json")
+}
+
+fn read_node_keys() -> HashMap<String, String> {
+    std::fs::read(node_keys_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_node_keys(keys: &HashMap<String, String>) -> Result<(), ApiError> {
+    let dir = secrets_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| ApiError::new(500, format!("workspace keys directory: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = node_keys_path();
+    let bytes = serde_json::to_vec(keys).unwrap_or_else(|_| b"{}".to_vec());
+    std::fs::write(&path, bytes).map_err(|e| ApiError::new(500, format!("workspace key file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+static NODE_KEYS_LOCK: Mutex<()> = Mutex::new(());
+
+fn remember_key(id: &str, key: Option<&str>) -> Result<(), ApiError> {
+    let _guard = NODE_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = read_node_keys();
+    let changed = match key {
+        Some(key) if !key.is_empty() => {
+            let changed = keys.get(id).map(String::as_str) != Some(key);
+            keys.insert(id.to_string(), key.to_string());
+            changed
+        }
+        _ => keys.remove(id).is_some(),
+    };
+    if changed || (key.is_some() && !node_keys_path().exists()) {
+        write_node_keys(&keys)?;
+    }
+    Ok(())
+}
+
+fn forget_key(id: &str) {
+    let _guard = NODE_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut keys = read_node_keys();
+    if keys.remove(id).is_some() {
+        let _ = write_node_keys(&keys);
+    }
+}
+
+/// Put connected computers back into the dynamic node registry after a restart.
+/// The connector's key lives outside the store; the address and node id are in
+/// the workspace. The connector reconnects itself too, but a node that answers
+/// immediately must not be "not configured" for the first request.
+pub fn restore(store: &Shared) -> usize {
+    let keys = read_node_keys();
+    let list: Vec<Value> = store
+        .lock()
+        .extra
+        .get("workspaces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut count = 0;
+    for ws in list {
+        if ws.get("kind").and_then(Value::as_str) != Some("local") {
+            continue;
+        }
+        let Some(id) = ws.get("id").and_then(Value::as_str) else { continue };
+        let Some(key) = keys.get(id) else { continue };
+        let Some(node) = ws.get("node") else { continue };
+        let Some(node_id) = node.get("id").and_then(Value::as_str) else { continue };
+        let Some(endpoint) = node.get("endpoint").and_then(Value::as_str) else { continue };
+        if endpoint.trim().is_empty() {
+            continue;
+        }
+        crate::node::register_dynamic(crate::node::Node {
+            id: node_id.to_string(),
+            url: endpoint.trim().trim_end_matches('/').to_string(),
+            label: format!("workspace {id}"),
+            key: Some(key.clone()),
+        });
+        count += 1;
+    }
+    count
 }
 
 /// A workspace directory, created if it is missing.
@@ -372,12 +476,52 @@ pub fn auth(store: &Shared, id: &str, authorization: Option<&str>) -> Result<Val
 /// The connector reporting what it is: endpoint, folder, revision, skills.
 pub fn connect(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiError> {
     let id = ws.get("id").and_then(Value::as_str).unwrap_or("");
+    let endpoint = body.get("endpoint").and_then(Value::as_str).unwrap_or("").trim().trim_end_matches('/').to_string();
+    if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+        return Err(ApiError::bad_request("endpoint must be the node's base URL, e.g. http://100.64.0.2:8871"));
+    }
+    let expected_node = ws
+        .get("node")
+        .and_then(|n| n.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if let Some(given) = body.get("node_id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+        if !expected_node.is_empty() && given != expected_node {
+            return Err(ApiError::new(
+                409,
+                format!("this workspace's node is {expected_node}; the folder says {given} (start it with --workspace {id})"),
+            ));
+        }
+    }
+    let key = body.get("key").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty());
+    if let Some(key) = key {
+        if key.chars().count() < 16 {
+            return Err(ApiError::bad_request("the node key is missing"));
+        }
+        // A real connector is reachable before it is registered; a placeholder
+        // endpoint used by older clients skips this check.
+        if let Ok(health) = crate::node::health(&crate::node::Node {
+            id: expected_node.to_string(),
+            url: endpoint.clone(),
+            label: String::new(),
+            key: Some(key.to_string()),
+        }) {
+            if health.get("status").and_then(Value::as_str) != Some("ok") {
+                return Err(ApiError::new(502, format!("{endpoint}/health did not answer ok")));
+            }
+        } else {
+            return Err(ApiError::new(502, format!("GeoHarness cannot reach {endpoint}; set GH_LOCAL_HOST to an address this server can reach (Tailscale, LAN)")));
+        }
+    }
+    if let Some(key) = key {
+        remember_key(id, Some(key))?;
+    }
     let update = update(store, id, |map| {
         let mut node = map
             .get("node")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if let Some(endpoint) = body.get("endpoint").and_then(Value::as_str) {
+        if body.get("endpoint").and_then(Value::as_str).is_some() {
             node["endpoint"] = json!(endpoint);
         }
         if let Some(revision) = body.get("revision") {
@@ -397,23 +541,19 @@ pub fn connect(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiErr
         }
     })?;
     // The computer is now a node the executor may call, while it stays connected.
-    if let Some(endpoint) = body.get("endpoint").and_then(Value::as_str) {
+    if !endpoint.is_empty() {
         let node_id = update
             .get("node")
             .and_then(|n| n.get("id"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if !node_id.is_empty() && !endpoint.trim().is_empty() {
+        if !node_id.is_empty() {
             crate::node::register_dynamic(crate::node::Node {
                 id: node_id.clone(),
-                url: endpoint.trim().trim_end_matches('/').to_string(),
+                url: endpoint,
                 label: format!("workspace {}", id),
-                key: body
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .filter(|k| !k.trim().is_empty()),
+                key: key.map(str::to_string),
             });
         }
     }
@@ -500,7 +640,7 @@ pub fn heartbeat(store: &Shared, ws: &Value, body: &Value) -> Result<Value, ApiE
     Ok(json!({
         "ok": true,
         "heartbeat_s": 20,
-        "policy": updated.get("movement").cloned().unwrap_or(json!({})),
+        "policy": node_policy(&updated),
         "pull": pull,
         "cards": cards,
     }))
@@ -573,6 +713,212 @@ pub fn not_shared() -> String {
     "this computer has not been lent to you: ask its owner, or use your own workspace".into()
 }
 
+fn call_outputs(result: &Value) -> Value {
+    let outputs = result.get("outputs").cloned().unwrap_or(Value::Null);
+    if outputs.get("outputs").is_some() {
+        outputs.get("outputs").cloned().unwrap_or(Value::Null)
+    } else {
+        outputs
+    }
+}
+
+
+fn suggest_concepts(store: &Shared, text: &str) -> Vec<String> {
+    let words: std::collections::HashSet<String> = text
+        .to_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c)))
+        .filter(|w| w.chars().count() > 2)
+        .map(|w| w.trim_end_matches('s').to_string())
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let concepts = store
+        .lock()
+        .extra
+        .get("concepts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    for concept in concepts {
+        let Some(id) = concept.get("id").and_then(Value::as_str) else { continue };
+        let labels: Vec<String> = concept
+            .get("label")
+            .and_then(Value::as_object)
+            .map(|m| m.values().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let matches = labels.iter().chain(std::iter::once(&id.to_string())).any(|label| {
+            label
+                .to_lowercase()
+                .split(|c: char| !(c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&c)))
+                .filter(|w| w.chars().count() > 2)
+                .any(|w| words.contains(w.trim_end_matches('s')))
+        });
+        if matches {
+            out.push(id.to_string());
+        }
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
+fn workspace_path_of(card: &Value) -> Option<String> {
+    if let Some(path) = card.pointer("/x-geonexus/path").and_then(Value::as_str) {
+        return Some(path.to_string());
+    }
+    let description = card.get("description").and_then(Value::as_str)?;
+    let token = description.split_whitespace().next()?.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\''));
+    let lower = token.to_lowercase();
+    if lower.ends_with(".geojson") || lower.ends_with(".csv") {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn license_of(card: &Value) -> Option<String> {
+    match card.get("license") {
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
+        Some(Value::Object(map)) => map
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| map.get("id").and_then(Value::as_str).map(str::to_string)),
+        _ => None,
+    }
+}
+
+/// Load a local workspace's inventory into the store and cards.
+///
+/// The connector computes the description of its files (`ws.profile`), so the
+/// server learns counts, extents and a hash without reading the data. A file
+/// gets a private data card only once its GeoKG concept is known, exactly like
+/// the reference server; `set_concept` calls this again to create that card.
+pub fn load_inventory(store: &Shared, id: &str) -> Result<(usize, usize), String> {
+    let ws = find(store, id).ok_or_else(|| "unknown workspace".to_string())?;
+    let node_id = ws
+        .get("node")
+        .and_then(|n| n.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if node_id.is_empty() {
+        return Err("the workspace has no node".into());
+    }
+    let node = crate::node::find(&node_id).ok_or_else(|| format!("{node_id} is not connected"))?;
+    let desc = crate::node::describe(&node)?;
+    let geocards = desc.get("geocards").and_then(Value::as_array).cloned().unwrap_or_default();
+    let skills = desc.get("skills").and_then(Value::as_array).cloned().unwrap_or_default();
+    let has_profile = ws
+        .get("node")
+        .and_then(|n| n.get("skills"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().any(|s| s.as_str() == Some("ws.profile")))
+        .unwrap_or(false);
+    let mut profiles: Map<String, Value> = Map::new();
+    if has_profile {
+        let call = crate::node::execute_with_timeout(
+            &node,
+            json!({ "skill": "ws.profile", "params": {} }),
+            60,
+        );
+        if call.ok {
+            profiles = call_outputs(&call.result)
+                .get("resources")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+    let concepts = ws.get("concepts").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut resources: Vec<Value> = Vec::new();
+    for card in geocards {
+        if card.get("type").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        let Some(resource) = card.get("id").and_then(Value::as_str) else { continue };
+        let Some(tool) = skills
+            .iter()
+            .find(|s| s.get("geocard_id").and_then(Value::as_str) == Some(resource))
+            .and_then(|s| s.get("name").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let profile = profiles.get(resource);
+        let path = workspace_path_of(&card);
+        let adapter = if card.pointer("/x-geonexus/profile").and_then(Value::as_str) == Some("table/1")
+            || path.as_deref().map(|p| p.to_lowercase().ends_with(".csv")).unwrap_or(false)
+        {
+            "csv"
+        } else {
+            "geojson"
+        };
+        let mut r = json!({
+            "id": resource,
+            "name": card.get("name").cloned().unwrap_or_else(|| json!(resource)),
+            "path": path,
+            "adapter": adapter,
+            "kind": "vector",
+            "tool": tool,
+            "sha256": card.pointer("/x-geonexus/artifact_sha256").cloned().unwrap_or(Value::Null),
+            "license": license_of(&card),
+        });
+        if let Some(pf) = profile {
+            if let Some(problem) = pf.get("problem").and_then(Value::as_str) {
+                r["problem"] = json!(problem);
+            } else {
+                if let Some(sha) = pf.get("sha256").and_then(Value::as_str) {
+                    r["sha256"] = json!(sha);
+                }
+                for key in ["lon", "lat", "columns"] {
+                    if let Some(value) = pf.get(key) {
+                        r[key] = value.clone();
+                    }
+                }
+                if let Some(features) = pf.get("features").and_then(Value::as_u64) {
+                    if pf.get("bbox").and_then(Value::as_array).is_none()
+                        || pf.get("geometry").and_then(Value::as_str).is_none()
+                    {
+                        r["problem"] = json!("no longitude/latitude coordinates (reproject the file to WGS84, EPSG:4326)");
+                    } else {
+                        r["kind"] = json!("vector");
+                        r["features"] = json!(features);
+                        r["bbox"] = pf.get("bbox").cloned().unwrap_or(Value::Null);
+                        r["geometry"] = pf.get("geometry").cloned().unwrap_or(Value::Null);
+                    }
+                } else if let Some(rows) = pf.get("rows").and_then(Value::as_u64) {
+                    r["kind"] = json!("table");
+                    r["rows"] = json!(rows);
+                }
+            }
+        } else {
+            r["problem"] = json!("the connector could not describe this file (ws.profile)");
+        }
+        // The concept: the file's own note, then the owner's choice.
+        let concept = card
+            .get("knowledge_refs")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find_map(Value::as_str))
+            .map(str::to_string)
+            .or_else(|| concepts.get(resource).and_then(Value::as_str).map(str::to_string))
+            .filter(|value| !value.trim().is_empty());
+        if let Some(value) = concept {
+            r["concept"] = json!(value);
+        } else {
+            let suggestions = suggest_concepts(store, &format!("{} {}", r.get("name").and_then(Value::as_str).unwrap_or(""), r.get("path").and_then(Value::as_str).unwrap_or("")));
+            if !suggestions.is_empty() {
+                r["suggest"] = json!(suggestions);
+            }
+        }
+        resources.push(r);
+    }
+    let cards = sync_cards(store, &ws, &resources);
+    Ok((resources.len(), cards))
+}
+
 /// Turn the inventory a connector reported into cards only its owner can see.
 ///
 /// A file on someone's computer is a resource of the project while that person
@@ -581,6 +927,7 @@ pub fn not_shared() -> String {
 pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
     let ws_id = ws.get("id").and_then(Value::as_str).unwrap_or("");
     let owner = ws.get("ownerId").and_then(Value::as_str).unwrap_or("");
+    let project_id = ws.get("projectId").and_then(Value::as_str).unwrap_or("");
     let node_id = ws
         .get("node")
         .and_then(|n| n.get("id"))
@@ -588,55 +935,114 @@ pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
         .unwrap_or("local");
     let mut written = 0;
     let mut state = store.lock();
-    for resource in resources {
-        let Some(rid) = resource.get("id").and_then(Value::as_str) else { continue };
-        let name = resource.get("name").and_then(Value::as_str).unwrap_or(rid);
-        let card_id = format!("gc:data/ws-{}-{rid}", ws_id.replace("ws_", ""));
+    let owner_name = state
+        .users
+        .iter()
+        .find(|u| u.id == owner)
+        .map(|u| u.name.clone())
+        .unwrap_or_else(|| owner.to_string());
+    let mut updated_resources = resources.to_vec();
+    let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for resource in updated_resources.iter_mut() {
+        let Some(rid) = resource.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
         let concept = resource
             .get("concept")
             .and_then(Value::as_str)
-            .unwrap_or("data.vector");
+            .filter(|c| !c.trim().is_empty());
+        let usable = concept.is_some() && resource.get("problem").and_then(Value::as_str).is_none();
+        if !usable {
+            resource.as_object_mut().map(|o| o.remove("cardId"));
+            continue;
+        }
+        let concept = concept.unwrap();
+        let name = resource.get("name").and_then(Value::as_str).unwrap_or(&rid);
+        let tool = resource
+            .get("tool")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("resource.{rid}"));
+        let card_id = format!("gc:data/ws-{}-{}", ws_id.trim_start_matches("ws_"), rid);
+        let version = resource
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("1.0.0-{}", s.chars().take(8).collect::<String>()))
+            .unwrap_or_else(|| "1.0.0".into());
+        let kind = if resource.get("kind").and_then(Value::as_str) == Some("table") { "table" } else { "vector" };
+        let geometry = resource.get("geometry").and_then(Value::as_str).unwrap_or("point");
+        let path = resource.get("path").and_then(Value::as_str).unwrap_or(name);
+        let what = if kind == "table" {
+            format!("{} rows", resource.get("rows").and_then(Value::as_u64).unwrap_or(0))
+        } else {
+            format!("{} {geometry} features", resource.get("features").and_then(Value::as_u64).unwrap_or(0))
+        };
         let mut coverage = json!({});
-        if let Some(bbox) = resource.get("bbox") {
+        if let Some(bbox) = resource.get("bbox").filter(|v| v.is_array()) {
             coverage["bbox"] = bbox.clone();
+        }
+        let output = if kind == "table" {
+            json!({ "required": true, "name": "table", "kind": "table", "semantic": concept, "valueKind": "none" })
+        } else {
+            json!({
+                "required": true, "name": "features", "kind": "vector", "geometry": geometry,
+                "crs": "EPSG:4326", "semantic": concept,
+                "valueKind": if geometry == "polygon" { "categorical" } else { "none" },
+            })
+        };
+        let mut workspace_ref = json!({
+            "id": ws_id, "owner": owner, "project": project_id, "node": node_id,
+            "resource": rid, "tool": tool, "sha256": resource.get("sha256").cloned().unwrap_or(Value::Null),
+            "path": resource.get("path").cloned().unwrap_or(Value::Null),
+            "adapter": resource.get("adapter").cloned().unwrap_or(Value::Null),
+            "kind": kind,
+        });
+        for key in ["lon", "lat"] {
+            if let Some(value) = resource.get(key).filter(|v| !v.is_null()) {
+                workspace_ref[key] = value.clone();
+            }
         }
         let card = json!({
             "id": card_id,
-            "version": "1.0.0",
+            "version": version,
             "type": "data",
             "source": "local",
-            "status": "public",
-            "level": 2,
-            "composable": true,
+            "status": "draft",
+            "level": 1,
+            "evaluation": { "ratings": 0, "runs": 0 },
             "discoverable": {
-                "name": { "en": name, "zh-CN": name },
+                "name": { "en": format!("{name} (my workspace)"), "zh-CN": format!("{name}（我的工作区）") },
                 "summary": {
-                    "en": format!("A file on the owner's computer ({})", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
-                    "zh-CN": format!("属主电脑上的一份文件（{}）", resource.get("kind").and_then(Value::as_str).unwrap_or("file")),
+                    "en": format!("{path} in {owner_name}'s local workspace: {what}. Private: only {owner_name} sees and runs it."),
+                    "zh-CN": format!("{owner_name} 的本地工作区中的 {path}：{what}。私有：仅 {owner_name} 可见、可运行。"),
                 },
-                "provider": { "id": owner, "name": "local workspace", "node": node_id },
-                "topics": ["local"],
+                "topics": ["workspace"],
                 "concepts": [concept],
-                "keywords": ["workspace", "local"],
+                "keywords": ["workspace", "local", "工作区"],
                 "coverage": coverage,
+                "provider": { "id": owner, "name": owner_name, "node": node_id },
+                "license": resource.get("license").and_then(Value::as_str).unwrap_or("Private (not stated)"),
             },
             "invocable": {
-                // A GeoMCP binding like any other: the executor needs no special
-                // case, and the connector serves `ws.read`.
-                "binding": {
-                    "protocol": "geomcp",
-                    "uri": format!("geomcp://{}/layer.get", node_id),
-                },
+                "binding": { "protocol": "geomcp", "uri": format!("geomcp://{node_id}/{tool}") },
                 "auth": "private",
                 "inputs": [],
-                "outputs": [{ "name": "data", "kind": resource.get("kind").cloned().unwrap_or(json!("vector")), "semantic": concept }],
-                "params": [{ "name": "resource", "type": "string", "required": false, "default": rid }],
+                "params": [],
+                "outputs": [output],
             },
-            "extensions": {
-                "workspace": { "id": ws_id, "owner": owner, "resource": rid },
-                "coverage": { "sha256": resource.get("sha256") },
+            "composable": {
+                "outputSemantics": concept,
+                "crsBehavior": "preserve",
+                "preconditions": [],
+                "postconditions": [],
             },
-            "evaluation": { "runs": 0 },
+            "verifiable": {
+                "applicability": { "en": "As described by the owner; private, not reviewed", "zh-CN": "按所有者描述；私有，未经审核" },
+                "qualityCriteria": [],
+                "referenceCases": [],
+                "reports": [],
+            },
+            "extensions": { "workspace": workspace_ref },
         });
         match state
             .user_cards
@@ -646,32 +1052,36 @@ pub fn sync_cards(store: &Shared, ws: &Value, resources: &[Value]) -> usize {
             Some(index) => state.user_cards[index] = card,
             None => state.user_cards.push(card),
         }
-        state.ownership.entry(card_id.clone()).or_insert(gh_store::Ownership {
+        state.ownership.insert(card_id.clone(), gh_store::Ownership {
             user_id: owner.to_string(),
-            project_id: ws.get("projectId").and_then(Value::as_str).unwrap_or("").to_string(),
+            project_id: project_id.to_string(),
         });
-        // The resource learns which card stands for it, so the page can say a
-        // file is usable rather than "not available yet".
-        if let Some(list) = state
-            .extra
-            .get_mut("workspaces")
-            .and_then(Value::as_array_mut)
-        {
-            for entry in list.iter_mut() {
-                if entry.get("id").and_then(Value::as_str) != Some(ws_id) {
-                    continue;
-                }
-                if let Some(resources) = entry.get_mut("resources").and_then(Value::as_array_mut) {
-                    for r in resources.iter_mut() {
-                        if r.get("id").and_then(Value::as_str) == Some(rid) {
-                            r["cardId"] = json!(card_id);
-                            r["concept"] = json!(concept);
-                        }
-                    }
-                }
-            }
+        keep.insert(card_id.clone());
+        if let Some(obj) = resource.as_object_mut() {
+            obj.insert("cardId".into(), json!(card_id));
         }
         written += 1;
+    }
+    // A file that lost its concept (or was removed) loses its card too.
+    let before = state.user_cards.len();
+    state.user_cards.retain(|card| {
+        card.pointer("/extensions/workspace/id").and_then(Value::as_str) != Some(ws_id)
+            || card.get("id").and_then(Value::as_str).map(|id| keep.contains(id)).unwrap_or(false)
+    });
+    if state.user_cards.len() != before {
+        for id in state.ownership.keys().cloned().collect::<Vec<_>>() {
+            if !state.user_cards.iter().any(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+                state.ownership.remove(&id);
+            }
+        }
+    }
+    if let Some(list) = state.extra.get_mut("workspaces").and_then(Value::as_array_mut) {
+        for entry in list.iter_mut() {
+            if entry.get("id").and_then(Value::as_str) == Some(ws_id) {
+                entry["resources"] = Value::Array(updated_resources);
+                break;
+            }
+        }
     }
     let _ = store.save(&state);
     written
@@ -684,6 +1094,7 @@ pub fn remove(store: &Shared, id: &str) -> Result<(), ApiError> {
             crate::node::unregister_dynamic(node_id);
         }
     }
+    forget_key(id);
     let mut state = store.lock();
     let list = workspaces(&mut state);
     let before = list.len();
@@ -724,6 +1135,22 @@ pub fn set_lend(store: &Shared, id: &str, hours: f64) -> Result<Value, ApiError>
             map.insert("lend".into(), json!({ "until": until, "at": now() }));
         }
     })
+}
+
+/// What the connector is told about its files: open/ask/stay for every
+/// resource. A file the owner never touched stays on its computer.
+pub fn node_policy(ws: &Value) -> Value {
+    let movement = ws.get("movement").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut map = Map::new();
+    for resource in ws.get("resources").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(id) = resource.get("id").and_then(Value::as_str) {
+            map.insert(
+                id.to_string(),
+                json!(movement.get(id).and_then(Value::as_str).unwrap_or("stay")),
+            );
+        }
+    }
+    Value::Object(map)
 }
 
 pub fn set_movement(store: &Shared, id: &str, resource: &str, policy: &str) -> Result<Value, ApiError> {

@@ -47,7 +47,7 @@ fn positions(value: &Value, out: &mut Vec<(f64, f64)>) {
     }
 }
 
-fn feature_bbox(feature: &Value) -> Option<[f64; 4]> {
+pub(crate) fn feature_bbox(feature: &Value) -> Option<[f64; 4]> {
     let geometry = feature.get("geometry")?;
     let mut pts = Vec::new();
     if let Some(geoms) = geometry.get("geometries").and_then(Value::as_array) {

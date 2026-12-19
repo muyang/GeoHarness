@@ -86,7 +86,7 @@ Environment variables used by the server (selected):
 | `GH_STORE` | `data/store.json` | accounts/projects/conversations/jobs store |
 | `GH_DATA_DIR` | `data` | run/cache/data root (peer catalogue cache lives under `data/cache`) |
 | `GH_WORKSPACE_DIR`, `GH_UPLOAD_DIR`, `GH_PUBLISHED_DIR`, `GH_MERGES_DIR` | under `data/` | files owned by projects and runs |
-| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys, guest-node keys (`guest-node-keys.json`, 0600) |
+| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys, guest-node keys (`guest-node-keys.json`, 0600) and workspace-node keys (`workspace-node-keys.json`, 0600) |
 | `GH_RASTER_PYTHON` | `.venv/bin/python`, else `python3` | Python interpreter with rasterio for local raster reads |
 | `GH_RASTER_HELPER` | `scripts/raster_io.py` beside the app | path to the raster helper when the deployment moves it |
 | `OGE_ACCOUNT_FILE` | `~/.config/geonexus/oge-account.json` | OGE account (0600) |
@@ -169,8 +169,8 @@ new host — the manifests still record what was used.
   `docs/DELIVERY.md`).
 - Scientific validity of a result is a human judgement; the platform records evidence, manifests and
   acceptance checks but does not certify correctness.
-- The Rust baseline's open parity gaps (task-interpretation quality, answer retrieval, the real
-  local-workspace connector inventory/read/key-persistence path, runtime-replanned/workflow placement) are listed in
+- The Rust baseline's open parity gaps (task-interpretation quality, the chain planner's specialised shapes,
+  workflow-internal fallback metadata/downstream placement and answer-graph goal/provider/licence node types) are listed in
   `rust/PORT-STATUS.md` and `docs/DELIVERY.md`; the TypeScript reference server is available for comparison.
 - The test suites depend on running GeoNodes, the Python venv and external peers; a clean CI run should
   provision them.

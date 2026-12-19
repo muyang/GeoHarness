@@ -157,7 +157,17 @@ try {
   stage('5 · The file itself as a result: kept on the node unless the owner brings it back');
   const p2 = await call('/tasks/parse', { utterance: 'hospitals in Kigali', lang: 'en' });
   const task2 = p2.task, shown = structuredClone((await call('/plan', { task: task2 })).plan);
-  const fm = shown.steps.find((x) => x.cardId === 'gc:operator/feature-map');
+  let fm = shown.steps.find((x) => x.cardId === 'gc:operator/feature-map');
+  if (!fm) {
+    // The point of this stage is what happens to a file returned as the result;
+    // it must not depend on a model selecting the feature map. The rules plan
+    // for "hospitals in Kigali" counts them, so when no feature map is offered
+    // use the same operator directly.
+    shown.steps = [{ id: 's1', cardId: 'gc:operator/feature-map', inputs: { features: `card:${cardId}` }, params: {} }];
+    shown.groups = [];
+    shown.fallbacks = [];
+    fm = shown.steps[0];
+  }
   fm.inputs.features = `card:${cardId}`;
   shown.id = `${shown.id}.mv${STAMP}`;
   const outOf = (r) => Object.values(r?.evidence.find((e) => e.stepId === fm.id)?.outputs ?? {})[0];

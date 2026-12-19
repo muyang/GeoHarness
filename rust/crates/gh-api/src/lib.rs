@@ -628,7 +628,13 @@ async fn reload_node(
     let started = std::time::Instant::now();
     let outcome = tokio::task::spawn_blocking({
         let store = store.clone();
-        move || node::import_catalog_live(&store, &peer)
+        move || {
+            let result = node::import_catalog_live(&store, &peer);
+            if result.is_ok() {
+                let _ = node::refresh_knowledge(&store, &peer);
+            }
+            result
+        }
     })
     .await
     .map_err(|_| ApiError::new(500, "import task failed"))?;
@@ -1409,7 +1415,7 @@ async fn plan_task(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    caller(&store, &headers)?;
+    let user = caller(&store, &headers)?;
     let task = body.get("task").cloned().unwrap_or(Value::Null);
     if task.is_null() {
         return Err(ApiError::bad_request("task is required"));
@@ -1421,7 +1427,7 @@ async fn plan_task(
             return Ok(Json(replay));
         }
     }
-    let mut view = planner::plan_task(&store, &task);
+    let mut view = planner::plan_task(&store, &task, Some(&user));
 
     // When the contract planner cannot complete a plan, a configured model may
     // propose one. Its proposal is only accepted if it passes the same
@@ -1696,7 +1702,13 @@ async fn import_peer(
     let outcome = tokio::task::spawn_blocking({
         let store = store.clone();
         let node = node.clone();
-        move || node::import_catalog(&store, &node)
+        move || {
+            let result = node::import_catalog(&store, &node);
+            if result.is_ok() {
+                let _ = node::refresh_knowledge(&store, &node);
+            }
+            result
+        }
     })
     .await
     .map_err(|_| ApiError::new(500, "import task failed"))?;
@@ -4107,10 +4119,32 @@ async fn concept_policy(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
-    owned_workspace(&store, &user, &id)?;
+    let ws = owned_workspace(&store, &user, &id)?;
     let resource = body.get("resource").and_then(Value::as_str).unwrap_or("");
     let concept = body.get("concept").and_then(Value::as_str);
     workspaces::set_concept(&store, &id, resource, concept)?;
+    // The reference server reloads the inventory after a concept change: that is
+    // what turns a file into a usable private card.
+    let connected = ws
+        .get("kind")
+        .and_then(Value::as_str)
+        == Some("local")
+        && ws
+            .get("node")
+            .and_then(|n| n.get("id"))
+            .and_then(Value::as_str)
+            .and_then(crate::node::find)
+            .is_some();
+    if connected {
+        let workspace_id = id.clone();
+        let load_store = store.clone();
+        let loaded = tokio::task::spawn_blocking(move || workspaces::load_inventory(&load_store, &workspace_id))
+            .await
+            .map_err(|_| ApiError::new(500, "workspace inventory task failed"))?;
+        if let Err(error) = loaded {
+            return Err(ApiError::new(502, format!("could not reload the workspace inventory: {error}")));
+        }
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -4149,11 +4183,51 @@ async fn connect_workspace(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
     let ws = workspaces::auth(&store, &id, auth)?;
-    let updated = workspaces::connect(&store, &ws, &body)?;
+    let real_connector = body
+        .get("key")
+        .and_then(Value::as_str)
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
+    let updated = {
+        let store = store.clone();
+        let ws = ws.clone();
+        let body = body.clone();
+        tokio::task::spawn_blocking(move || workspaces::connect(&store, &ws, &body))
+            .await
+            .map_err(|_| ApiError::new(500, "workspace connect task failed"))??
+    };
+    if real_connector {
+        let workspace_id = id.clone();
+        let load_store = store.clone();
+        let loaded = tokio::task::spawn_blocking(move || workspaces::load_inventory(&load_store, &workspace_id))
+            .await
+            .map_err(|_| ApiError::new(500, "workspace inventory task failed"))?;
+        if let Err(error) = loaded {
+            return Err(ApiError::new(502, format!("could not load the workspace inventory: {error}")));
+        }
+    }
+    let current = workspaces::find(&store, &id).unwrap_or(updated);
+    let resources = current.get("resources").and_then(Value::as_array).cloned().unwrap_or_default();
+    let ready = resources
+        .iter()
+        .filter(|r| r.get("cardId").and_then(Value::as_str).is_some())
+        .count();
+    let unassigned = resources
+        .iter()
+        .any(|r| r.get("concept").and_then(Value::as_str).is_none());
+    let message = format!(
+        "{ready} of {} files usable{}",
+        resources.len(),
+        if unassigned { "; choose what the others hold in GeoHarness" } else { "" }
+    );
     Ok(Json(json!({
-        "workspace": updated.get("id"),
+        "workspace": current.get("id"),
         "layout": workspaces::LAYOUT,
         "heartbeatS": 20,
+        "heartbeat_s": 20,
+        "ok": true,
+        "policy": workspaces::node_policy(&current),
+        "message": message,
     })))
 }
 
@@ -4168,7 +4242,35 @@ async fn heartbeat_workspace(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
     let ws = workspaces::auth(&store, &id, auth)?;
-    Ok(Json(workspaces::heartbeat(&store, &ws, &body)?))
+    let before_revision = ws.pointer("/node/revision").cloned().unwrap_or(Value::Null);
+    let revision = body.get("revision").cloned();
+    let has_resources = body.get("resources").and_then(Value::as_array).is_some();
+    let updated = workspaces::heartbeat(&store, &ws, &body)?;
+    let changed = revision
+        .as_ref()
+        .map(|r| r != &before_revision)
+        .unwrap_or(false);
+    // A real connector reports only a revision; the server reloads the cards
+    // when its file inventory changed. Supplied `resources` remain the shortcut
+    // used by clients/tests that do not serve ws.profile.
+    let node_has_key = ws
+        .get("node")
+        .and_then(|n| n.get("id"))
+        .and_then(Value::as_str)
+        .and_then(crate::node::find)
+        .and_then(|n| n.key)
+        .is_some();
+    if changed && !has_resources && node_has_key {
+        let workspace_id = id.clone();
+        let load_store = store.clone();
+        let loaded = tokio::task::spawn_blocking(move || workspaces::load_inventory(&load_store, &workspace_id)).await;
+        match loaded {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(workspace = %id, "heartbeat inventory reload failed: {error}"),
+            Err(_) => tracing::warn!(workspace = %id, "heartbeat inventory task failed"),
+        }
+    }
+    Ok(Json(updated))
 }
 
 /// `GET /api/files/{*path}`: previews and result files written by the nodes.
@@ -4198,7 +4300,7 @@ async fn movement_check(
     // The reference server expands loops before placement, so a result's readers
     // are counted on the flat plan. The authored step ids alone would make a
     // gathered loop look unread and give a different result.
-    let steps = executor::expand_plan(&plan).map_err(ApiError::bad_request)?;
+    let steps = executor::expand_plan_with(&plan, Some(&store)).map_err(ApiError::bad_request)?;
     let flat = json!({ "steps": steps });
     let view = movement::check(&store, &flat, Some(project.id.as_str()), &user);
     Ok(Json(view))
@@ -4264,6 +4366,7 @@ async fn restore_node(
         match node::import_catalog(&store, &node) {
             Ok(report) => {
                 imported = report.get("imported").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let _ = node::refresh_knowledge(&store, &node);
             }
             Err(_) => {}
         }
@@ -4854,17 +4957,7 @@ async fn add_grant(
     }
     movement_decider(&store, &card, &user)?;
     // A move is approved only when it is actually asked for.
-    let policy = {
-        let state = store.lock();
-        state
-            .extra
-            .get("movement")
-            .and_then(Value::as_object)
-            .and_then(|m| m.get(&card_id))
-            .and_then(Value::as_str)
-            .unwrap_or("open")
-            .to_string()
-    };
+    let policy = crate::movement::policy_of(&store, &card).0;
     if policy != "ask" {
         return Err(ApiError::new(
             409,

@@ -482,7 +482,10 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
 /// `geo.capabilities`: what this node can do (skills, and the cards it publishes).
 pub fn capabilities(node: &Node) -> Result<Value, String> {
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(15));
-    let client = GeoMcpClient::new(&node.url, &transport);
+    let client = match &node.key {
+        Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
+        None => GeoMcpClient::new(&node.url, &transport),
+    };
     client
         .capabilities()
         .map(|json| value::from_sdk(&json))
@@ -508,11 +511,58 @@ pub fn describe(node: &Node) -> Result<Value, String> {
 /// `geo.capabilities`: liveness and the node's self-checks.
 pub fn health(node: &Node) -> Result<Value, String> {
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(10));
-    let client = GeoMcpClient::new(&node.url, &transport);
+    let client = match &node.key {
+        Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
+        None => GeoMcpClient::new(&node.url, &transport),
+    };
     client
         .health()
         .map(|json| value::from_sdk(&json))
         .map_err(|e| e.to_string())
+}
+
+/// Fetch a peer's published knowledge (`catalog.knowledge`: case studies, papers,
+/// candidate datasets) and keep it fresh.
+///
+/// The response is cached under `data/cache/<node>-knowledge.json` and put into
+/// memory keyed by the node, so an answer uses the newest peer knowledge instead
+/// of a cache file left from an earlier deployment. A peer without that skill is
+/// not an error: the caller ignores this result.
+pub fn refresh_knowledge(store: &Shared, node: &Node) -> Result<usize, String> {
+    let call = execute_with_timeout(node, json!({ "skill": "catalog.knowledge", "params": {} }), 30);
+    if !call.ok {
+        return Err(call.error.unwrap_or_else(|| "catalog.knowledge failed".into()));
+    }
+    let outputs = call
+        .result
+        .get("outputs")
+        .and_then(|o| o.get("outputs").or(Some(o)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if !outputs.is_object() {
+        return Err("catalog.knowledge returned no knowledge object".into());
+    }
+    let cases = outputs.get("cases").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    let papers = outputs.get("papers").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    if cases == 0 && papers == 0 {
+        return Err("catalog.knowledge returned no cases or papers".into());
+    }
+    let cache = crate::files::data_dir().join("cache");
+    std::fs::create_dir_all(&cache).map_err(|e| format!("knowledge cache directory: {e}"))?;
+    std::fs::write(
+        cache.join(format!("{}-knowledge.json", node.id)),
+        serde_json::to_vec(&outputs).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("knowledge cache: {e}"))?;
+    let mut state = store.lock();
+    let live = state
+        .extra
+        .entry("peerKnowledgeLive".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(map) = live.as_object_mut() {
+        map.insert(node.id.clone(), outputs);
+    }
+    Ok(cases + papers)
 }
 
 /// The skill a card is run with.
@@ -527,6 +577,15 @@ pub fn skill_of(card: &Value) -> Option<String> {
         return None;
     }
     if card.get("type").and_then(Value::as_str) == Some("data") {
+        // A file of a local workspace is read through the connector's own
+        // resource tool (`resource.<id>`); other data cards use layer.get.
+        if let Some(tool) = card
+            .pointer("/extensions/workspace/tool")
+            .and_then(Value::as_str)
+            .filter(|tool| !tool.is_empty())
+        {
+            return Some(tool.split('@').next().unwrap_or(tool).to_string());
+        }
         return Some("layer.get".to_string());
     }
     if let Some(tool) = binding.get("tool").and_then(Value::as_str) {

@@ -175,19 +175,255 @@ fn iter_label(value: &Value) -> String {
     if short.is_empty() { "v".to_string() } else { short }
 }
 
-/// Expand loop groups into flat steps. Workflow cards are not expanded by this
-/// port; the forms the chain planner emits (card groups + gathers) are.
+/// Expand workflow and loop groups into flat steps. Without a store only the
+/// loop forms are expanded (used by unit-level callers that have no catalogue).
 pub fn expand_plan(plan: &Value) -> Result<Vec<Value>, String> {
-    let steps = plan
+    expand_plan_with(plan, None)
+}
+
+fn workflow_card(store: Option<&Shared>, id: &str) -> Option<Value> {
+    let store = store?;
+    let state = store.lock();
+    state
+        .cards
+        .iter()
+        .chain(state.user_cards.iter())
+        .find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+        .cloned()
+}
+
+fn is_workflow(card: &Option<Value>) -> bool {
+    card.as_ref()
+        .map(|c| {
+            c.get("type").and_then(Value::as_str) == Some("workflow")
+                && c.pointer("/workflow/steps")
+                    .and_then(Value::as_array)
+                    .map(|steps| !steps.is_empty())
+                    .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+fn step_parts(reference: &str) -> Option<(&str, &str, &str)> {
+    let rest = reference.strip_prefix("step:")?;
+    let (step, tail) = rest.split_once('.')?;
+    if step.is_empty() {
+        return None;
+    }
+    let end = tail.find('[').unwrap_or(tail.len());
+    let port = &tail[..end];
+    if port.is_empty() {
+        return None;
+    }
+    Some((step, port, &tail[end..]))
+}
+
+/// Inline workflow steps: a workflow card is replaced by its own steps, its
+/// declared inputs feed their ports and its outputs name the inner step that
+/// produces them. Nested workflows are expanded up to three levels, like the
+/// TypeScript `expandPlan`.
+fn expand_workflows(
+    steps: &mut Vec<Value>,
+    groups: &mut Vec<Value>,
+    store: Option<&Shared>,
+) -> Result<(), String> {
+    for _depth in 0..3 {
+        let workflows: Vec<Value> = steps
+            .iter()
+            .filter(|step| {
+                let id = step.get("cardId").and_then(Value::as_str).unwrap_or("");
+                is_workflow(&workflow_card(store, id))
+            })
+            .cloned()
+            .collect();
+        if workflows.is_empty() {
+            break;
+        }
+        for step in workflows {
+            let Some(wid) = step.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
+            let Some(card) = step.get("cardId").and_then(Value::as_str).and_then(|id| workflow_card(store, id)) else { continue };
+            let Some(body) = card.get("workflow") else { continue };
+            let body_steps = body.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+            if body_steps.is_empty() {
+                continue;
+            }
+            let pre = |id: &str| format!("{wid}-{id}");
+            let inner_ids: std::collections::HashSet<String> = body_steps
+                .iter()
+                .filter_map(|x| x.get("id").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            let reref = |reference: &str| -> String {
+                if let Some((from, _, _)) = step_parts(reference) {
+                    if inner_ids.contains(from) {
+                        let prefixed = pre(from);
+                        return format!("step:{prefixed}{}", &reference[5 + from.len()..]);
+                    }
+                }
+                reference.to_string()
+            };
+            let title_base = step
+                .get("title")
+                .and_then(Value::as_str)
+                .or_else(|| card.pointer("/discoverable/name/en").and_then(Value::as_str))
+                .unwrap_or(&wid)
+                .to_string();
+            let mut inner: Vec<Value> = Vec::new();
+            for x in &body_steps {
+                let Some(xid) = x.get("id").and_then(Value::as_str) else { continue };
+                let mut inputs = Map::new();
+                for (key, reference) in x.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default() {
+                    if let Some(text) = reference.as_str() {
+                        inputs.insert(key, json!(reref(text)));
+                    } else {
+                        inputs.insert(key, reference);
+                    }
+                }
+                let mut copy = x.clone();
+                copy["id"] = json!(pre(xid));
+                copy["inputs"] = Value::Object(inputs);
+                copy["title"] = json!(format!("{title_base} · {xid}"));
+                inner.push(copy);
+            }
+            // Exposed inputs feed the inner ports named in `to`.
+            let declared_inputs: std::collections::HashSet<String> = body
+                .get("inputs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            if let Some(provided) = step.get("inputs").and_then(Value::as_object) {
+                for key in provided.keys() {
+                    if !declared_inputs.contains(key) {
+                        return Err(format!("Workflow {} has no input \"{key}\".", card.get("id").and_then(Value::as_str).unwrap_or("")));
+                    }
+                }
+            }
+            for input in body.get("inputs").and_then(Value::as_array).into_iter().flatten() {
+                let name = input.get("name").and_then(Value::as_str).unwrap_or("");
+                let Some(reference) = step.get("inputs").and_then(|i| i.get(name)).and_then(Value::as_str) else {
+                    return Err(format!("Input \"{name}\" of workflow step {wid} is not connected."));
+                };
+                for target in input.get("to").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                    let Some((sid, port)) = target.split_once('.') else {
+                        return Err(format!("Workflow {} routes input \"{name}\" to {target}, which it does not have.", card.get("id").and_then(Value::as_str).unwrap_or("")));
+                    };
+                    let t = inner
+                        .iter_mut()
+                        .find(|x| x.get("id").and_then(Value::as_str) == Some(pre(sid).as_str()))
+                        .ok_or_else(|| format!("Workflow {} routes input \"{name}\" to {target}, which it does not have.", card.get("id").and_then(Value::as_str).unwrap_or("")))?;
+                    let mut inputs = t.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default();
+                    inputs.insert(port.to_string(), json!(reference));
+                    t["inputs"] = Value::Object(inputs);
+                }
+            }
+            // Which internal step produces each exposed output.
+            let mut consumed: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for x in &body_steps {
+                for reference in x.get("inputs").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
+                    if let Some(reference) = reference.as_str() {
+                        if let Some((sid, _, _)) = step_parts(reference) {
+                            consumed.insert(sid.to_string());
+                        }
+                    }
+                }
+            }
+            let sink = body_steps
+                .iter()
+                .rev()
+                .find(|x| {
+                    x.get("id")
+                        .and_then(Value::as_str)
+                        .map(|id| !consumed.contains(id))
+                        .unwrap_or(false)
+                })
+                .and_then(|x| x.get("id").and_then(Value::as_str));
+            let outputs = body.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
+            let out_for = |port: &str| -> Option<String> {
+                if let Some(output) = outputs.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(port)) {
+                    let from = output.get("from").and_then(Value::as_str)?;
+                    let (sid, tail) = from.split_once('.')?;
+                    return Some(format!("{}.{}", pre(sid), tail));
+                }
+                if outputs.is_empty() {
+                    sink.map(|sink| format!("{}.{port}", pre(sink)))
+                } else {
+                    None
+                }
+            };
+            // Consumers of the workflow outputs read the internal step that
+            // produces them; the suffix (gather/index) is kept.
+            for other in steps.iter_mut() {
+                let Some(inputs) = other.get("inputs").and_then(Value::as_object).cloned() else { continue };
+                let mut changed = false;
+                let mut replaced = Map::new();
+                for (key, reference) in inputs {
+                    let Some(text) = reference.as_str() else {
+                        replaced.insert(key, reference);
+                        continue;
+                    };
+                    if let Some((sid, port, suffix)) = step_parts(text) {
+                        if sid == wid {
+                            let mapped = out_for(port).ok_or_else(|| format!("Workflow {} has no output \"{port}\".", card.get("id").and_then(Value::as_str).unwrap_or("")))?;
+                            replaced.insert(key, json!(format!("step:{mapped}{suffix}")));
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    replaced.insert(key, reference);
+                }
+                if changed {
+                    other["inputs"] = Value::Object(replaced);
+                }
+            }
+            let inner_ids_out: Vec<String> = inner.iter().filter_map(|x| x.get("id").and_then(Value::as_str).map(str::to_string)).collect();
+            for group in groups.iter_mut() {
+                if let Some(list) = group.get("steps").and_then(Value::as_array) {
+                    if list.iter().any(|v| v.as_str() == Some(wid.as_str())) {
+                        let mut replaced: Vec<Value> = Vec::new();
+                        for v in list {
+                            if v.as_str() == Some(wid.as_str()) {
+                                replaced.extend(inner_ids_out.iter().map(|id| json!(id)));
+                            } else {
+                                replaced.push(v.clone());
+                            }
+                        }
+                        group["steps"] = Value::Array(replaced);
+                    }
+                }
+            }
+            for group in body.get("groups").and_then(Value::as_array).into_iter().flatten() {
+                let mut copy = group.clone();
+                if let Some(gid) = group.get("id").and_then(Value::as_str) {
+                    copy["id"] = json!(pre(gid));
+                }
+                if let Some(list) = group.get("steps").and_then(Value::as_array) {
+                    copy["steps"] = Value::Array(list.iter().filter_map(Value::as_str).map(|id| json!(pre(id))).collect());
+                }
+                groups.push(copy);
+            }
+            // Replace the workflow step by its inner steps, in place.
+            if let Some(position) = steps.iter().position(|x| x.get("id").and_then(Value::as_str) == Some(wid.as_str())) {
+                steps.splice(position..=position, inner);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The full expansion: workflow cards, then loop groups.
+pub fn expand_plan_with(plan: &Value, store: Option<&Shared>) -> Result<Vec<Value>, String> {
+    let mut steps = plan
         .get("steps")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let groups = plan
+    let mut groups = plan
         .get("groups")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    expand_workflows(&mut steps, &mut groups, store)?;
     let fallbacks = plan
         .get("fallbacks")
         .and_then(Value::as_array)
@@ -696,6 +932,151 @@ fn card_read_lock(card_id: &str, task: &Value, pinned: Option<&str>) -> std::syn
     )
 }
 
+/// Read a file of a local workspace through its connector's resource tool.
+///
+/// The connector computes the data on the owner's computer (or on the machine
+/// that was lent the file) and returns the features/rows inline; the server
+/// writes the clipped file under the run the same way it does for an upload.
+fn read_workspace_card(
+    card: &Value,
+    task: &Value,
+    checks: &mut Vec<Value>,
+    run_id: &str,
+) -> Result<Value, String> {
+    let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    let node = node_of(card);
+    let Some(config) = crate::node::find(&node) else {
+        let detail = format!("{node} is not connected; the local workspace is not available");
+        checks.push(json!({ "name": format!("read:{card_id}"), "ok": false, "detail": detail }));
+        return Err(detail);
+    };
+    let reference = card
+        .pointer("/extensions/workspace")
+        .ok_or_else(|| format!("{card_id} has no workspace reference"))?;
+    let resource = reference.get("resource").and_then(Value::as_str).unwrap_or("").to_string();
+    let tool = reference
+        .get("tool")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("resource.{resource}"));
+    let path = reference
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            card.pointer("/discoverable/name/en")
+                .and_then(Value::as_str)
+                .unwrap_or(&resource)
+        })
+        .to_string();
+    let kind = reference.get("kind").and_then(Value::as_str).unwrap_or("vector");
+    let card_sha = reference.get("sha256").and_then(Value::as_str).unwrap_or("").to_string();
+    let payload = json!({
+        "skill": tool,
+        "geocards": [resource],
+        "params": {},
+    });
+    let outcome = node_call_with_retry(&config, payload, Some(card), checks);
+    if !outcome.ok {
+        let detail = outcome.error.clone().unwrap_or_else(|| format!("the node {node} refused the workspace read"));
+        checks.push(json!({ "name": format!("read:{card_id}"), "ok": false, "detail": detail }));
+        return Err(detail);
+    }
+    let outputs = outcome.result.get("outputs").cloned().unwrap_or(Value::Null);
+    let raw = if outputs.get("outputs").is_some() {
+        outputs.get("outputs").cloned().unwrap_or(Value::Null)
+    } else {
+        outputs
+    };
+    let raw_sha = raw
+        .get("sha256")
+        .and_then(Value::as_str)
+        .or_else(|| outcome.result.get("sha256").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    let data = raw.get("data").cloned().unwrap_or(Value::Null);
+    let dest_dir = runs_root().join(run_id).join("read");
+    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("{card_id}: {e}"))?;
+    let safe: String = resource
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if kind == "table" {
+        let rows = data.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
+        let path_out = dest_dir.join(format!("{safe}.json"));
+        std::fs::write(&path_out, serde_json::to_vec(&Value::Array(rows.clone())).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("{card_id}: {e}"))?;
+        checks.push(json!({
+            "name": format!("read:{card_id}"),
+            "ok": !rows.is_empty(),
+            "detail": format!("{} rows from {path} — served by {node}, a local workspace (private), sha256 {}…", rows.len(), raw_sha.chars().take(12).collect::<String>()),
+        }));
+        if !raw_sha.is_empty() && !card_sha.is_empty() && raw_sha != card_sha {
+            checks.push(json!({
+                "name": "warning:workspace.changed",
+                "ok": true,
+                "detail": format!("{path} changed since GeoHarness last read the workspace"),
+            }));
+        }
+        return Ok(json!({
+            "path": path_out.to_string_lossy(),
+            "kind": "table",
+            "json": rows,
+            "summary": format!("{path}: {} rows", rows.len()),
+        }));
+    }
+    let all = data.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
+    let bbox = task_bbox(task);
+    let features: Vec<Value> = all
+        .iter()
+        .filter(|feature| {
+            let Some(extent) = crate::local_adapter::feature_bbox(feature) else { return true };
+            let Some([w, s, e, n]) = bbox.as_deref().and_then(|b| {
+                if b.len() == 4 { Some([b[0], b[1], b[2], b[3]]) } else { None }
+            }) else {
+                return true;
+            };
+            !(extent[2] < w || extent[0] > e || extent[3] < s || extent[1] > n)
+        })
+        .cloned()
+        .collect();
+    let feature_collection = json!({ "type": "FeatureCollection", "features": features });
+    let path_out = dest_dir.join(format!("{safe}.geojson"));
+    std::fs::write(
+        &path_out,
+        serde_json::to_vec(&feature_collection).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("{card_id}: {e}"))?;
+    checks.push(json!({
+        "name": format!("read:{card_id}"),
+        "ok": !features.is_empty(),
+        "detail": format!(
+            "{} of {} features of {path} meet the request area (bbox gated) — served by {node}, a local workspace (private), sha256 {}…",
+            features.len(),
+            all.len(),
+            raw_sha.chars().take(12).collect::<String>()
+        ),
+    }));
+    if !raw_sha.is_empty() && !card_sha.is_empty() && raw_sha != card_sha {
+        checks.push(json!({
+            "name": "warning:workspace.changed",
+            "ok": true,
+            "detail": format!("{path} changed since GeoHarness last read the workspace; the card is updated at the next heartbeat"),
+        }));
+    }
+    let mut value = json!({
+        "path": path_out.to_string_lossy(),
+        "kind": "vector",
+        "crs": "EPSG:4326",
+        "count": features.len(),
+        "summary": format!("{path}: {} features (local workspace)", features.len()),
+    });
+    if features.len() <= 2000 {
+        value["preview"] = json!({ "geojson": feature_collection });
+    }
+    Ok(value)
+}
+
 fn read_data_card(
     card: &Value,
     task: &Value,
@@ -709,6 +1090,13 @@ fn read_data_card(
     // needing the same data waits here and then reuses the complete file.
     let read_lock = card_read_lock(&card_id, task, pinned);
     let _read_guard = read_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if card
+        .pointer("/extensions/workspace/tool")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        return read_workspace_card(card, task, checks, run_id);
+    }
     let node = node_of(card);
     let Some(config) = crate::node::find(&node) else {
         checks.push(json!({
@@ -787,12 +1175,24 @@ struct StepPlacement {
     released: bool,
     moves: Vec<Value>,
     needs: Vec<Value>,
+    /// The mover's internal state for this step's output (node, restricted
+    /// bound or summary). A step created at run time starts from these entries.
+    state: Value,
+    /// How many later steps read this step's output (the result-hold rule).
+    consumers: usize,
+    /// The project whose project-scoped approvals this run may use.
+    project_id: Option<String>,
 }
 
 /// Turn the read-only placement view into per-step decisions. The move and
 /// need lists are kept for evidence and for fallback steps that are replayed
 /// later; the node/inPlace/hold/release flags drive execution.
-fn placements_from_check(steps: &[Value], placement: &Value) -> std::collections::HashMap<String, StepPlacement> {
+fn placements_from_check(
+    steps: &[Value],
+    placement: &Value,
+    mover_state: Option<&Value>,
+    project_id: Option<&str>,
+) -> std::collections::HashMap<String, StepPlacement> {
     let mut map: std::collections::HashMap<String, StepPlacement> = std::collections::HashMap::new();
     for step in steps {
         if let Some(id) = step.get("id").and_then(Value::as_str) {
@@ -823,6 +1223,80 @@ fn placements_from_check(steps: &[Value], placement: &Value) -> std::collections
         if let Some(step) = need.get("step").and_then(Value::as_str) {
             map.entry(step.to_string()).or_default().needs.push(need.clone());
         }
+    }
+    for (id, entry) in map.iter_mut() {
+        if let Some(state) = mover_state.and_then(|s| s.get(id)) {
+            entry.state = state.clone();
+        }
+        entry.consumers = steps
+            .iter()
+            .filter(|s| {
+                s.get("inputs").and_then(Value::as_object).map(|inputs| {
+                    inputs.values().any(|r| {
+                        r.as_str().map(|t| t.starts_with(&format!("step:{id}."))).unwrap_or(false)
+                    })
+                }).unwrap_or(false)
+            })
+            .count();
+        entry.project_id = project_id.map(str::to_string);
+    }
+    map
+}
+
+/// The per-step mover state of the steps already placed, in the shape
+/// `movement::check_extra` reads. Only those already executed (or pre-placed by
+/// the run) are needed; a step created later has no entry yet.
+fn placement_mover_state(places: &std::collections::HashMap<String, StepPlacement>) -> Value {
+    let mut map = Map::new();
+    for (id, placement) in places {
+        if !placement.state.is_null() {
+            map.insert(id.clone(), placement.state.clone());
+        }
+    }
+    Value::Object(map)
+}
+
+/// Place a step created at run time (another source for a failed step) against
+/// the mover state the run was preflighted with. The new step gets its own
+/// placement (node, in-place reads, keep/release and needs); downstream steps
+/// keep the placement the preflight gave them.
+fn alternative_places(
+    store: &Shared,
+    alt_step: &Value,
+    original_id: &str,
+    run_id: &str,
+    places: &std::collections::HashMap<String, StepPlacement>,
+) -> std::collections::HashMap<String, StepPlacement> {
+    let mut map = places.clone();
+    let original = places.get(original_id);
+    let consumers = original.map(|p| p.consumers).unwrap_or(0);
+    let project_id = original.and_then(|p| p.project_id.clone());
+    let state = placement_mover_state(places);
+    let placement = crate::movement::check_extra(
+        store,
+        alt_step,
+        consumers,
+        project_id.as_deref(),
+        &state,
+    );
+    // A grant this new step needs is spent by this run, exactly like one the
+    // preflight used for the authored steps. If the step still cannot run, the
+    // approval is not consumed.
+    let blocked = placement
+        .get("needs")
+        .and_then(Value::as_array)
+        .map(|needs| needs.iter().any(|n| n.get("kind").and_then(Value::as_str) == Some("data")))
+        .unwrap_or(false);
+    if !blocked {
+        let _ = crate::movement::commit(store, &placement, run_id);
+    }
+    for (id, value) in placements_from_check(
+        std::slice::from_ref(alt_step),
+        &placement,
+        None,
+        project_id.as_deref(),
+    ) {
+        map.insert(id, value);
     }
     map
 }
@@ -2110,7 +2584,7 @@ fn run_needed_steps(
             if executed.contains(id) {
                 continue;
             }
-            let Some(mut outcome) = outcomes.remove(id) else { continue };
+            let Some(outcome) = outcomes.remove(id) else { continue };
             if outcome.ok {
                 produced.insert(id.clone(), outcome.ports.clone());
             }
@@ -2321,7 +2795,8 @@ fn run_wave_plan(
                     }
                     let mut alt_step = alt_base;
                     alt_step["id"] = json!(alt_id);
-                    let alt_outcome = run_step(store, &alt_step, task, run_id, nodes, &produced, places.as_ref());
+                    let alt_places = alternative_places(store, &alt_step, id, run_id, places.as_ref());
+                    let alt_outcome = run_step(store, &alt_step, task, run_id, nodes, &produced, &alt_places);
                     rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
                     if alt_outcome.ok {
                         produced.insert(alt_id.clone(), alt_outcome.ports.clone());
@@ -2584,8 +3059,8 @@ pub fn execute_plan(
     project: &gh_core::Project,
     session: Option<&str>,
 ) -> Result<Value, String> {
-    // Loops run expanded: the flat steps are what the executor walks.
-    let steps = expand_plan(plan)?;
+    // Workflow cards and loops run expanded: the flat steps are what the executor walks.
+    let steps = expand_plan_with(plan, Some(store))?;
     let ordered = order(&steps)?;
     let run_id = gh_core::new_id("run");
     let nodes = registered_nodes(store);
@@ -2652,7 +3127,8 @@ pub fn execute_plan(
     // graph (the same step set the reference server checks). If an active step
     // needs restricted data across a boundary with no grant, nothing runs. A
     // pass records the approvals the placement relied on, spending a `once`.
-    let placement = crate::movement::check(store, &json!({ "steps": steps.clone() }), Some(project.id.as_str()), user);
+    let (placement, mover_state) =
+        crate::movement::check_with_state(store, &json!({ "steps": steps.clone() }), Some(project.id.as_str()), user);
     if let Some(needs) = placement.get("needs").and_then(Value::as_array) {
         if needs.iter().any(|n| {
             n.get("kind").and_then(Value::as_str) == Some("data")
@@ -2664,7 +3140,7 @@ pub fn execute_plan(
         }
     }
     crate::movement::commit(store, &placement, &run_id)?;
-    let places = std::sync::Arc::new(placements_from_check(&steps, &placement));
+    let places = std::sync::Arc::new(placements_from_check(&steps, &placement, Some(&mover_state), Some(project.id.as_str())));
     let wave = run_wave_plan(
         store,
         task,
@@ -2829,7 +3305,8 @@ pub fn execute_plan(
                 }
                 let mut alt_step = alt_base;
                 alt_step["id"] = json!(alt_id);
-                let alt_outcome = run_step(store, &alt_step, task, &run_id, &nodes, &produced, places.as_ref());
+                let alt_places = alternative_places(store, &alt_step, id, &run_id, places.as_ref());
+                let alt_outcome = run_step(store, &alt_step, task, &run_id, &nodes, &produced, &alt_places);
                 rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
                 if alt_outcome.ok {
                     produced.insert(alt_id.clone(), alt_outcome.ports.clone());
@@ -2953,6 +3430,49 @@ mod tests {
         assert_eq!(flat[2]["inputs"]["series#0"], "step:s1-2000.table");
         assert_eq!(flat[2]["inputs"]["series#1"], "step:s1-2005.table");
         assert_eq!(order(&flat).unwrap(), vec!["s1-2000", "s1-2005", "s2"]);
+    }
+
+    #[test]
+    fn workflow_steps_are_inlined_for_placement() {
+        let store = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-workflow-store.json"),
+        ));
+        {
+            let mut state = store.lock();
+            state.cards.push(json!({
+                "id": "gc:workflow/pop-by-zone",
+                "version": "0.1.0",
+                "type": "workflow",
+                "discoverable": { "name": { "en": "Population by zone" }, "summary": { "en": "x" } },
+                "workflow": {
+                    "steps": [
+                        { "id": "s1", "cardId": "gc:operator/zonal-stats",
+                          "inputs": { "values": "card:gc:data/worldpop-2020", "zones": "card:gc:data/admin-districts" }, "params": {} },
+                        { "id": "s2", "cardId": "gc:operator/choropleth",
+                          "inputs": { "features": "step:s1.table" }, "params": {} }
+                    ],
+                    "inputs": [{ "name": "zones", "to": ["s1.zones"] }],
+                    "outputs": [{ "name": "table", "from": "s1.table" }, { "name": "map", "from": "s2.map" }]
+                }
+            }));
+        }
+        let plan = json!({
+            "steps": [
+                { "id": "w", "cardId": "gc:workflow/pop-by-zone",
+                  "inputs": { "zones": "card:gc:data/admin-districts" }, "params": {} },
+                { "id": "m", "cardId": "gc:operator/choropleth",
+                  "inputs": { "features": "step:w.table", "other": "step:w.map" }, "params": {} }
+            ]
+        });
+        let flat = expand_plan_with(&plan, Some(&store)).unwrap();
+        let ids: Vec<&str> = flat.iter().filter_map(|s| s["id"].as_str()).collect();
+        assert_eq!(ids, vec!["w-s1", "w-s2", "m"]);
+        assert_eq!(flat[0]["inputs"]["zones"], "card:gc:data/admin-districts");
+        assert_eq!(flat[0]["inputs"]["values"], "card:gc:data/worldpop-2020");
+        assert_eq!(flat[1]["inputs"]["features"], "step:w-s1.table");
+        assert_eq!(flat[2]["inputs"]["features"], "step:w-s1.table");
+        assert_eq!(flat[2]["inputs"]["other"], "step:w-s2.map");
     }
 
     #[test]

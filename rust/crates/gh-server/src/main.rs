@@ -19,6 +19,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(store = %path.display(), "state loaded");
     let guests = gh_api::guests::restore(&store);
     tracing::info!(restored = %guests["restored"], expired = %guests["expired"], "guest nodes restored");
+    let workspaces = gh_api::workspaces::restore(&store);
+    tracing::info!(restored = %workspaces, "local workspace nodes restored");
 
     // Import each configured node's catalogue at startup, like the TypeScript
     // server's loadPeerCatalogs(). A large peer (GGPG) takes tens of seconds;
@@ -27,13 +29,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("GH_NO_PEER_IMPORT").ok().as_deref() != Some("1") {
         let import_store = store.clone();
         tokio::spawn(async move {
-            for peer in gh_api::node::configured() {
+            // Private computers (workspaces and guests) are registered as nodes,
+            // but they are not peers whose catalogue is installed globally.
+            let private: std::collections::HashSet<String> = gh_api::node::dynamic_nodes()
+                .into_iter()
+                .map(|node| node.id)
+                .collect();
+            for peer in gh_api::node::configured().into_iter().filter(|node| !private.contains(&node.id)) {
                 let id = peer.id.clone();
                 let s = import_store.clone();
                 tokio::spawn(async move {
-                    let result =
-                        tokio::task::spawn_blocking(move || gh_api::node::import_catalog(&s, &peer))
-                            .await;
+                    let result = tokio::task::spawn_blocking(move || {
+                        let result = gh_api::node::import_catalog(&s, &peer);
+                        if result.is_ok() {
+                            let _ = gh_api::node::refresh_knowledge(&s, &peer);
+                        }
+                        result
+                    })
+                    .await;
                     match result {
                         Ok(Ok(report)) => tracing::info!(node = %id, "peer catalogue imported: {}", report),
                         Ok(Err(error)) => tracing::warn!(node = %id, "peer catalogue not imported: {error}"),

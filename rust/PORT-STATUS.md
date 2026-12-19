@@ -1,6 +1,6 @@
 # GeoHarness Rust port — status
 
-> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The phase-6 build's full 30-case `--run` is recorded at **29/29 execution and 29/29 acceptance** (discovery/composability 30/30; expected-gap case excluded from execution). The phase-7 build repeats the full run (2026-12-20) at the same rates; rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`. The phase-4 build added rules-only query/retrieval routing when no model is configured, model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations/discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. The plan-only run is 30/30. Phase 7 adds local raster uploads/reads/results, owner cloud-storage enforcement, persisted guest nodes/keys, board reports from parts and board run/accept coverage, and movement preflight/placement enforcement (in-place reads, kept outputs, release grants and once-grant consumption); tests are 354. Model-first interpretation (new tasks, in-session new questions, follow-ups, multi-task parts, query/retrieval, clarify, view-only and previous-selected zones), runtime replanning, node job polling, ready-level concurrency for the plan and triggered fallback closures, and China four-part area handling are implemented. Remaining: lexical answer GeoKG retrieval instead of the TS graph activation, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh; the real local-workspace connector inventory/read path and runtime-replanned/workflow placement; and the other gaps below; do not claim whole-pipeline parity yet.
+> **Status: supported server (delivery baseline, switched 2026-12-17).** `npm run dev` builds and runs the Rust API. The TypeScript server (`server/`) is kept as the reference implementation (`npm run dev:ts`) and is the parity target for the gaps below. Plan-only discovery/composability is now 30/30 (reference 24/30 each); runtime loop groups, failure-triggered fallback selection, node checks, automatic acceptance, async batch/sweep jobs, node timeout/retry, and country-aware administrative levels are implemented. The phase-6 build's full 30-case `--run` is recorded at **29/29 execution and 29/29 acceptance** (discovery/composability 30/30; expected-gap case excluded from execution). The phase-7 build repeats the full run (2026-12-20) at the same rates; rows `docs/evidence/bench-rust-2026-12-20-run-phase7.json`. The phase-4 build added rules-only query/retrieval routing when no model is configured, model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations/discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. The plan-only run is 30/30. Phase 7 adds local raster uploads/reads/results, owner cloud-storage enforcement, persisted guest nodes/keys, board reports from parts and board run/accept coverage, and movement preflight/placement enforcement (in-place reads, kept outputs, release grants and once-grant consumption). Phase 8 expands workflow cards before placement/execution, re-places runtime alternative steps, uses graph activation for GeoKG answers with resource-directory hits and geo-entity mentions, refreshes peer knowledge from `catalog.knowledge`, and completes the real local-workspace connector (inventory/cards, resource-tool reads, persisted/restored node keys and kept/released outputs; the real movement scenario passes 32/32); tests are 363. Model-first interpretation (new tasks, in-session new questions, follow-ups, multi-task parts, query/retrieval, clarify, view-only and previous-selected zones), runtime replanning, node job polling, ready-level concurrency for the plan and triggered fallback closures, and China four-part area handling are implemented. Remaining: the chain planner's specialised shapes; workflow-internal fallback metadata and placement of steps downstream of a runtime alternative; answer-graph goal/provider/licence node parity; and the other gaps below; do not claim whole-pipeline parity yet.
 
 Scope: the **server and domain layer** are ported to Rust (`gh-core`,
 `gh-store`, `gh-api`, `gh-server`). The React frontend and the Python geonode
@@ -13,8 +13,8 @@ compatibility wrapper for `dev.mjs`. On this machine the linker is broken
 (`xcrun` / SDK); builds need the `-C linker=…ld-wrapper.sh` flags, which
 `scripts/dev.mjs` adds when it finds the wrapper.
 
-Tests: **354 passing** — 60 `gh-core`, 136 `gh-api` lib + 145 `gh-api` HTTP +
-4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-19).
+Tests: **363 passing** — 60 `gh-core`, 138 `gh-api` lib + 152 `gh-api` HTTP +
+4, 7, 2 in the other suites. `cargo test --workspace` (re-run 2026-12-20).
 
 ## Catalogue and state migration
 
@@ -48,10 +48,10 @@ Tests: **354 passing** — 60 `gh-core`, 136 `gh-api` lib + 145 `gh-api` HTTP +
 | Board | create/patch/claim/split, messages, coordinator/workers, plan versions, run, accept, merge/merge versions/report (a report from the parts' runs exists before a merge), regoal; run/accept and no-merge reports are covered end-to-end |
 | Knowledge | catalogue graph, concepts, GeoKG bridges, entity/near/within, gazetteer place find/shape |
 | Federation | nodes, health, import catalog, restore, broadcast; OGE / GGPG / GeoKG / AutoGIS via GeoMCP |
-| Movement | policy per card and workspace file, read-only placement check over expanded loops, grants for "ask me" data, run preflight + placement on the data's node, in-place reads, kept restricted outputs, release grants and once-grant consumption; movement flows/in-place evidence in reports |
+| Movement | policy per card and workspace file, read-only placement check over expanded loops and workflows, grants for "ask me" data, run preflight + placement on the data's node, runtime re-placement of alternative steps, in-place reads, kept restricted outputs, release grants and once-grant consumption; movement flows/in-place evidence in reports |
 | Guests | check → join → extend/leave a node for one project, its cards visible only to that project; keys in the secrets directory, nodes/cards restored after a restart, expired stays removed/hidden |
 | Settings | global settings, LLM provider keys (masked hints), project LLM settings, project-scoped keys — the project's own key, provider and model win for its own requests (`llm::with_project`; parse and plan pass the request's project) |
-| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice; a model-first reading for new tasks, in-session new questions, follow-ups, multi-task parts, query/retrieval, clarify and view-only, previous-selected zones, rules-only question/search routing when no model is configured or the model fails, and answer GeoKG citations/discovery leads, validated against the catalogue, rules and gazetteer. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Executor expands loops/gathers, selects planned fallbacks on failure, applies node checks/partial coverage and automatic acceptance, runs batch/sweep jobs off the request thread, long-polls node jobs, runtime-replans failed steps, runs every ready dependency level concurrently (authorized workspace-private cards included), runs fallback chains and validates cyclic fallback wiring, streams remote artifact downloads under per-read timeouts and retries them, serializes same-card reads and writes artifacts atomically. Answers cite GeoKG case studies/papers and curated GIS knowledge, with discovery leads. Phase-6 full `--run`: **29/29 execution, 29/29 acceptance**. Remaining: lexical KG retrieval/resource hits/geo-entities/live knowledge refresh; unverified workspace loans stay guarded |
+| Planner | deterministic chain planner over card ports: indicator and composite `ratio` / `change` / `score` (including change criteria) / `trend`, period-pinned data reads, loop groups, fallbacks, honest gap refusals, `maxAreaDeg2` and coverage-aware source choice; a model-first reading for new tasks, in-session new questions, follow-ups, multi-task parts, query/retrieval, clarify and view-only, previous-selected zones, rules-only question/search routing when no model is configured or the model fails, and answer GeoKG citations/discovery leads, validated against the catalogue, rules and gazetteer. Plan-only benchmark **30/30 discovery, 30/30 composability** (TS reference 24/30 each). Executor expands loops/gathers, selects planned fallbacks on failure, applies node checks/partial coverage and automatic acceptance, runs batch/sweep jobs off the request thread, long-polls node jobs, runtime-replans failed steps, runs every ready dependency level concurrently (authorized workspace-private cards included), runs fallback chains and validates cyclic fallback wiring, streams remote artifact downloads under per-read timeouts and retries them, serializes same-card reads and writes artifacts atomically. Answers use graph activation over cards/concepts/peer cases/GIS knowledge and cite case studies/papers with discovery leads, resource-directory hits and GeoKG geo-entity mentions. Phase-6 full `--run`: **29/29 execution, 29/29 acceptance**. Remaining: chain planner specialised shapes, workflow-internal fallback metadata and downstream placement after a runtime alternative, and answer-graph goal/provider/licence nodes; unverified workspace loans stay guarded |
 | Node handoff | short-lived `/api/blob/{token}` links on inputs; `/artifact` fetch-back of a node's result files into the run folder; non-fatal transfer reporting |
 | Registry / quotas | card submission, review and result cards write to the registry; runs/day + concurrent-job + project daily quota and the project owner's cloud storage (507) enforced |
 | Execution inputs | `card:` inputs to an operator are read through the card's node (or the local adapter) and handed over as artifacts; the request bbox is expressed in the card's CRS (WGS84→UTM) and the CRS is kept through SDK import |
@@ -63,27 +63,16 @@ Tests: **354 passing** — 60 `gh-core`, 136 `gh-api` lib + 145 `gh-api` HTTP +
    fallbacks and honest gaps. Loop groups and failure-triggered fallbacks execute; node checks, automatic
    acceptance, async batch/sweep jobs, node job polling, runtime replanning, ready-level concurrency and
    level scheduling of triggered fallback closures are implemented. The phase-3 full `--run` is **29/29
-   execution and 29/29 acceptance**. Phase 6 adds model-failure question routing, answer GeoKG citations
-   and discovery leads, authorized workspace-private concurrency and fallback-cycle validation. Still open:
-   lexical GeoKG answer retrieval instead of TS graph activation, resource-directory hits, GeoKG geo-entity
-   mentions, and live peer-knowledge refresh. Unverified workspace loans stay on the guarded refusal path.
-   Use `npm run dev:ts` where the general interpreter matters.
-2. **The real local-workspace connector path is not complete.** Creating a
-   computer workspace, sending its open/ask/stay policies, heartbeating the
-   lease and registering its node are implemented; the server does not yet load
-   the folder's inventory/cards from the node (`geo.describe` + `ws.profile`) or
-   read workspace files through the connector's resource tool. Local movement
-   therefore works where workspace cards/resources are supplied another way.
-3. **Runtime-replanned and workflow-expanded steps are not re-placed.**
-   Placement is computed from the expanded authored plan, including fallbacks;
-   alternative sources chosen at run time and steps from workflow cards (which
-   this port does not expand) are not passed through placement. Runtime
-   alternatives require public auth, so that case is narrow.
-4. **AutoGIS** is a Python bridge (outside this crate): GeoMCP → `/v1/jobs`;
+   execution and 29/29 acceptance**. Phase 8 adds workflow expansion, re-placement of runtime alternatives,
+   graph GeoKG answers, resource-directory/geo-entity hits and live peer-knowledge refresh. Still open: the
+   chain planner's specialised shapes; workflow-internal fallback metadata; placement of downstream steps
+   after a runtime alternative; and answer-graph goal/provider/licence node types. Unverified workspace
+   loans stay on the guarded refusal path. Use `npm run dev:ts` where the general interpreter matters.
+2. **AutoGIS** is a Python bridge (outside this crate): GeoMCP → `/v1/jobs`;
    platform data → AutoGIS goes through `/v1/datasets`, reading the step's local
    path or inline `preview.geojson` when the path is on the node's own disk.
    OGE data movement to OGE (upload) is still not implemented.
-5. **Registry write and quota paths** are implemented but lack dedicated
+3. **Registry write and quota paths** are implemented but lack dedicated
    integration tests; the store migration was verified on one live store, not
    every historical shape.
 
@@ -105,7 +94,7 @@ Tests: **354 passing** — 60 `gh-core`, 136 `gh-api` lib + 145 `gh-api` HTTP +
 - Do not import the built-in nodes' generic `skill` cards (see "Catalogue and
   state migration"); they shadow the seed skill card.
 - The Rust baseline has both plan-only and full benchmark runs; see `docs/DELIVERY.md`
-  §7 and `docs/evidence/2026-12-20-phase7.md` for the phase-7 numbers and the
+  §7 and `docs/evidence/2026-12-20-phase8.md` for the phase-8 numbers and the
   comparison with the TypeScript reference.
 - Card ids include a slash (`gc:data/…`) and must be percent-encoded in URLs;
   an unencoded slash falls through to the 501 fallback and looks like a missing

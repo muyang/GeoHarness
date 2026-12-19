@@ -6,7 +6,7 @@
 //! on its operator's node, or on a node that holds a restricted input and can run
 //! that operator; whatever cannot be there is a need, not a silent failure.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::store::Shared;
 
@@ -208,8 +208,48 @@ struct Restricted {
     bound: Bound,
 }
 
+fn bound_state(bound: &Bound) -> Value {
+    json!({ "home": bound.home, "policy": bound.policy, "sources": bound.sources })
+}
+
 /// `POST /api/movement/check`: where every step would run and what would move.
 pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_core::User) -> Value {
+    check_with_state(store, plan, project_id, user).0
+}
+
+/// The placement view plus the internal mover state (one entry per step) that a
+/// runtime alternative step needs to be placed against the same run.
+pub fn check_with_state(
+    store: &Shared,
+    plan: &Value,
+    project_id: Option<&str>,
+    user: &gh_core::User,
+) -> (Value, Value) {
+    check_inner(store, plan, project_id, Some(user), None, None)
+}
+
+/// Place a step created at run time (another source for a failed step) from the
+/// state left by the run's preflight. The prior steps' nodes, restricted
+/// outputs and summaries are kept; only this new step is placed.
+pub fn check_extra(
+    store: &Shared,
+    step: &Value,
+    consumers: usize,
+    project_id: Option<&str>,
+    prior_state: &Value,
+) -> Value {
+    let plan = json!({ "steps": [step] });
+    check_inner(store, &plan, project_id, None, Some(prior_state), Some(consumers)).0
+}
+
+fn check_inner(
+    store: &Shared,
+    plan: &Value,
+    project_id: Option<&str>,
+    user: Option<&gh_core::User>,
+    initial_state: Option<&Value>,
+    consumers_override: Option<usize>,
+) -> (Value, Value) {
     let steps: Vec<Value> = plan.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
     let ordered = crate::executor::order(&steps).unwrap_or_else(|_| {
         steps
@@ -217,9 +257,31 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
             .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
             .collect()
     });
+    let mut state_map: Map<String, Value> = initial_state
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let mut bound: Vec<(String, Bound)> = Vec::new();
     let mut node_of: Vec<(String, String)> = Vec::new();
     let mut summary: Vec<(String, String)> = Vec::new();
+    for (sid, entry) in &state_map {
+        if let Some(bound_value) = entry.get("bound") {
+            let home = bound_value.get("home").and_then(Value::as_str).unwrap_or(HUB).to_string();
+            let policy = bound_value.get("policy").and_then(Value::as_str).unwrap_or("open").to_string();
+            let sources = bound_value
+                .get("sources")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            bound.push((sid.clone(), Bound { home, policy, sources }));
+        }
+        if let Some(node) = entry.get("node").and_then(Value::as_str) {
+            node_of.push((sid.clone(), node.to_string()));
+        }
+        if let Some(policy) = entry.get("summary").and_then(Value::as_str) {
+            summary.push((sid.clone(), policy.to_string()));
+        }
+    }
     let mut step_views: Vec<Value> = Vec::new();
     let mut moves: Vec<Value> = Vec::new();
     let mut needs: Vec<Value> = Vec::new();
@@ -230,16 +292,18 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
         let card_id = step.get("cardId").and_then(Value::as_str).unwrap_or("");
         let Some(card) = card_of(store, card_id) else { continue };
         let (target, skill) = target_of(&card);
-        let consumers = steps
-            .iter()
-            .filter(|s| {
-                s.get("inputs").and_then(Value::as_object).map(|inputs| {
-                    inputs.values().any(|r| {
-                        r.as_str().map(|t| t.starts_with(&format!("step:{id}."))).unwrap_or(false)
-                    })
-                }).unwrap_or(false)
-            })
-            .count();
+        let consumers = consumers_override.unwrap_or_else(|| {
+            steps
+                .iter()
+                .filter(|s| {
+                    s.get("inputs").and_then(Value::as_object).map(|inputs| {
+                        inputs.values().any(|r| {
+                            r.as_str().map(|t| t.starts_with(&format!("step:{id}."))).unwrap_or(false)
+                        })
+                    }).unwrap_or(false)
+                })
+                .count()
+        });
         let mut free: Vec<Value> = Vec::new();
         let mut restricted: Vec<Restricted> = Vec::new();
         for (port, reference) in step.get("inputs").and_then(Value::as_object).cloned().unwrap_or_default() {
@@ -473,6 +537,17 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
             }
             moves.push(mv);
         }
+        let mut entry = Map::new();
+        if let Some((_, b)) = bound.iter().rev().find(|(sid, _)| sid == id) {
+            entry.insert("bound".into(), bound_state(b));
+        }
+        if let Some((_, n)) = node_of.iter().rev().find(|(sid, _)| sid == id) {
+            entry.insert("node".into(), json!(n));
+        }
+        if let Some((_, p)) = summary.iter().rev().find(|(sid, _)| sid == id) {
+            entry.insert("summary".into(), json!(p));
+        }
+        state_map.insert(id.clone(), Value::Object(entry));
     }
     let ok = !needs.iter().any(|n| n.get("kind").and_then(Value::as_str) == Some("data"));
     let needs_view: Vec<Value> = needs
@@ -481,7 +556,9 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
             if let Some(obj) = need.as_object_mut() {
                 let to = obj.get("to").and_then(Value::as_str).unwrap_or("").to_string();
                 let owner = obj.get("owner").and_then(Value::as_str).map(str::to_string);
-                let mine = owner.as_deref().map(|o| o == user.id).unwrap_or(user.role == gh_core::Role::Admin);
+                let mine = user
+                    .map(|user| owner.as_deref().map(|o| o == user.id).unwrap_or(user.role == gh_core::Role::Admin))
+                    .unwrap_or(false);
                 if let Some(card_id) = obj.get("cardId").and_then(Value::as_str) {
                     obj.insert("name".into(), json!(card_name(store, card_id)));
                 }
@@ -497,7 +574,7 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
             need
         })
         .collect();
-    json!({ "ok": ok, "steps": step_views, "moves": moves, "needs": needs_view })
+    (json!({ "ok": ok, "steps": step_views, "moves": moves, "needs": needs_view }), Value::Object(state_map))
 }
 
 /// Mark the approvals a placement relied on as used by one run. A `once`
