@@ -4185,7 +4185,12 @@ async fn movement_check(
     if plan.get("steps").and_then(Value::as_array).map(Vec::is_empty).unwrap_or(true) {
         return Err(ApiError::bad_request("the plan has no steps"));
     }
-    let view = movement::check(&store, &plan, Some(project.id.as_str()), &user);
+    // The reference server expands loops before placement, so a result's readers
+    // are counted on the flat plan. The authored step ids alone would make a
+    // gathered loop look unread and give a different result.
+    let steps = executor::expand_plan(&plan).map_err(ApiError::bad_request)?;
+    let flat = json!({ "steps": steps });
+    let view = movement::check(&store, &flat, Some(project.id.as_str()), &user);
     Ok(Json(view))
 }
 
@@ -4777,7 +4782,14 @@ fn grant_view(store: &Shared, grant: &Value, viewer: &gh_core::User) -> Value {
         "at": grant.get("at"),
         "note": grant.get("note"),
         "revokedAt": grant.get("revokedAt"),
-        "active": grant.get("revokedAt").is_none(),
+        "uses": grant.get("uses").cloned().unwrap_or(json!([])),
+        "active": grant.get("revokedAt").is_none()
+            && !(grant.get("scope").and_then(Value::as_str) == Some("once")
+                && grant
+                    .get("uses")
+                    .and_then(Value::as_array)
+                    .map(|uses| !uses.is_empty())
+                    .unwrap_or(false)),
         "mine": owner.as_deref() == Some(viewer.id.as_str()) || user_is(grant, viewer),
     })
 }

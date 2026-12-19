@@ -499,3 +499,77 @@ pub fn check(store: &Shared, plan: &Value, project_id: Option<&str>, user: &gh_c
         .collect();
     json!({ "ok": ok, "steps": step_views, "moves": moves, "needs": needs_view })
 }
+
+/// Mark the approvals a placement relied on as used by one run. A `once`
+/// grant becomes exhausted this way; `project` and `always` grants keep their
+/// scope but gain the run in their history. Mirrors the TypeScript mover's
+/// `commit(runId)`. Only the executor calls this, after preflight passes — the
+/// read-only `/api/movement/check` never does.
+pub fn commit(store: &Shared, placement: &Value, run_id: &str) -> Result<(), String> {
+    let mut ids: Vec<String> = placement
+        .get("moves")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("basis").and_then(Value::as_str) == Some("grant"))
+        .filter_map(|m| m.get("grant").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let at = gh_core::now_iso();
+    let mut state = store.lock();
+    let list = state
+        .extra
+        .entry("grants".to_string())
+        .or_insert_with(|| json!([]));
+    for grant in list.as_array_mut().into_iter().flatten() {
+        let Some(id) = grant.get("id").and_then(Value::as_str) else { continue };
+        if !ids.iter().any(|used| used == id) {
+            continue;
+        }
+        let uses = grant
+            .as_object_mut()
+            .and_then(|g| g.get_mut("uses"))
+            .and_then(Value::as_array_mut);
+        match uses {
+            Some(uses) => {
+                if !uses.iter().any(|u| u.get("runId").and_then(Value::as_str) == Some(run_id)) {
+                    uses.push(json!({ "runId": run_id, "at": at }));
+                }
+            }
+            None => {
+                grant["uses"] = json!([{ "runId": run_id, "at": at }]);
+            }
+        }
+    }
+    store.save(&state).map_err(|error| error.to_string())
+}
+
+/// One sentence per thing that stops a run, for the run's error. The phrasing
+/// follows the TypeScript `explainNeeds`.
+pub fn explain_needs(needs: &[Value]) -> String {
+    needs
+        .iter()
+        .filter(|n| n.get("kind").and_then(Value::as_str) == Some("data"))
+        .map(|n| {
+            let name = n
+                .get("name")
+                .or_else(|| n.get("label"))
+                .or_else(|| n.get("cardId"))
+                .and_then(Value::as_str)
+                .unwrap_or("data");
+            let policy = n.get("policy").and_then(Value::as_str).unwrap_or("");
+            let from = n.get("from").and_then(Value::as_str).unwrap_or("?");
+            let to = n.get("to").and_then(Value::as_str).unwrap_or("?");
+            let why = n.get("why").and_then(Value::as_str).unwrap_or("");
+            format!(
+                "{name} ({}): {from} → {to} — {why}",
+                if policy == "stay" { "stays on its node" } else { "needs its owner's approval to move" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}

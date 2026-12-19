@@ -4133,6 +4133,120 @@ async fn a_cards_owner_sets_how_its_data_moves() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stay_workspace_is_read_in_place_and_its_result_stays_on_the_node() {
+    let _guard = lock_secrets();
+    let (node_url, calls) = mock_workspace_node().await;
+    let _peers = set_peers(format!("local-ws1={node_url}"));
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &owner, None)).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_string();
+    let now = gh_core::now_iso();
+    {
+        let mut state = store.lock();
+        state.extra.insert("workspaces".into(), serde_json::json!([{
+            "id": "ws_stay", "ownerId": user_id, "projectId": "", "name": "Stay workspace",
+            "kind": "local", "movement": {},
+            "node": { "id": "local-ws1", "lastSeen": now, "skills": ["compose"] }
+        }]));
+        state.cards.push(serde_json::json!({
+            "id": "gc:data/ws-stay", "version": "1.0.0", "type": "data", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Stay layer" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://local-ws1/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] },
+            "extensions": { "workspace": { "id": "ws_stay", "owner": user_id, "resource": "ws-stay" } }
+        }));
+        state.cards.push(serde_json::json!({
+            "id": "gc:operator/mv-compose", "version": "1.0.0", "type": "operator", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Compose locally" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-compute-01/compose" }, "auth": "public",
+                "inputs": [{ "name": "features", "kind": "vector" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }));
+    }
+    let task = serde_json::json!({
+        "id": "t_stay", "utterance": "compose the private layer",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_stay", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/mv-compose", "inputs": { "features": "card:gc:data/ws-stay" }, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &owner, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let evidence = &run["evidence"][0];
+    assert_eq!(evidence["nodeId"], "local-ws1", "{evidence}");
+    assert_eq!(evidence["movement"]["kept"], true, "{evidence}");
+    assert_eq!(evidence["movement"]["inPlace"], serde_json::json!(["gc:data/ws-stay"]), "{evidence}");
+    assert!(evidence["checks"].as_array().unwrap().iter().any(|c| c["name"] == "movement.placed"), "{evidence}");
+    let out = &evidence["outputs"]["out"];
+    assert_eq!(out["keptOn"], "local-ws1", "{evidence}");
+    assert!(out.get("path").is_none(), "a kept artifact must not expose a hub path: {evidence}");
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0]["skill"], "compose", "{recorded:?}");
+    assert_eq!(recorded[0]["inputs"]["features"]["local"], "ws-stay", "{recorded:?}");
+}
+
+#[tokio::test]
+async fn a_movement_check_places_the_expanded_loop_steps() {
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, me) = send(&f.app, with_cookie("GET", "/api/auth/me", &owner, None)).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_string();
+    let now = gh_core::now_iso();
+    {
+        let mut state = store.lock();
+        state.extra.insert("workspaces".into(), serde_json::json!([{
+            "id": "ws_loop", "ownerId": user_id, "projectId": "", "name": "Loop workspace",
+            "kind": "local", "movement": {},
+            "node": { "id": "local-loop", "lastSeen": now, "skills": ["mv-op"] }
+        }]));
+        state.cards.push(serde_json::json!({
+            "id": "gc:data/ws-loop", "version": "1.0.0", "type": "data", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Loop layer" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": { "binding": { "protocol": "geomcp", "uri": "geomcp://local-loop/layer.get" }, "auth": "public", "inputs": [], "outputs": [{ "name": "features", "kind": "vector" }] },
+            "extensions": { "workspace": { "id": "ws_loop", "owner": user_id, "resource": "ws-loop" } }
+        }));
+        state.cards.push(serde_json::json!({
+            "id": "gc:operator/mv-loop", "version": "1.0.0", "type": "operator", "source": "local", "status": "public",
+            "discoverable": { "name": { "en": "Loop operator" }, "summary": { "en": "x" }, "provider": { "id": user_id, "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-compute-01/mv-op" }, "auth": "public",
+                "inputs": [{ "name": "features", "kind": "vector" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }));
+    }
+    let plan = serde_json::json!({
+        "id": "p_loop", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/mv-loop", "inputs": { "features": "card:gc:data/ws-loop@each" }, "params": {} }],
+        "groups": [{ "id": "g1", "steps": ["s1"], "over": "period", "values": [2000, 2005] }]
+    });
+    let (status, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+    assert_eq!(status, StatusCode::OK, "{check}");
+    let steps = check["steps"].as_array().unwrap();
+    let ids: Vec<&str> = steps.iter().filter_map(|s| s["step"].as_str()).collect();
+    assert_eq!(ids, vec!["s1-2000", "s1-2005"], "{check}");
+    assert!(steps.iter().all(|s| s["kept"] == true && s["node"] == "local-loop"), "{check}");
+    // Each expanded iteration is its own final restricted result, so each is a
+    // result need; the authored single-step plan would have reported one.
+    let result_needs: Vec<&Value> = check["needs"].as_array().unwrap().iter().filter(|n| n["kind"] == "result").collect();
+    assert_eq!(result_needs.len(), 2, "{check}");
+    assert!(result_needs.iter().any(|n| n["step"] == "s1-2000"), "{check}");
+}
+
 #[tokio::test]
 async fn submit_needs_a_pre_release_first() {
     let f = fixture();
@@ -4368,6 +4482,130 @@ async fn a_plan_is_checked_for_what_would_move_before_it_runs() {
     let (_, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
     assert_eq!(check["ok"], false, "{check}");
     assert_eq!(check["needs"][0]["status"], "ask");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn movement_checks_are_read_only_and_a_run_spends_a_once_grant() {
+    let _guard = lock_secrets();
+    let (node_url, calls) = mock_execute_node().await;
+    let _peers = set_peers(format!("gh-compute-01={node_url}"));
+    let (f, store) = fixture_with_shared();
+    let owner = sign_in(&f.app, "ann").await;
+    let (_, _, uploaded) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &owner, Some(serde_json::json!({
+            "name": "Clinics", "semantic": "facility.hospital", "filename": "c.geojson",
+            "content": r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[36.82,-1.29]}}]}"#
+        }))),
+    )
+    .await;
+    let data_id = uploaded["card"]["id"].as_str().unwrap().to_string();
+    let (status, _, created) = send(
+        &f.app,
+        with_cookie("POST", "/api/cards", &owner, Some(serde_json::json!({
+            "id": "gc:operator/mv-op", "version": "1.0.0", "type": "operator", "source": "local",
+            "discoverable": { "name": { "en": "Mover" }, "summary": { "en": "x" }, "provider": { "id": "u_1", "name": "ann" }, "license": "CC0-1.0" },
+            "invocable": {
+                "binding": { "protocol": "geomcp", "uri": "geomcp://gh-compute-01/mv-op" },
+                "auth": "public", "inputs": [{ "name": "features", "kind": "vector" }],
+                "outputs": [{ "name": "out", "kind": "vector" }]
+            }
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let encoded = data_id.replace('/', "%2F").replace(':', "%3A");
+    send(&f.app, with_cookie("PUT", &format!("/api/cards/{encoded}/movement"), &owner, Some(serde_json::json!({ "policy": "ask" })))).await;
+    let task = serde_json::json!({
+        "id": "t_mv", "utterance": "move the clinics",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "Nairobi", "bbox": [36.8, -1.3, 36.84, -1.27] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_mv", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": "gc:operator/mv-op", "inputs": { "features": format!("card:{data_id}") }, "params": {} }]
+    });
+
+    // No grant: the run stops at the boundary before the node is called.
+    let (status, _, blocked) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &owner, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_eq!(blocked["status"], "failed", "{blocked}");
+    assert!(blocked["evidence"][0]["error"].as_str().unwrap().contains("nothing was moved"), "{blocked}");
+    assert_eq!(calls.lock().unwrap().len(), 0, "a blocked preflight must not call a node");
+
+    // A once grant: the read-only check may be called repeatedly without
+    // spending it. The run after it records the use and exhausts the grant.
+    let (status, _, grant) = send(
+        &f.app,
+        with_cookie("POST", "/api/movement/grants", &owner, Some(serde_json::json!({ "cardId": data_id, "to": "gh-compute-01", "scope": "once" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{grant}");
+    // The result is the same restricted data in another shape: it may come back
+    // only under a grant to GeoHarness. A second once grant covers that release.
+    let (status, _, release) = send(
+        &f.app,
+        with_cookie("POST", "/api/movement/grants", &owner, Some(serde_json::json!({ "cardId": data_id, "to": "geoharness", "scope": "once" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{release}");
+    for _ in 0..2 {
+        let (status, _, check) = send(&f.app, with_cookie("POST", "/api/movement/check", &owner, Some(serde_json::json!({ "plan": plan })))).await;
+        assert_eq!(status, StatusCode::OK, "{check}");
+        assert_eq!(check["ok"], true, "{check}");
+        assert!(check["moves"].as_array().unwrap().iter().any(|m| m["basis"] == "grant" && m["to"] == "gh-compute-01"), "{check}");
+        assert!(check["moves"].as_array().unwrap().iter().any(|m| m["basis"] == "grant" && m["to"] == "geoharness"), "{check}");
+        assert!(check["steps"].as_array().unwrap().iter().any(|s| s["released"] == true), "{check}");
+    }
+    {
+        let state = store.lock();
+        for grant in state.extra.get("grants").and_then(Value::as_array).unwrap() {
+            assert_eq!(grant.get("uses"), Some(&serde_json::json!([])), "the check must not spend a grant");
+        }
+    }
+    let (_, _, listed) = send(&f.app, with_cookie("GET", "/api/movement/grants", &owner, None)).await;
+    assert!(listed["grants"].as_array().unwrap().iter().all(|g| g["active"] == true), "{listed}");
+
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &owner, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    {
+        let state = store.lock();
+        let grants = state.extra.get("grants").and_then(Value::as_array).unwrap();
+        assert_eq!(grants.len(), 2, "{grants:?}");
+        for grant in grants {
+            let uses = grant.get("uses").and_then(Value::as_array).unwrap();
+            assert_eq!(uses.len(), 1, "{grant}");
+            assert_eq!(uses[0]["runId"], run_id, "{grant}");
+        }
+    }
+    let (_, _, listed) = send(&f.app, with_cookie("GET", "/api/movement/grants", &owner, None)).await;
+    assert!(listed["grants"].as_array().unwrap().iter().all(|g| g["active"] == false), "{listed}");
+    assert!(listed["grants"].as_array().unwrap().iter().all(|g| g["uses"].as_array().unwrap().len() == 1), "{listed}");
+    assert!(calls.lock().unwrap().iter().any(|c| c["release"] == true), "the granted release must reach the node");
+
+    // The exhausted grant no longer allows the next run.
+    let calls_before = calls.lock().unwrap().len();
+    let (status, _, again) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &owner, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["status"], "failed", "{again}");
+    assert_eq!(calls.lock().unwrap().len(), calls_before, "the spent grant must not call a node");
 }
 
 #[tokio::test]
@@ -4614,6 +4852,93 @@ async fn mock_slow_node() -> (String, std::sync::Arc<std::sync::atomic::AtomicUs
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{addr}"), peak)
+}
+
+/// A minimal operating node: records each execute call and returns one vector
+/// output. Used by tests that only need the call to succeed.
+async fn mock_execute_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use axum::routing::post;
+    use axum::Json;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded = seen.clone();
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+                let inputs = body.pointer("/params/params/inputs").cloned().unwrap_or(serde_json::json!({}));
+                let result = match method {
+                    "geo.capabilities" => serde_json::json!({ "status": "ok", "node": "execute-mock", "skills": [] }),
+                    "geo.health" => serde_json::json!({ "status": "ok", "node": "execute-mock", "protocol": "geomcp" }),
+                    _ => {
+                        recorded.lock().unwrap().push(serde_json::json!({
+                            "skill": skill, "inputs": inputs,
+                            "release": body.pointer("/params/params/_release").and_then(Value::as_bool).unwrap_or(false),
+                        }));
+                        serde_json::json!({ "status": "ok", "outputs": { "outputs": {
+                            "out": { "path": "/tmp/mock-out.geojson", "kind": "vector", "crs": "EPSG:4326", "summary": "mock output" }
+                        } } })
+                    }
+                };
+                Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// A minimal local-workspace node: it accepts only a compose whose `features`
+/// is the in-place `local` reference, records calls, and returns an output.
+async fn mock_workspace_node() -> (String, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use axum::routing::post;
+    use axum::Json;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorded = seen.clone();
+    let app = axum::Router::new().route(
+        "/geomcp",
+        post(move |Json(body): Json<Value>| {
+            let recorded = recorded.clone();
+            async move {
+                let id = body.get("id").cloned().unwrap_or(serde_json::json!(1));
+                let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("").to_string();
+                let inputs = body.pointer("/params/params/inputs").cloned().unwrap_or(serde_json::json!({}));
+                if method == "geo.capabilities" {
+                    return Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "status": "ok", "node": "workspace-mock", "skills": [] } }));
+                }
+                if method == "geo.health" {
+                    return Json(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "status": "ok", "node": "workspace-mock", "protocol": "geomcp" } }));
+                }
+                recorded.lock().unwrap().push(serde_json::json!({ "skill": skill, "inputs": inputs }));
+                if skill == "compose" && inputs.pointer("/features/local").is_some() {
+                    return Json(serde_json::json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "status": "ok", "outputs": { "outputs": {
+                            "out": { "path": "/tmp/mock-ws-out.geojson", "kind": "vector", "crs": "EPSG:4326", "summary": "mock workspace output" }
+                        } } }
+                    }));
+                }
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": 2003, "message": "this is not the in-place workspace input" }
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), seen)
 }
 
 /// A node where the primary card fails its read and the alternative card

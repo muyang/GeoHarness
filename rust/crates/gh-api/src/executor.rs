@@ -615,6 +615,33 @@ fn bring_back_value(
     Ok(())
 }
 
+/// Did the node keep this result on itself? `held` may sit on the result
+/// envelope or just inside its outputs, depending on the node SDK.
+fn result_held(result: &Value) -> bool {
+    result.get("held").and_then(Value::as_bool).unwrap_or(false)
+        || result.get("outputs").and_then(|o| o.get("held")).and_then(Value::as_bool).unwrap_or(false)
+        || result.pointer("/outputs/outputs/held").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The downstream-usable shape of a kept artifact: a path on its node and its
+/// description. No preview, table, chart or JSON copy leaves the node.
+fn kept_value(value: &Value, node: &str) -> Value {
+    match value {
+        Value::Object(obj) => {
+            let mut out = Map::new();
+            for key in ["path", "kind", "crs", "summary", "count"] {
+                if let Some(v) = obj.get(key) {
+                    out.insert(key.to_string(), v.clone());
+                }
+            }
+            out.insert("keptOn".to_string(), json!(node));
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|item| kept_value(item, node)).collect()),
+        other => other.clone(),
+    }
+}
+
 fn bring_back_ports(
     ports: &mut Map<String, Value>,
     node: &crate::node::Node,
@@ -654,6 +681,7 @@ fn read_data_card(
     checks: &mut Vec<Value>,
     run_id: &str,
     pinned: Option<&str>,
+    keep_on: Option<&str>,
 ) -> Result<Value, String> {
     let card_id = card.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     // Hold this guard through the node call and artifact fetch: a second step
@@ -691,16 +719,30 @@ fn read_data_card(
         }
     }
     call.insert("params".into(), Value::Object(params));
+    let keep = keep_on.is_some_and(|target| target == node);
+    if keep {
+        call.insert("keep".into(), json!(true));
+    }
     let outcome = node_call_with_retry(&config, Value::Object(call), Some(card), checks);
     checks.push(json!({
         "name": format!("read:{card_id}"),
         "ok": outcome.ok,
-        "detail": outcome.error.clone().unwrap_or_else(|| format!("read from {node}")),
+        "detail": outcome.error.clone().unwrap_or_else(|| {
+            if keep { format!("read in place on {node}") } else { format!("read from {node}") }
+        }),
     }));
     if !outcome.ok {
         return Err(outcome.error.unwrap_or_else(|| format!("the node {node} refused the read")));
     }
     let mut ports = node_outputs(&outcome.result);
+    if keep {
+        let value = ports
+            .values()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| json!({ "uri": format!("card://{card_id}"), "summary": card_id }));
+        return Ok(kept_value(&value, &node));
+    }
     let dest = runs_root().join(run_id).join("read");
     let trailer = bring_back_ports(&mut ports, &config, &dest)?;
     checks.extend(trailer);
@@ -712,6 +754,58 @@ fn read_data_card(
     Ok(value)
 }
 
+/// What movement placement decided for one step of this run. A step with no
+/// entry (or an empty node) runs on its card's own node and fetches outputs as
+/// usual. `in_place` holds the card ids that must be read on the step's node.
+#[derive(Clone, Default)]
+struct StepPlacement {
+    node: String,
+    planned: String,
+    in_place: Vec<String>,
+    kept: bool,
+    released: bool,
+    moves: Vec<Value>,
+    needs: Vec<Value>,
+}
+
+/// Turn the read-only placement view into per-step decisions. The move and
+/// need lists are kept for evidence and for fallback steps that are replayed
+/// later; the node/inPlace/hold/release flags drive execution.
+fn placements_from_check(steps: &[Value], placement: &Value) -> std::collections::HashMap<String, StepPlacement> {
+    let mut map: std::collections::HashMap<String, StepPlacement> = std::collections::HashMap::new();
+    for step in steps {
+        if let Some(id) = step.get("id").and_then(Value::as_str) {
+            map.insert(id.to_string(), StepPlacement::default());
+        }
+    }
+    for view in placement.get("steps").and_then(Value::as_array).into_iter().flatten() {
+        let Some(step) = view.get("step").and_then(Value::as_str) else { continue };
+        let entry = map.entry(step.to_string()).or_default();
+        entry.node = view.get("node").and_then(Value::as_str).unwrap_or("").to_string();
+        entry.planned = view.get("planned").and_then(Value::as_str).unwrap_or("").to_string();
+        entry.kept = view.get("kept").and_then(Value::as_bool).unwrap_or(false);
+        entry.released = view.get("released").and_then(Value::as_bool).unwrap_or(false);
+        entry.in_place = view
+            .get("inPlace")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
+    }
+    for mv in placement.get("moves").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(step) = mv.get("step").and_then(Value::as_str) {
+            map.entry(step.to_string()).or_default().moves.push(mv.clone());
+        }
+    }
+    for need in placement.get("needs").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(step) = need.get("step").and_then(Value::as_str) {
+            map.entry(step.to_string()).or_default().needs.push(need.clone());
+        }
+    }
+    map
+}
+
 fn run_step(
     store: &Shared,
     step: &Value,
@@ -719,6 +813,7 @@ fn run_step(
     run_id: &str,
     nodes: &[String],
     produced: &std::collections::HashMap<String, Map<String, Value>>,
+    places: &std::collections::HashMap<String, StepPlacement>,
 ) -> StepOutcome {
     let step_id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let card_id = step.get("cardId").and_then(Value::as_str).unwrap_or("").to_string();
@@ -745,7 +840,90 @@ fn run_step(
         };
     };
     let version = card.get("version").and_then(Value::as_str).unwrap_or("").to_string();
-    let node = node_of(&card);
+    let planned_node = node_of(&card);
+    let placement = places.get(&step_id).cloned().unwrap_or_default();
+    let node = if placement.node.is_empty() { planned_node } else { placement.node.clone() };
+    // A fallback step can have a movement need the preflight deliberately did
+    // not check (it was standby). When it is actually used, it stops here.
+    let blocked: Vec<Value> = placement
+        .needs
+        .iter()
+        .filter(|n| n.get("kind").and_then(Value::as_str) == Some("data"))
+        .cloned()
+        .collect();
+    if !blocked.is_empty() {
+        let movement_checks: Vec<Value> = blocked
+            .iter()
+            .map(|n| {
+                let name = n.get("name").or_else(|| n.get("label")).or_else(|| n.get("cardId")).and_then(Value::as_str).unwrap_or("data");
+                let policy = n.get("policy").and_then(Value::as_str).unwrap_or("");
+                let from = n.get("from").and_then(Value::as_str).unwrap_or("?");
+                let to = n.get("to").and_then(Value::as_str).unwrap_or("?");
+                let why = n.get("why").and_then(Value::as_str).unwrap_or("");
+                json!({
+                    "name": "movement", "ok": false,
+                    "detail": format!("{name} ({}): {from} → {to} — {why}", if policy == "stay" { "stays on its node" } else { "needs its owner's approval to move" }),
+                })
+            })
+            .collect();
+        return StepOutcome {
+            evidence: json!({
+                "stepId": step_id, "cardId": card_id, "version": version, "nodeId": "geoharness",
+                "status": "failed", "startedAt": started, "finishedAt": now(),
+                "checks": movement_checks, "outputs": {}, "assumptions": [], "simulated": false,
+                "movement": { "needs": blocked },
+                "error": format!("nothing was moved and nothing ran: {}", crate::movement::explain_needs(&blocked)),
+            }),
+            ok: false,
+            ports: Map::new(),
+        };
+    }
+
+    // What placement decided, for the evidence: where it ran, what moved and why.
+    let mut movement_evidence = Map::new();
+    if !placement.node.is_empty() && placement.node != placement.planned {
+        movement_evidence.insert("planned".into(), json!(placement.planned));
+        let names: Vec<String> = placement
+            .in_place
+            .iter()
+            .filter_map(|id| card_by_id(store, id))
+            .filter_map(|c| c.pointer("/discoverable/name/en").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        checks.push(json!({
+            "name": "movement.placed", "ok": true,
+            "detail": format!(
+                "ran on {node} instead of {}: {} does not leave its node, so the operator came to the data",
+                placement.planned,
+                if names.is_empty() { "its restricted input".to_string() } else { names.join(", ") }
+            ),
+        }));
+    }
+    if !placement.moves.is_empty() {
+        let mut moves: Vec<Value> = Vec::new();
+        for mv in &placement.moves {
+            if mv.get("basis").and_then(Value::as_str) == Some("grant") {
+                checks.push(json!({
+                    "name": "movement.granted", "ok": true,
+                    "detail": format!(
+                        "{}: {} → {}, approved ({})",
+                        mv.get("label").or_else(|| mv.get("what")).and_then(Value::as_str).unwrap_or("data"),
+                        mv.get("from").and_then(Value::as_str).unwrap_or("?"),
+                        mv.get("to").and_then(Value::as_str).unwrap_or("?"),
+                        mv.get("grant").and_then(Value::as_str).unwrap_or("?")
+                    ),
+                }));
+            }
+            let mut clean = mv.clone();
+            if let Some(obj) = clean.as_object_mut() {
+                obj.remove("step");
+            }
+            moves.push(clean);
+        }
+        movement_evidence.insert("moves".into(), Value::Array(moves));
+    }
+    if !placement.in_place.is_empty() {
+        movement_evidence.insert("inPlace".into(), json!(placement.in_place));
+    }
 
     // Every declared input must resolve before the card is called.
     let mut missing: Vec<String> = Vec::new();
@@ -760,6 +938,16 @@ fn run_step(
                         .cloned();
                     match got {
                         Some(value) => {
+                            if let Some(kept) = value.get("keptOn").and_then(Value::as_str) {
+                                if kept != node {
+                                    checks.push(json!({
+                                        "name": "inputs:kept", "ok": false,
+                                        "detail": format!("{name} is kept on {kept}, and this step runs on {node}"),
+                                    }));
+                                    missing.push(name.clone());
+                                    continue;
+                                }
+                            }
                             resolved.insert(name.clone(), value);
                         }
                         None => missing.push(name.clone()),
@@ -804,13 +992,41 @@ fn run_step(
                         Some(referenced)
                             if referenced.get("type").and_then(Value::as_str) == Some("data") =>
                         {
-                            match read_data_card(&referenced, task, &mut checks, run_id, pinned.as_deref()) {
-                                Ok(mut artifact) => {
+                            let read_here = placement.in_place.iter().any(|card| card == &id);
+                            let workspace_resource = read_here
+                                .then(|| referenced.pointer("/extensions/workspace/resource").and_then(Value::as_str))
+                                .flatten();
+                            if read_here && node.starts_with("local-") {
+                                if let Some(resource) = workspace_resource {
+                                    let kind = referenced
+                                        .pointer("/invocable/outputs/0/kind")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("vector");
+                                    let label = referenced
+                                        .pointer("/discoverable/name/en")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(&id);
+                                    let mut artifact = json!({
+                                        "local": resource, "card": id, "kind": kind, "keptOn": node,
+                                        "summary": format!("{label} (read in place on {node})"),
+                                    });
                                     annotate_card_value(&referenced, &mut artifact);
-                                    checks.extend(input_plausibility_checks(&referenced, &artifact));
                                     resolved.insert(name.clone(), artifact);
+                                } else {
+                                    missing.push(name.clone());
                                 }
-                                Err(_) => missing.push(name.clone()),
+                            } else {
+                                let keep_on = read_here.then_some(node.as_str());
+                                match read_data_card(&referenced, task, &mut checks, run_id, pinned.as_deref(), keep_on) {
+                                    Ok(mut artifact) => {
+                                        annotate_card_value(&referenced, &mut artifact);
+                                        if !read_here {
+                                            checks.extend(input_plausibility_checks(&referenced, &artifact));
+                                        }
+                                        resolved.insert(name.clone(), artifact);
+                                    }
+                                    Err(_) => missing.push(name.clone()),
+                                }
                             }
                         }
                         Some(_) => {
@@ -986,7 +1202,7 @@ fn run_step(
     }
     // A data card is a `layer.get`: the node resolves the card to its own layer
     // and gets the request area with it. Operators take the wired inputs.
-    let payload = if card.get("type").and_then(Value::as_str) == Some("data") {
+    let mut payload = if card.get("type").and_then(Value::as_str) == Some("data") {
         let mut call = serde_json::Map::new();
         call.insert("skill".into(), json!(skill));
         call.insert("geocards".into(), json!([crate::node::sdk_id(&card_id)]));
@@ -1025,6 +1241,18 @@ fn run_step(
             "params": Value::Object(skill_params),
         })
     };
+    if card.get("type").and_then(Value::as_str) != Some("data") {
+        if placement.released {
+            if let Some(params) = payload.get_mut("params").and_then(Value::as_object_mut) {
+                params.insert("_release".into(), json!(true));
+            }
+        }
+        if placement.kept {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("keep".into(), json!(true));
+            }
+        }
+    }
     let call = node_call_with_retry(&node_config, payload, Some(&card), &mut checks);
     checks.push(json!({
         "name": "execute",
@@ -1044,20 +1272,36 @@ fn run_step(
         };
     }
     let mut ports = node_outputs(&call.result);
-    let out_dest = runs_root().join(run_id).join(&step_id);
-    match bring_back_ports(&mut ports, &node_config, &out_dest) {
-        Ok(trailer) => checks.extend(trailer),
-        Err(error) => {
-            return StepOutcome {
-                evidence: json!({
-                    "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
-                    "status": "failed", "startedAt": started, "finishedAt": now(),
-                    "checks": checks, "outputs": {},
-                    "error": format!("bringing the result back from {node} failed: {error}"),
-                }),
-                ok: false,
-                ports: Map::new(),
-            };
+    let node_kept = result_held(&call.result);
+    let kept = placement.kept || node_kept;
+    if kept {
+        // The node keeps these files; only the path/reference comes through.
+        for value in ports.values_mut() {
+            *value = kept_value(value, &node);
+        }
+        if placement.kept && !node_kept {
+            checks.push(json!({
+                "name": "movement.kept", "ok": true,
+                "detail": format!("the output is restricted data in another shape: left on {node}, not fetched"),
+            }));
+        }
+        movement_evidence.insert("kept".into(), json!(true));
+    } else {
+        let out_dest = runs_root().join(run_id).join(&step_id);
+        match bring_back_ports(&mut ports, &node_config, &out_dest) {
+            Ok(trailer) => checks.extend(trailer),
+            Err(error) => {
+                return StepOutcome {
+                    evidence: json!({
+                        "stepId": step_id, "cardId": card_id, "version": version, "nodeId": node,
+                        "status": "failed", "startedAt": started, "finishedAt": now(),
+                        "checks": checks, "outputs": {},
+                        "error": format!("bringing the result back from {node} failed: {error}"),
+                    }),
+                    ok: false,
+                    ports: Map::new(),
+                };
+            }
         }
     }
     annotate_outputs(&card, &mut ports, &resolved);
@@ -1067,8 +1311,24 @@ fn run_step(
         .filter(|c| c.get("ok").and_then(Value::as_bool) == Some(false))
         .collect();
     checks.extend(node_checks.clone());
-    checks.extend(plausibility_checks(&card, &ports));
-    let evidence_outputs = if ports.is_empty() {
+    if !kept {
+        checks.extend(plausibility_checks(&card, &ports));
+    }
+    let evidence_outputs = if kept {
+        let mut withheld = Map::new();
+        for (port, value) in &ports {
+            let summary = value.get("summary").and_then(Value::as_str).unwrap_or(port);
+            withheld.insert(
+                port.clone(),
+                json!({
+                    "uri": format!("geonode://{node}/runs/{run_id}/{step_id}/{port}"),
+                    "summary": format!("{summary} — kept on {node}"),
+                    "keptOn": node,
+                }),
+            );
+        }
+        withheld
+    } else if ports.is_empty() {
         let mut raw = Map::new();
         raw.insert("result".to_string(), call.result.clone());
         raw
@@ -1084,6 +1344,9 @@ fn run_step(
         "status": if ok { "ok" } else { "failed" }, "startedAt": started, "finishedAt": now(),
         "checks": checks, "outputs": evidence_outputs,
     });
+    if !movement_evidence.is_empty() {
+        evidence["movement"] = Value::Object(movement_evidence);
+    }
     if !ok {
         evidence["error"] = json!(failed_checks
             .iter()
@@ -1634,6 +1897,7 @@ fn run_steps_parallel(
     steps: Vec<Value>,
     produced: std::collections::HashMap<String, Map<String, Value>>,
     workers: usize,
+    places: std::sync::Arc<std::collections::HashMap<String, StepPlacement>>,
 ) -> (std::collections::HashMap<String, StepOutcome>, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1655,6 +1919,7 @@ fn run_steps_parallel(
             let run_id = run_id.clone();
             let nodes = nodes.clone();
             let produced = produced.clone();
+            let places = places.clone();
             scope.spawn(move || loop {
                 let next = {
                     let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -1664,7 +1929,7 @@ fn run_steps_parallel(
                 let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                 let now = active.fetch_add(1, Ordering::Relaxed) + 1;
                 peak.fetch_max(now, Ordering::Relaxed);
-                let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced);
+                let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced, places.as_ref());
                 active.fetch_sub(1, Ordering::Relaxed);
                 results.lock().unwrap_or_else(|e| e.into_inner()).push((id, outcome));
             });
@@ -1754,6 +2019,7 @@ fn run_needed_steps(
     executed: &mut std::collections::HashSet<String>,
     evidence: &mut Vec<Value>,
     parallel: usize,
+    places: std::sync::Arc<std::collections::HashMap<String, StepPlacement>>,
 ) -> usize {
     use std::collections::{HashMap, HashSet};
     let pending: Vec<String> = ordered
@@ -1803,12 +2069,13 @@ fn run_needed_steps(
                 steps,
                 produced.clone(),
                 parallel,
+                places.clone(),
             )
         } else {
             let mut outcomes = HashMap::new();
             for step in steps {
                 let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, produced));
+                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, produced, places.as_ref()));
             }
             (outcomes, 1)
         };
@@ -1878,6 +2145,7 @@ fn run_wave_plan(
     rank: &mut std::collections::HashMap<String, f64>,
     parallel: usize,
     workspace_allowed: bool,
+    places: std::sync::Arc<std::collections::HashMap<String, StepPlacement>>,
 ) -> Option<(Vec<Value>, bool, usize, std::collections::HashSet<String>)> {
     // A workspace-private card whose loan was not verified stays on the guarded
     // sequential path, where its step can carry the specific refusal evidence.
@@ -1955,12 +2223,13 @@ fn run_wave_plan(
                 steps,
                 produced.clone(),
                 parallel,
+                places.clone(),
             )
         } else {
             let mut outcomes = std::collections::HashMap::new();
             for step in steps {
                 let id = step.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, &produced));
+                outcomes.insert(id, run_step(store, &step, task, run_id, nodes, &produced, places.as_ref()));
             }
             (outcomes, 1)
         };
@@ -1990,6 +2259,7 @@ fn run_wave_plan(
                             &mut executed,
                             &mut evidence,
                             parallel,
+                            places.clone(),
                         );
                         parallel_peak = parallel_peak.max(chain_peak);
                         if produced.contains_key(&use_id) {
@@ -2025,7 +2295,7 @@ fn run_wave_plan(
                     }
                     let mut alt_step = alt_base;
                     alt_step["id"] = json!(alt_id);
-                    let alt_outcome = run_step(store, &alt_step, task, run_id, nodes, &produced);
+                    let alt_outcome = run_step(store, &alt_step, task, run_id, nodes, &produced, places.as_ref());
                     rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
                     if alt_outcome.ok {
                         produced.insert(alt_id.clone(), alt_outcome.ports.clone());
@@ -2069,6 +2339,7 @@ fn prefetch_root_steps(
     nodes: Vec<String>,
     steps: Vec<Value>,
     workers: usize,
+    places: std::sync::Arc<std::collections::HashMap<String, StepPlacement>>,
 ) -> (std::collections::HashMap<String, StepOutcome>, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2089,6 +2360,7 @@ fn prefetch_root_steps(
             let task = task.clone();
             let run_id = run_id.clone();
             let nodes = nodes.clone();
+            let places = places.clone();
             scope.spawn(move || {
                 loop {
                     let next = {
@@ -2103,7 +2375,7 @@ fn prefetch_root_steps(
                     // results map; an empty map keeps this independent of order.
                     let produced: std::collections::HashMap<String, Map<String, Value>> =
                         std::collections::HashMap::new();
-                    let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced);
+                    let outcome = run_step(&store, &step, &task, &run_id, &nodes, &produced, places.as_ref());
                     active.fetch_sub(1, Ordering::Relaxed);
                     results.lock().unwrap_or_else(|e| e.into_inner()).push((id, outcome));
                 }
@@ -2123,6 +2395,161 @@ fn prefetch_root_steps(
 }
 
 /// `executePlan()`: run every step, then record the run.
+/// Save a run together with its plan and task, as the end of an execution and a
+/// movement preflight refusal both do. Each is inserted once.
+fn save_run_records(store: &Shared, plan: &Value, task: &Value, run: &Value) -> Result<(), String> {
+    let mut state = store.lock();
+    if !state
+        .extra
+        .get("runs")
+        .and_then(Value::as_array)
+        .map(|runs| runs.iter().any(|r| r.get("id") == run.get("id")))
+        .unwrap_or(false)
+    {
+        state
+            .extra
+            .entry("runs".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("runs is an array")
+            .push(run.clone());
+    }
+    if !state
+        .extra
+        .get("plans")
+        .and_then(Value::as_array)
+        .map(|plans| plans.iter().any(|p| p.get("id") == plan.get("id")))
+        .unwrap_or(false)
+    {
+        state
+            .extra
+            .entry("plans".to_string())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .expect("plans is an array")
+            .push(plan.clone());
+    }
+    let tasks = state
+        .extra
+        .entry("tasks".to_string())
+        .or_insert_with(|| json!([]));
+    if !tasks
+        .as_array()
+        .map(|list| list.iter().any(|t| t.get("id") == task.get("id")))
+        .unwrap_or(false)
+    {
+        tasks.as_array_mut().expect("tasks is an array").push(task.clone());
+    }
+    store.save(&state).map_err(|e| e.to_string())
+}
+
+/// A movement preflight that needs data to cross a boundary no policy allows:
+/// nothing runs and the evidence says which data step stopped it.
+#[allow(clippy::too_many_arguments)]
+fn movement_failure(
+    store: &Shared,
+    plan: &Value,
+    task: &Value,
+    user: &gh_core::User,
+    project: &gh_core::Project,
+    session: Option<&str>,
+    run_id: &str,
+    started: &str,
+    began: std::time::Instant,
+    ordered: &[String],
+    steps: &[Value],
+    standby: &std::collections::HashSet<String>,
+    needs: &[Value],
+) -> Result<Value, String> {
+    let mut blocked: Vec<Value> = Vec::new();
+    for need in needs {
+        if need.get("kind").and_then(Value::as_str) != Some("data") {
+            continue;
+        }
+        let step = need.get("step").and_then(Value::as_str).unwrap_or("");
+        if standby.contains(step) {
+            continue;
+        }
+        blocked.push(need.clone());
+    }
+    if blocked.is_empty() {
+        return Err("movement preflight called without a blocking need".into());
+    }
+    let mut evidence: Vec<Value> = Vec::new();
+    for step in ordered {
+        let mine: Vec<Value> = blocked
+            .iter()
+            .filter(|n| n.get("step").and_then(Value::as_str) == Some(step.as_str()))
+            .cloned()
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let card_id = steps
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(step.as_str()))
+            .and_then(|s| s.get("cardId"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let checks: Vec<Value> = mine
+            .iter()
+            .map(|n| {
+                let name = n
+                    .get("name")
+                    .or_else(|| n.get("label"))
+                    .or_else(|| n.get("cardId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("data");
+                let policy = n.get("policy").and_then(Value::as_str).unwrap_or("");
+                let from = n.get("from").and_then(Value::as_str).unwrap_or("?");
+                let to = n.get("to").and_then(Value::as_str).unwrap_or("?");
+                let why = n.get("why").and_then(Value::as_str).unwrap_or("");
+                json!({
+                    "name": "movement",
+                    "ok": false,
+                    "detail": format!(
+                        "{name} ({}): {from} → {to} — {why}",
+                        if policy == "stay" { "stays on its node" } else { "needs its owner's approval to move" }
+                    ),
+                })
+            })
+            .collect();
+        evidence.push(json!({
+            "stepId": step,
+            "cardId": card_id,
+            "version": "",
+            "nodeId": "geoharness",
+            "status": "failed",
+            "startedAt": started,
+            "finishedAt": gh_core::now_iso(),
+            "checks": checks,
+            "outputs": {},
+            "assumptions": [],
+            "simulated": false,
+            "movement": { "needs": mine },
+            "error": format!("nothing was moved and nothing ran: {}", crate::movement::explain_needs(&mine)),
+        }));
+    }
+    let wall_ms = began.elapsed().as_millis() as u64;
+    let run = json!({
+        "id": run_id,
+        "taskId": task.get("id"),
+        "planId": plan.get("id"),
+        "status": "failed",
+        "evidence": evidence,
+        "acceptance": {},
+        "failure": "missing_resource",
+        "timing": { "wallMs": wall_ms, "workMs": wall_ms, "criticalPath": ordered, "criticalMs": wall_ms, "parallel": 1 },
+        "userId": user.id,
+        "projectId": project.id,
+        "sessionId": session,
+        "createdAt": started,
+        "finishedAt": gh_core::now_iso(),
+    });
+    save_run_records(store, plan, task, &run)?;
+    Ok(run)
+}
+
 pub fn execute_plan(
     store: &Shared,
     plan: &Value,
@@ -2195,6 +2622,23 @@ pub fn execute_plan(
         .clamp(1, 32);
     let mut parallel_peak = 1usize;
     let workspace_allowed = all_workspaces_usable(store, &by_id, &ordered, user);
+    // Movement preflight: every active step is placed against the expanded run
+    // graph (the same step set the reference server checks). If an active step
+    // needs restricted data across a boundary with no grant, nothing runs. A
+    // pass records the approvals the placement relied on, spending a `once`.
+    let placement = crate::movement::check(store, &json!({ "steps": steps.clone() }), Some(project.id.as_str()), user);
+    if let Some(needs) = placement.get("needs").and_then(Value::as_array) {
+        if needs.iter().any(|n| {
+            n.get("kind").and_then(Value::as_str) == Some("data")
+                && !standby.contains(n.get("step").and_then(Value::as_str).unwrap_or(""))
+        }) {
+            return movement_failure(
+                store, plan, task, user, project, session, &run_id, &started, began, &ordered, &steps, &standby, needs,
+            );
+        }
+    }
+    crate::movement::commit(store, &placement, &run_id)?;
+    let places = std::sync::Arc::new(placements_from_check(&steps, &placement));
     let wave = run_wave_plan(
         store,
         task,
@@ -2210,6 +2654,7 @@ pub fn execute_plan(
         &mut rank,
         parallel,
         workspace_allowed,
+        places.clone(),
     );
     if let Some((wave_evidence, wave_failed, wave_peak, wave_executed)) = wave {
         evidence = wave_evidence;
@@ -2255,6 +2700,7 @@ pub fn execute_plan(
             nodes.clone(),
             root_steps,
             parallel,
+            places.clone(),
         )
     } else {
         (std::collections::HashMap::new(), 1)
@@ -2302,7 +2748,7 @@ pub fn execute_plan(
         }
         let mut outcome = prefetched
             .remove(id)
-            .unwrap_or_else(|| run_step(store, step, task, &run_id, &nodes, &produced));
+            .unwrap_or_else(|| run_step(store, step, task, &run_id, &nodes, &produced, places.as_ref()));
         let mut replaced_by: Option<String> = None;
         if let Some(f) = fallbacks.get(id) {
             if fallback_is_due(f, &outcome) {
@@ -2324,6 +2770,7 @@ pub fn execute_plan(
                         &mut executed,
                         &mut evidence,
                         parallel,
+                        places.clone(),
                     );
                     parallel_peak = parallel_peak.max(chain_peak);
                     if produced.contains_key(&use_id) {
@@ -2356,7 +2803,7 @@ pub fn execute_plan(
                 }
                 let mut alt_step = alt_base;
                 alt_step["id"] = json!(alt_id);
-                let alt_outcome = run_step(store, &alt_step, task, &run_id, &nodes, &produced);
+                let alt_outcome = run_step(store, &alt_step, task, &run_id, &nodes, &produced, places.as_ref());
                 rank.insert(alt_id.clone(), rank.get(id).copied().unwrap_or(0.0) + 0.5);
                 if alt_outcome.ok {
                     produced.insert(alt_id.clone(), alt_outcome.ports.clone());
@@ -2445,49 +2892,7 @@ pub fn execute_plan(
         "finishedAt": now(),
     });
 
-    let mut state = store.lock();
-    if !state
-        .extra
-        .get("runs")
-        .and_then(Value::as_array)
-        .map(|runs| runs.iter().any(|r| r.get("id") == run.get("id")))
-        .unwrap_or(false)
-    {
-        state
-            .extra
-            .entry("runs".to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .expect("runs is an array")
-            .push(run.clone());
-    }
-    if !state
-        .extra
-        .get("plans")
-        .and_then(Value::as_array)
-        .map(|plans| plans.iter().any(|p| p.get("id") == plan.get("id")))
-        .unwrap_or(false)
-    {
-        state
-            .extra
-            .entry("plans".to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .expect("plans is an array")
-            .push(plan.clone());
-    }
-    let tasks = state
-        .extra
-        .entry("tasks".to_string())
-        .or_insert_with(|| json!([]));
-    if !tasks
-        .as_array()
-        .map(|list| list.iter().any(|t| t.get("id") == task.get("id")))
-        .unwrap_or(false)
-    {
-        tasks.as_array_mut().expect("tasks is an array").push(task.clone());
-    }
-    store.save(&state).map_err(|e| e.to_string())?;
+    save_run_records(store, plan, task, &run)?;
     Ok(run)
 }
 
