@@ -22,13 +22,14 @@ is fixed; automatic execution spot checks pass. Phase-2 added model-first readin
 phase-3 added the model-first follow-up/query/retrieval/clarify/view-only branches and level scheduling of
 triggered fallback chains; phase-4 adds rules-only question/search routing when no model is configured,
 model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
-artifact downloads under a per-read timeout. `cargo test --workspace` is 338 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations and
+discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. `cargo test
+--workspace` is 346 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
-HTTP handler. The phase-5 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
-execution 29/29, acceptance 29/29** (§7). The phase-4 build had first reached 27/29 because slow GGPG artifact
-transfers hit the old whole-body download timeout; streaming downloads fixed that path. Remaining
-planner/runtime gaps: rules-only routing after a configured model fails, and the thinner answer content
-relative to the TypeScript answer. Plans with workspace-private cards or cyclic fallback graphs use the guarded sequential path. The
+HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
+execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. Remaining
+planner/runtime gaps: the answer's lexical GeoKG retrieval, resource-directory hits, GeoKG geo-entity mentions
+and live peer-knowledge refresh; unauthorized workspace-private steps remain on the guarded refusal path. The
 local raster adapter and the other delivery gaps in §5 remain. The TypeScript reference (`npm run dev:ts`)
 remains the comparison target while those are closed.
 
@@ -52,7 +53,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **338 passing** (60 gh-core, 132 gh-api lib, 133 gh-api HTTP, 4+7+2 in the other suites).
+- `cargo test --workspace`: **346 passing** (60 gh-core, 136 gh-api lib, 137 gh-api HTTP, 4+7+2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -131,12 +132,12 @@ data, not committed); record them with the environment.
    node checks/partial coverage and automatic acceptance, long-polls node jobs, replans a failed step with
    another public source, runs the plan's ready levels and triggered fallback closures concurrently, streams remote
    artifact downloads under per-read timeouts and retries them, and keeps independent-root prefetch for guarded paths. The phase-5 full
-   `--run` completed at **29/29 execution and 29/29 acceptance**. The phase-4 parser features remain; remote
-   artifact downloads now stream through a per-read timeout and retry, which resolved the phase-4 transfer
-   timeouts. Remaining: rules-only routing after a configured model fails, the thinner answer content
-   relative to TypeScript (no GeoKG citations or discovery leads), and the chain planner's specialised
-   shapes; plans with workspace-private cards or cyclic fallback dependency graphs still use the guarded
-   sequential path.
+   `--run` completed at **29/29 execution and 29/29 acceptance**. Phase-6 adds model-failure question
+   fallback, GeoKG case/paper citations and discovery leads in answers, authorized workspace-private
+   concurrency, and fallback-cycle validation. Remaining: lexical answer retrieval instead of the TS
+   graph's multi-hop activation, resource-directory hits, GeoKG geo-entity mentions, live peer-knowledge
+   refresh, and the chain planner's specialised shapes. Unauthorized workspace-private steps remain on the
+   guarded refusal path.
 2. Local adapter reads GeoJSON (WGS84) only; raster uploads/results are still refused.
 3. Guest nodes are in memory (the connector re-registers them).
 4. Placement approximations: a `once` grant's use is not recorded by the checklist; a node's restricted
@@ -251,7 +252,7 @@ Execution spot checks on the final build (`bench --run`): `wuhan-followup`, `yun
   other districts ADM2, Chinese districts ADM3 and China's missing ADM2 prefecture boundary falls back to
   ADM3. Previously every grouped question was ADM3, so a Kenya county question produced 2127 zones and took
   ~16 minutes per zonal step. Level-1 uses the available `ggpg.ne-admin1` layer (there is no `gb-adm1`).
-- `cargo test --workspace`: **312 passing at that point** (now 338; 60 + 132 + 133 + 4 + 7 + 2). Tests cover loop expansion,
+- `cargo test --workspace`: **312 passing at that point** (now 346; 60 + 136 + 137 + 4 + 7 + 2). Tests cover loop expansion,
   `@each` refusal outside loops, standby selection, acceptance, retry classification, partial coverage,
   zone-level inference and the async job shapes.
 - Node calls now respect `card.invocable.timeoutS` (600 s default, as in the TypeScript client) and retry
@@ -297,10 +298,26 @@ and the full 30-case `--run` completed **discovery 30/30, composability 30/30, e
 29/29** (rows `docs/evidence/bench-rust-2026-12-19-run-phase5.json`, narrative
 `docs/evidence/2026-12-19-phase5.md`). `cargo test --workspace` is still 338 passing.
 
+The phase-6 build adds model-failure question routing, GeoKG case/paper citations and discovery leads in
+answers, authorized workspace-private concurrency and fallback-cycle validation. Model calls that fail (or do
+not settle on a task) now fall through to the rules intent check; the answer is rules-only and reports
+`llmError`, with no second model call. Answers load peer case studies from `data/cache/*-knowledge.json` and
+the embedded curated GIS knowledge; a lexical retrieval renders the same `answer.kg` shape
+(`case:…`, `gis:…`, `cand:…`), grounds the LLM prompt and adds case examples as follow-ups. Authorized
+workspace-private steps use the wave scheduler; an unverified loan remains on the guarded path for per-step
+refusal evidence. The validator now rejects fallback wiring that depends on the step it replaces or is read by
+consumers. `cargo test --workspace` is 346 passing. Its plan-only run is 30/30 and its full `--run` completed
+**discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (rows
+`docs/evidence/bench-rust-2026-12-19-run-phase6.json`, plan-only
+`docs/evidence/bench-rust-2026-12-19-plan-phase6.json`, narrative `docs/evidence/2026-12-19-phase6.md`). One
+limitation is deliberate: the Rust answer's KG retrieval is lexical (not the TS graph activation), reads cached
+peer knowledge, and does not yet include open-source resource hits or GeoKG geo-entity mentions.
+
 ## 8. Residual work before external production
 
-1. Close the remaining interpreter/answer gaps: rules-only routing after a configured model fails, and
-   the thinner answer content relative to TypeScript (no GeoKG citations or discovery leads).
+1. Close the remaining answer-rendering gaps: lexical GeoKG retrieval (instead of graph activation),
+   open-source resource hits, GeoKG geo-entity mentions, and live peer-knowledge refresh from
+   `catalog.knowledge`.
 2. Close the adapter/board/guest/placement gaps or explicitly narrow the product scope.
 3. Add integration tests for registry submission/review, quotas and store migration.
 4. Re-run the full benchmark with `--run` after any further planner/runtime change; the current final build
