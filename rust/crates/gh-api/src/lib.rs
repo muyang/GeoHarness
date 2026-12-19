@@ -58,6 +58,7 @@ pub mod publish_result;
 pub mod guests;
 pub mod local_adapter;
 pub mod movement;
+pub mod raster;
 pub mod report;
 pub mod uploads;
 pub mod workflows;
@@ -117,7 +118,10 @@ pub fn app(store: Shared) -> Router {
         .route("/api/projects/{id}/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/projects/{id}/settings", get(get_project_settings).put(put_project_settings))
         .route("/api/workflows", post(create_workflow))
-        .route("/api/uploads", post(upload_data))
+        .route(
+            "/api/uploads",
+            post(upload_data).layer(axum::extract::DefaultBodyLimit::max(45 * 1024 * 1024)),
+        )
         .route("/api/me/usage", get(my_usage))
         .route("/api/runs/{id}/manifest", get(run_manifest))
         .route("/api/runs/{id}/report", get(run_report))

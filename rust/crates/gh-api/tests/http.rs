@@ -4371,6 +4371,131 @@ async fn a_plan_is_checked_for_what_would_move_before_it_runs() {
 }
 
 #[tokio::test]
+async fn a_raster_upload_is_georeferenced_and_read_by_the_local_adapter() {
+    use base64::Engine as _;
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+
+    let (status, _, made) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "Nairobi DEM", "semantic": "facility.hospital", "filename": "dem.tif",
+            "encoding": "base64", "content": encode(include_bytes!("fixtures/dem_wgs84.tif"))
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["card"]["invocable"]["outputs"][0]["kind"], "raster", "{made}");
+    assert_eq!(made["card"]["invocable"]["outputs"][0]["crs"], "EPSG:4326", "{made}");
+    assert!(made["checks"][0].as_str().unwrap().contains("GeoTIFF 4×3"), "{made}");
+    assert_eq!(made["card"]["discoverable"]["coverage"]["bbox"], serde_json::json!([36.8, -1.3, 36.84, -1.27]), "{made}");
+
+    // A projected raster's coverage is expressed in WGS84 for the plan/area gate,
+    // while its port keeps the raster's own CRS.
+    let (status, _, projected) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "Nairobi DEM 3857", "semantic": "facility.hospital", "filename": "dem3857.tif",
+            "encoding": "base64", "content": encode(include_bytes!("fixtures/dem_3857.tif"))
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{projected}");
+    assert_eq!(projected["card"]["invocable"]["outputs"][0]["crs"], "EPSG:3857", "{projected}");
+    let box3857 = projected["card"]["discoverable"]["coverage"]["bbox"].as_array().unwrap();
+    let expected = [36.8, -1.3, 36.84, -1.27];
+    for (i, value) in box3857.iter().enumerate() {
+        assert!((value.as_f64().unwrap() - expected[i]).abs() < 0.001, "{projected}");
+    }
+
+    let (status, _, bad) = send(
+        &f.app,
+        with_cookie("POST", "/api/uploads", &cookie, Some(serde_json::json!({
+            "name": "Not a raster", "semantic": "facility.hospital", "filename": "not.tif",
+            "encoding": "base64", "content": encode(b"this is not a GeoTIFF")
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let card_id = made["card"]["id"].as_str().unwrap().to_string();
+    let task = serde_json::json!({
+        "id": "t_raster", "utterance": "read the raster in the west",
+        "goal": { "value": "sandbox", "status": "explicit", "source": "user", "blocking": false },
+        "area": { "value": { "name": "West", "bbox": [36.8, -1.3, 36.82, -1.28] }, "status": "explicit", "source": "map", "blocking": false },
+        "time": { "value": null, "status": "assumption", "blocking": false },
+        "outputs": { "value": [], "status": "missing", "blocking": false },
+        "acceptance": []
+    });
+    let plan = serde_json::json!({
+        "id": "p_raster", "origin": "manual", "attempt": 1, "assumptions": [],
+        "steps": [{ "id": "s1", "cardId": card_id, "inputs": {}, "params": {} }]
+    });
+    let (status, _, run) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs", &cookie, Some(serde_json::json!({ "plan": plan, "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let step = &run["evidence"][0];
+    assert_eq!(step["nodeId"], "local", "{step}");
+    let raster = &step["outputs"]["raster"];
+    assert_eq!(raster["kind"], "raster", "{step}");
+    assert_eq!(raster["crs"], "EPSG:4326", "{step}");
+    assert!(raster["width"].as_u64().unwrap() < 4, "the read is cropped to the area: {step}");
+    assert!(std::path::Path::new(raster["path"].as_str().unwrap()).is_file(), "{step}");
+    let read = step["checks"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap_or("").starts_with("read:")).unwrap();
+    assert_eq!(read["ok"], true, "{read}");
+    assert!(read["detail"].as_str().unwrap().contains("bbox gated"), "{read}");
+}
+
+#[tokio::test]
+async fn a_raster_result_can_be_published_as_a_local_card() {
+    let (f, store) = fixture_with_shared();
+    let cookie = sign_in(&f.app, "ann").await;
+    let project = a_project(&cookie, &f.app, "Nairobi").await;
+    let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/dem_3857.tif")
+        .to_string_lossy()
+        .to_string();
+    {
+        let mut state = store.lock();
+        state
+            .extra
+            .entry("runs".into())
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "run_raster_pub", "projectId": project, "status": "succeeded",
+                "evidence": [{ "stepId": "s1", "cardId": "gc:data/dem", "status": "ok",
+                    "outputs": { "raster": { "kind": "raster", "path": source } } }]
+            }));
+    }
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/runs/run_raster_pub/publish-result", &cookie, Some(serde_json::json!({
+            "name": "Flood mask", "license": "CC0-1.0", "description": "A raster result"
+        }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let card = &body["card"];
+    assert_eq!(card["invocable"]["outputs"][0]["kind"], "raster", "{body}");
+    assert_eq!(card["invocable"]["outputs"][0]["crs"], "EPSG:3857", "{body}");
+    let uri = card["invocable"]["binding"]["uri"].as_str().unwrap();
+    let file = uri.strip_prefix("result:").expect("a published raster is a local result");
+    assert!(file.ends_with(".tif"), "{body}");
+    let path = gh_api::files::data_dir().join("published").join(file);
+    assert!(path.is_file(), "{body}");
+    let bbox = card["discoverable"]["coverage"]["bbox"].as_array().unwrap();
+    assert!((bbox[0].as_f64().unwrap() - 36.8).abs() < 0.001, "{body}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
 async fn an_uploaded_card_is_read_by_the_local_adapter_and_clipped_to_the_area() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;

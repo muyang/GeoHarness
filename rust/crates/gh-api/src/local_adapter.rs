@@ -2,8 +2,9 @@
 //! and published results). No node holds them, so GeoHarness reads them itself,
 //! clips to the request area, and writes the read under the run.
 //!
-//! It is deliberately narrow: vector files only, WGS84 only, and a read that
-//! matches no feature in the area is a failed read, not an empty success.
+//! It reads vector files in WGS84 and GeoTIFF rasters in their own CRS. A read
+//! that matches no feature or no raster pixels in the area is a failed read,
+//! not an empty success.
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -78,6 +79,86 @@ fn runs_root() -> String {
     })
 }
 
+/// Is this local card a raster (GeoTIFF) rather than vector data?
+pub fn is_raster(card: &Value) -> bool {
+    card.pointer("/invocable/outputs/0/kind").and_then(Value::as_str) == Some("raster")
+        || file_of(card)
+            .and_then(|path| path.extension().and_then(|e| e.to_str()).map(str::to_string))
+            .map(|ext| matches!(ext.to_lowercase().as_str(), "tif" | "tiff" | "geotiff"))
+            .unwrap_or(false)
+}
+
+fn read_raster_card(
+    card: &Value,
+    path: &std::path::Path,
+    bbox: Option<&[f64]>,
+    run_id: &str,
+) -> Result<(Value, Value), String> {
+    let card_id = card.get("id").and_then(Value::as_str).unwrap_or("");
+    let runs = std::path::PathBuf::from(format!("{}/{run_id}/read", runs_root()));
+    std::fs::create_dir_all(&runs).map_err(|error| format!("{card_id}: {error}"))?;
+    let safe: String = card_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .collect();
+    let file = runs.join(format!("{safe}.tif"));
+    let meta = crate::raster::crop(path, &file, bbox)?;
+    let port = card
+        .pointer("/invocable/outputs/0/name")
+        .and_then(Value::as_str)
+        .unwrap_or("raster");
+    let semantic = card.pointer("/invocable/outputs/0/semantic").cloned().unwrap_or(Value::Null);
+    let width = meta.get("width").and_then(Value::as_u64).unwrap_or(0);
+    let height = meta.get("height").and_then(Value::as_u64).unwrap_or(0);
+    let bands = meta.get("bands").and_then(Value::as_u64).unwrap_or(0);
+    let summary = meta
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("raster")
+        .to_string();
+    let published = card
+        .pointer("/invocable/binding/uri")
+        .and_then(Value::as_str)
+        .map(|uri| uri.starts_with("result:"))
+        .unwrap_or(false);
+    let mut artifact = json!({
+        "path": file.to_string_lossy(),
+        "kind": "raster",
+        "crs": meta.get("crs").cloned().unwrap_or(Value::Null),
+        "width": width,
+        "height": height,
+        "bands": bands,
+        "dtype": meta.get("dtype").cloned().unwrap_or(Value::Null),
+        "resolution": meta.get("resolution").cloned().unwrap_or(Value::Null),
+        "bbox": meta.get("bbox").cloned().unwrap_or(Value::Null),
+        "summary": format!("{card_id}: {summary} ({})", if published { "published result" } else { "uploaded" }),
+        "semantic": semantic,
+    });
+    if let Some(nodata) = meta.get("nodata") {
+        if !nodata.is_null() {
+            artifact["nodata"] = nodata.clone();
+        }
+    }
+    let origin = if published {
+        if card.get("status").and_then(Value::as_str) == Some("public") {
+            "published result; reviewed"
+        } else {
+            "published result; not reviewed yet"
+        }
+    } else {
+        "uploaded data, not reviewed"
+    };
+    let check = json!({
+        "name": format!("read:{card_id}"),
+        "ok": width > 0 && height > 0,
+        "detail": format!(
+            "{summary}{} (bbox gated) — {origin}",
+            if bbox.is_some() { ", clipped to the request area" } else { ", full raster" }
+        ),
+    });
+    Ok((json!({ port: artifact }), check))
+}
+
 /// Read the card's file clipped to `bbox`. Returns the artifact the run carries
 /// and the `read:` check explaining it.
 pub fn read(
@@ -91,6 +172,9 @@ pub fn read(
     let Some(path) = file_of(card) else {
         return Err(format!("{card_id} has no local file to read"));
     };
+    if is_raster(card) {
+        return read_raster_card(card, &path, bbox, run_id);
+    }
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("{card_id}: {path:?} cannot be read: {error}"))?;
     let document: Value =

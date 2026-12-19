@@ -156,7 +156,18 @@ export function GapSources({ g, onAcquired }: { g: GapT; onAcquired?: (a: Acquir
   );
 }
 
-/** What the user could upload instead, and the upload itself (GeoJSON, or a CSV of points with lon/lat). */
+/** What the user could upload instead, and the upload itself (GeoJSON, a CSV of points with lon/lat, or a GeoTIFF with a CRS). */
+async function base64Of(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('the file could not be read'));
+    reader.readAsDataURL(file);
+  });
+  const comma = dataUrl.indexOf(',');
+  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+}
+
 export function GapUpload({ g, onUploaded }: { g: GapT; onUploaded?: (cardId: string, name: string) => void }) {
   const { t, pick } = useI18n();
   const [open, setOpen] = useState(false);
@@ -170,8 +181,10 @@ export function GapUpload({ g, onUploaded }: { g: GapT; onUploaded?: (cardId: st
     if (!file) return;
     setBusy(true); setMsg(null);
     try {
-      const content = await file.text();
-      const r = await api<{ card: { id: string }; checks: string[] }>('/uploads', { name: name.trim() || file.name, semantic: g.semantic, filename: file.name, content });
+      const raster = /\.(tiff?|geotiff)$/i.test(file.name);
+      // Rasters travel as base64 bytes; vector files stay UTF-8 text.
+      const content = raster ? await base64Of(file) : await file.text();
+      const r = await api<{ card: { id: string }; checks: string[] }>('/uploads', { name: name.trim() || file.name, semantic: g.semantic, filename: file.name, content, ...(raster ? { encoding: 'base64' } : {}) });
       setMsg({ ok: true, text: r.checks.join('; ') });
       onUploaded?.(r.card.id, name.trim() || file.name);
     } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } finally { setBusy(false); }
@@ -179,10 +192,10 @@ export function GapUpload({ g, onUploaded }: { g: GapT; onUploaded?: (cardId: st
   return (
     <div className="xs stack-s">
       {req && <span className="muted">{t('up.need', { what, sem: g.semantic, form: `${req.kind}${req.geometry ? ` · ${req.geometry}` : ''}`, area: req.area ?? '—', bbox: req.bbox ? req.bbox.map((v) => v.toFixed(2)).join(', ') : '—' })}{req.period ? ` ${t('up.period', { p: req.period })}` : ''}</span>}
-      {req?.kind === 'raster' ? <span className="muted">{t('up.raster')} <a href={href('register')}>{t('nav.register')} →</a></span> : !open ? <button className="btn sm ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setOpen(true)}><Icon name="upload" size={13} />{t('up.button')}</button> : (
+      {!open ? <button className="btn sm ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setOpen(true)}><Icon name="upload" size={13} />{t('up.button')}</button> : (
         <div className="card pad stack-s" style={{ background: 'var(--surface-2, var(--surface))' }}>
           <span className="muted">{t('up.formats')}</span>
-          <input type="file" accept=".geojson,.json,.csv,.txt" onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[a-z]+$/i, '')); }} />
+          <input type="file" accept=".geojson,.json,.csv,.txt,.tif,.tiff,.geotiff" onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); if (f && !name) setName(f.name.replace(/\.[a-z]+$/i, '')); }} />
           <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('up.name')} aria-label={t('up.name')} />
           <div className="row" style={{ gap: 6 }}>
             <button className="btn pri sm" disabled={!file || busy} onClick={send}>{busy ? <Spinner /> : <Icon name="upload" size={13} />}{t('up.send', { what })}</button>
