@@ -3993,6 +3993,22 @@ async fn list_workspaces(
 
 /// `POST /api/projects/{id}/workspaces`: create one. A local one answers with the
 /// command that starts its connector — the only time the token is shown.
+/// Put the connect token and command on a workspace response, matching the
+/// TypeScript server's `{ token, command }` when a local workspace is created.
+fn fill_connect_view(view: &mut Value, store: &Shared, ws: &Value, token: &str) {
+    view["token"] = json!(token);
+    let api_url = "http://127.0.0.1:8787";
+    let name = ws.get("name").and_then(Value::as_str).unwrap_or("workspace");
+    let _ = store;
+    view["command"] = json!(format!(
+        "python geonode/local.py serve ~/GeoHarness/{} --geoharness {} --workspace {} --token {}",
+        workspaces::slug(name),
+        api_url,
+        ws.get("id").and_then(Value::as_str).unwrap_or(""),
+        token
+    ));
+}
+
 async fn create_workspace(
     State(store): State<Shared>,
     headers: HeaderMap,
@@ -4016,15 +4032,9 @@ async fn create_workspace(
     };
     let mut view = json!({ "workspace": workspaces::public(&store, &ws, &user, main.as_deref()) });
     if let Some(token) = token {
-        let api_url = "http://127.0.0.1:8787";
-        let name = ws.get("name").and_then(Value::as_str).unwrap_or("workspace");
-        view["command"] = json!(format!(
-            "python geonode/local.py serve ~/GeoHarness/{} --geoharness {} --workspace {} --token {}",
-            workspaces::slug(name),
-            api_url,
-            ws.get("id").and_then(Value::as_str).unwrap_or(""),
-            token
-        ));
+        // The TypeScript server returns the fresh token beside the command; the
+        // connector scenario (and any client showing its own command) reads it.
+        fill_connect_view(&mut view, &store, &ws, &token);
     }
     Ok(Json(view))
 }
@@ -4037,8 +4047,8 @@ async fn workspace_token(
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
     owned_workspace(&store, &user, &id)?;
-    let (_, command) = workspaces::rotate_token(&store, &id, "http://127.0.0.1:8787")?;
-    Ok(Json(json!({ "command": command })))
+    let (token, command) = workspaces::rotate_token(&store, &id, "http://127.0.0.1:8787")?;
+    Ok(Json(json!({ "token": token, "command": command })))
 }
 
 async fn delete_workspace(

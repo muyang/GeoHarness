@@ -257,7 +257,22 @@ pub fn public(store: &Shared, ws: &Value, viewer: &User, project_main: Option<&s
         view["folder"] = ws.get("folder").cloned().unwrap_or(Value::Null);
         view["host"] = ws.get("host").cloned().unwrap_or(Value::Null);
         view["tokenHint"] = ws.get("tokenHint").cloned().unwrap_or(Value::Null);
-        view["resources"] = ws.get("resources").cloned().unwrap_or(json!([]));
+        // Each file carries its movement policy so the page can show the same
+        // open / ask / stay vocabulary the planner and the node use.
+        let movement = ws.get("movement").and_then(Value::as_object).cloned().unwrap_or_default();
+        let resources: Vec<Value> = ws
+            .get("resources")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut resource| {
+                let id = resource.get("id").and_then(Value::as_str).unwrap_or("");
+                resource["policy"] = json!(movement.get(id).and_then(Value::as_str).unwrap_or("stay"));
+                resource
+            })
+            .collect();
+        view["resources"] = Value::Array(resources);
         view["pending"] = json!(ws.get("outbox").and_then(Value::as_array).map(Vec::len).unwrap_or(0));
         view["synced"] = ws.get("synced").cloned().unwrap_or(json!(0));
     }
@@ -709,8 +724,8 @@ pub fn set_lend(store: &Shared, id: &str, hours: f64) -> Result<Value, ApiError>
 }
 
 pub fn set_movement(store: &Shared, id: &str, resource: &str, policy: &str) -> Result<Value, ApiError> {
-    if !matches!(policy, "stay" | "share" | "move") {
-        return Err(ApiError::bad_request("policy must be stay, share or move"));
+    if !matches!(policy, "open" | "ask" | "stay") {
+        return Err(ApiError::bad_request("policy must be one of open, ask, stay"));
     }
     update(store, id, |map| {
         let mut movement = map

@@ -642,6 +642,27 @@ fn kept_value(value: &Value, node: &str) -> Value {
     }
 }
 
+/// A node output as evidence presents it. Keeps the raw artifact fields the
+/// executor uses, and adds the TypeScript-shaped `uri`, `file`, top-level
+/// `geojson` and `raster` so reports, publishing and the UI see one contract.
+fn evidence_output(value: &Value, node: &str, run_id: &str, step_id: &str, port: &str) -> Value {
+    let mut out = value.as_object().cloned().unwrap_or_default();
+    out.insert(
+        "uri".to_string(),
+        json!(format!("geonode://{node}/runs/{run_id}/{step_id}/{port}")),
+    );
+    if let Some(path) = value.get("path").cloned() {
+        out.entry("file".to_string()).or_insert(path);
+    }
+    if let Some(geojson) = value.pointer("/preview/geojson").cloned() {
+        out.entry("geojson".to_string()).or_insert(geojson);
+    }
+    if let Some(raster) = value.pointer("/preview/raster").cloned() {
+        out.entry("raster".to_string()).or_insert(raster);
+    }
+    strip_internal(&Value::Object(out))
+}
+
 fn bring_back_ports(
     ports: &mut Map<String, Value>,
     node: &crate::node::Node,
@@ -1333,10 +1354,15 @@ fn run_step(
         raw.insert("result".to_string(), call.result.clone());
         raw
     } else {
-        strip_internal(&Value::Object(ports.clone()))
-            .as_object()
-            .cloned()
-            .unwrap_or_default()
+        ports
+            .iter()
+            .map(|(port, value)| {
+                (
+                    port.clone(),
+                    evidence_output(value, &node, run_id, &step_id, port),
+                )
+            })
+            .collect()
     };
     let ok = failed_checks.is_empty();
     let mut evidence = json!({

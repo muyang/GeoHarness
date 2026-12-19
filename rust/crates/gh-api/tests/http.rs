@@ -3303,6 +3303,7 @@ async fn a_lent_computer_shares_its_files_with_the_project() {
     )
     .await;
     let id = body["workspace"]["id"].as_str().unwrap().to_string();
+    assert!(body["token"].as_str().is_some_and(|t| t.starts_with("ghw_")), "{body}");
     let token = body["command"].as_str().unwrap().rsplit("--token ").next().unwrap().trim().to_string();
     let call = |path: &str, payload: Value| {
         let mut request = with_cookie("POST", path, "", Some(payload));
@@ -3317,6 +3318,25 @@ async fn a_lent_computer_shares_its_files_with_the_project() {
         })),
     )
     .await;
+
+    // A file's movement policy travels with the resource the page shows, using
+    // the same open / ask / stay values as cards.
+    let (_, _, listed) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &owner, None)).await;
+    assert_eq!(listed["workspaces"][0]["resources"][0]["policy"], "stay", "{listed}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/workspaces/{id}/movement"), &owner, Some(serde_json::json!({ "resource": "roads", "policy": "ask" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, listed) = send(&f.app, with_cookie("GET", &format!("/api/projects/{project}/workspaces"), &owner, None)).await;
+    assert_eq!(listed["workspaces"][0]["resources"][0]["policy"], "ask", "{listed}");
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("PUT", &format!("/api/workspaces/{id}/movement"), &owner, Some(serde_json::json!({ "resource": "roads", "policy": "share" }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
     // The owner sees the file, and the resource now names its card.
     let (_, _, mine) = send(&f.app, with_cookie("GET", "/api/cards?q=Local%20roads", &owner, None)).await;
@@ -4193,6 +4213,11 @@ async fn a_stay_workspace_is_read_in_place_and_its_result_stays_on_the_node() {
     let out = &evidence["outputs"]["out"];
     assert_eq!(out["keptOn"], "local-ws1", "{evidence}");
     assert!(out.get("path").is_none(), "a kept artifact must not expose a hub path: {evidence}");
+    let run_id = run["id"].as_str().unwrap();
+    let (status, _, report) = send(&f.app, with_cookie("GET", &format!("/api/runs/{run_id}/report?format=json"), &owner, None)).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["report"]["inPlace"][0]["node"], "local-ws1", "{report}");
+    assert!(report["markdown"].as_str().unwrap().contains("Did not move"), "{report}");
     let recorded = calls.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1, "{recorded:?}");
     assert_eq!(recorded[0]["skill"], "compose", "{recorded:?}");
@@ -4595,6 +4620,14 @@ async fn movement_checks_are_read_only_and_a_run_spends_a_once_grant() {
     assert!(listed["grants"].as_array().unwrap().iter().all(|g| g["active"] == false), "{listed}");
     assert!(listed["grants"].as_array().unwrap().iter().all(|g| g["uses"].as_array().unwrap().len() == 1), "{listed}");
     assert!(calls.lock().unwrap().iter().any(|c| c["release"] == true), "the granted release must reach the node");
+    // Evidence carries the TS-shaped file field, and the report explains the
+    // two approved moves with their bases.
+    assert!(run["evidence"][0]["outputs"]["out"]["file"].as_str().is_some(), "{run}");
+    let (status, _, report) = send(&f.app, with_cookie("GET", &format!("/api/runs/{run_id}/report?format=json"), &owner, None)).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let flows = report["report"]["flows"].as_array().unwrap();
+    assert!(flows.iter().any(|f| f["from"] == "gh-compute-01" && f["to"] == "geoharness" && f["basis"].as_array().unwrap().contains(&serde_json::json!("grant"))), "{report}");
+    assert!(flows.iter().all(|f| !f["basis"].as_array().map(Vec::is_empty).unwrap_or(true)), "{report}");
 
     // The exhausted grant no longer allows the next run.
     let calls_before = calls.lock().unwrap().len();
