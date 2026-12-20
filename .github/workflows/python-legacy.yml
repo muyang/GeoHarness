@@ -1,9 +1,18 @@
-name: GeoHarness shared UI
+name: GeoHarness legacy Python
 on:
   push:
+    paths:
+      - 'python-legacy/**'
+      - '.github/workflows/python-legacy.yml'
   pull_request:
+    paths:
+      - 'python-legacy/**'
+      - '.github/workflows/python-legacy.yml'
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: python-legacy
 jobs:
   browser-tests:
     runs-on: ubuntu-latest
@@ -16,6 +25,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
+          cache-dependency-path: python-legacy/package-lock.json
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm test
