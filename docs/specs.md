@@ -128,7 +128,7 @@ Each issue carries a `code` and `params`: the UI localizes them, and the LLM rec
 | GET | `/api/places/:key/shape` | A place's outline (GeoJSON) from the peer that knows it (cached 1 h) |
 | POST | `/api/tasks/parse` | `{utterance, map?, lang?, prev?, history?, lastRunId?, assets?}` → `{task, followUp?, supplemented?, view?, question?, parts?, llmError?}` or `{answer}`. The model reads the message with the conversation (`history`), the previous task and the last run's selection, then the rules build and check the task (`server/planner/interpret.ts`); rules alone without a model. A question or a search returns `answer` `{intent: query\|retrieval, text, by: llm\|rules, places[] (groups with members, source, as_of; districts with parent), cards[], resources[], followUps[], kg?: {cases[], knowledge[], discovered[]}}` and no task (`server/planner/intent.ts`). `supplemented`: the message completed the previous, incomplete task |
 | POST | `/api/diagnose` | `{stage: parse\|plan\|run, message?, runId?, task?, lang?, source?: llm, provider?}` → `{diagnosis: {stage, cause, suggestions[], actions[{label, action}], detail, by: rules\|llm\|none, step?, card?, source?}}`. Why it failed and what to do next (`server/diagnose.ts`); with `runId`, from the run's failed step (project members only); with `source: llm`, a failure of the language model itself (`llmError` from parse: key, quota, model name, network), answered by rules only. Actions: `draw_box {grid?}`, `level {concept}`, `retry`, `open {page}`, `ask {text}` |
-| POST | `/api/plan` | LLM-Modulo loop → plan, attempts, report; `gaps[]` for concepts no card provides, each with `directory[]` (resource directory sources) and `requirement` (what an upload must be); `method` when the goal follows a published case study (`{case, name, summary, caveats, papers[]}`) |
+| POST | `/api/plan` | LLM-Modulo loop → plan, attempts, report; `gaps[]` for concepts no card provides, each with `directory[]` (resource directory sources) and `requirement` (what an upload must be); `method` when the goal follows a published case study (`{case, name, summary, caveats, papers[]}`); Rust also attaches `readiness` (see “Acceptance readiness”) |
 | GET | `/api/resources?concept=&q=` | Resource directory: the nodes' data-list entries (`access: node`, with `node.state`) and curated open sources by GeoKG concept (exact, narrower, broader, related) or keyword |
 | POST | `/api/gaps/acquire` | `{semantic, items[]}` with items `{kind:'node', node, entry}` or `{kind:'url', url, name, semantic}` → `{job}`: get the ticked data (node download first; direct GeoJSON/CSV links fetched, https and public hosts only, ≤ 30 MB) |
 | GET | `/api/gaps/acquire/:id` | Progress of an acquisition: per item `state`, `pct`, and the `card` (and its `semantic`) when ready |
@@ -136,6 +136,7 @@ Each issue carries a `code` and `params`: the UI localizes them, and the LLM rec
 | POST | `/api/uploads` | `{name, semantic, filename, content}` (GeoJSON, or CSV with lon/lat; WGS84; ≤ 30 MB) → a local data card `gc:data/upload.*` and its checks |
 | GET, PUT, DELETE | `/api/favorites`, `/api/favorites/:id` | The user's favourite cards |
 | POST | `/api/plan/validate` | Validate any plan (used live by the canvas) |
+| POST | `/api/plan/review` | Rust: `{task, plan}` → `{readiness, method?}`. Re-runs the acceptance review without generating a plan; used for saved and hand-edited plans |
 | GET | `/api/blob/:token` | A file handed to a GeoNode for one run step (no session; the token is the permission; expires) |
 | POST | `/api/workflows` | Save steps (with their loops and fallbacks) as a workflow card; refs to steps outside the selection become exposed inputs, and the last steps' outputs its outputs |
 | POST | `/api/plan/repair` | Apply the validator's machine fixes |
@@ -185,6 +186,37 @@ JSON-call cards (`extensions['geonexus/json']`) map ports to a peer skill's JSON
 
   The UI words this as "not found among the currently known resources", never "does not exist".
 - **Search bound:** the contract planner stops trying pass-through operators once a direct producer is found, because a pass-through can never be shorter. Rebuilding the chosen chain is not limited by the spent search budget. Large peer catalogues (OGE adds ~100 operators) no longer exhaust the search.
+
+## Acceptance readiness (Rust server)
+
+Every plan is also reviewed before it is presented as acceptance-ready. The review is advisory:
+the contract plan can still be run for exploration, but the workbench shows the verdict, the
+issues and the ways to fill gaps. The response field `readiness` has:
+
+- `verdict`: `ready`, `conditional` or `not_ready`; `counts` of failed, warned and passed points;
+  `keyIssues` with the decisive failures and warnings.
+- `event`: when the task names a hazard and an explicit period of at most a year, the review
+  searches the platform's curated public event-record registry, the visible data catalogue and
+  peer case studies. `status` is `found`, `derived_only`, `not_found` or `not_applicable`;
+  `records` lists public records and data cards; `footprint` separates a validated event extent
+  from a derived one; `sources` lists resource-directory event catalogues. External catalogues
+  are listed, not queried online; an absent record is reported as absent from the platform, not
+  as nonexistent.
+- `method`: `scientific`, `reproducibility`, `economy` and `credibility` criteria, each with a
+  status, summary and findings. It matches the plan's operators, meanings and checks against
+  the curated GIS method/principle/pitfall knowledge and flags missing empirical support,
+  resampling, count aggregation, no-data handling, time mismatch, version pinning and data
+  quality. A published case is attached when one matches.
+- `data`: five checks — `space`, `time`, `resolution`, `source`, `quality`, each with a status and
+  an explanation; per-input findings (provider, licence, extent, period, quality criteria and
+  reports, applicability); and `remediations` with a semantic requirement, bbox/period, resource
+  directory alternatives and an upload control. Unvalidated/derived data and modelled inputs are
+  surfaced rather than hidden.
+
+`POST /api/plan/review` computes the same review for an existing or edited plan. The task card,
+canvas inspector, results pane and run report carry it; the report also carries plan assumptions
+and the review caveats. User and workspace-private cards are filtered to the caller before they
+can appear in a review.
 
 ## Change between two periods
 

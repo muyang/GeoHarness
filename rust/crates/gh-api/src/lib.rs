@@ -26,6 +26,8 @@ pub mod places;
 pub mod plan_llm;
 pub mod planner;
 pub mod retrieval;
+pub mod review;
+pub use review as readiness;
 pub mod selection;
 pub mod diagnose;
 pub mod composite;
@@ -71,7 +73,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::ApiError;
 use crate::store::Shared;
@@ -187,6 +189,7 @@ pub fn app(store: Shared) -> Router {
         .route("/api/runs/summary", get(runs_summary))
         .route("/api/tasks/parse", post(parse_task))
         .route("/api/plan", post(plan_task))
+        .route("/api/plan/review", post(review_plan_endpoint))
         .route("/api/plan/validate", post(validate_plan_endpoint))
         .route("/api/diagnose", post(diagnose_endpoint))
         .route("/api/runs", get(list_runs).post(create_run))
@@ -1409,6 +1412,25 @@ async fn parse_task(
 }
 
 
+/// `POST /api/plan/review`: re-run the acceptance review for an existing or
+/// hand-edited plan without generating a new plan. Used when a plan card was
+/// saved before the review existed and when the canvas edits a plan.
+async fn review_plan_endpoint(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = caller(&store, &headers)?;
+    let task = body.get("task").cloned().unwrap_or(Value::Null);
+    let plan = body.get("plan").cloned().unwrap_or(Value::Null);
+    if task.is_null() || plan.is_null() {
+        return Err(ApiError::bad_request("task and plan are required"));
+    }
+    let readiness = readiness::review(&store, &task, &plan, Some(&user));
+    let method = readiness::plan_method(&store, &task);
+    Ok(Json(json!({ "readiness": readiness, "method": method })))
+}
+
 /// `POST /api/plan`: a TaskSpec in, a plan over the catalogue out.
 async fn plan_task(
     State(store): State<Shared>,
@@ -1464,6 +1486,16 @@ async fn plan_task(
             Ok(Err(error)) => view["llmError"] = json!(error),
             Err(_) => view["llmError"] = json!("the model call could not be scheduled"),
         }
+    }
+    // A plan is reviewed before it can be run. The review is advisory: it
+    // never hides a plan that the contract validator accepted, but it says
+    // plainly when the data, method or evidence fall short of acceptance.
+    if let Some(plan) = view.get("plan").filter(|plan| !plan.is_null()).cloned() {
+        let reviewed = readiness::review(&store, &task, &plan, Some(&user));
+        if let Some(case) = readiness::plan_method(&store, &task) {
+            view["method"] = case;
+        }
+        view["readiness"] = reviewed;
     }
     Ok(Json(view))
 }
@@ -3819,10 +3851,49 @@ async fn run_report(
     Path(id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    let _user = caller(&store, &headers)?;
-    let (run, task, _plan) = report::run_and_plan(&store, &id)?;
+    let user = caller(&store, &headers)?;
+    let (run, task, plan) = report::run_and_plan(&store, &id)?;
     let lang = query.get("lang").map(String::as_str).unwrap_or("en");
-    let report = report::report(&store, &run, &task, lang);
+    let mut report = report::report(&store, &run, &task, lang);
+    if !plan.is_null() {
+        let mut reviewed_task = task.clone();
+        reviewed_task["lang"] = json!(lang);
+        let readiness = readiness::review(&store, &reviewed_task, &plan, Some(&user));
+        // The report is read on its own, so the review's decisive facts and
+        // the plan's assumptions must travel with it — not only on the plan card.
+        let caveats: Vec<Value> = report.get("caveats").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut wanted: Vec<Value> = Vec::new();
+        if let Some(summary) = readiness.get("summary") {
+            wanted.push(summary.clone());
+        }
+        if let Some(issues) = readiness.get("keyIssues").and_then(Value::as_array) {
+            wanted.extend(issues.iter().take(6).filter_map(|issue| issue.get("text").cloned()));
+        }
+        let mut seen: HashSet<String> = caveats.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        let mut lead = Vec::new();
+        for caveat in wanted {
+            if let Some(text) = caveat.as_str() {
+                if seen.insert(text.to_string()) {
+                    lead.push(caveat);
+                }
+            }
+        }
+        lead.extend(caveats);
+        report["caveats"] = Value::Array(lead);
+        let mut assumptions: Vec<Value> = report.get("assumptions").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut seen: HashSet<String> = assumptions.iter().filter_map(Value::as_str).map(str::to_string).collect();
+        if let Some(list) = plan.get("assumptions").and_then(Value::as_array) {
+            for assumption in list {
+                if let Some(text) = assumption.as_str() {
+                    if seen.insert(text.to_string()) {
+                        assumptions.push(assumption.clone());
+                    }
+                }
+            }
+        }
+        report["assumptions"] = Value::Array(assumptions);
+        report["review"] = readiness;
+    }
     let markdown = report::markdown(&report);
     let format = query.get("format").map(String::as_str).unwrap_or("json");
     let (content_type, body) = match format {

@@ -25,6 +25,7 @@ import { CanvasEditor, manualTask } from '../components/CanvasEditor.tsx';
 import type { Plan, ValidationReport } from '../../../shared/schema/index.ts';
 import { AnswerMsg, DiagMsg } from './workbench/Answer.tsx';
 import { type Acquired } from './workbench/Gaps.tsx';
+import { Readiness } from './workbench/Readiness.tsx';
 import { ChatBar, Grip, useWorkspace } from './workbench/Layout.tsx';
 import { MapPane } from './workbench/MapPane.tsx';
 import { ReportDetails, ReportNodeBody, type ReportView } from './workbench/Report.tsx';
@@ -76,6 +77,26 @@ export function Workbench() {
   const concept = (id?: string | null) => (id ? pick(kg.get(id)?.label).text || id : '—');
   const [goals, setGoals] = useState<GoalChoice[]>([]);
   useEffect(() => { api<{ goals: GoalChoice[] }>('/goals').then((r) => setGoals(r.goals)).catch(() => {}); }, []);
+  // Plans saved before the review existed, and plans edited on the canvas, get
+  // the review without regenerating the plan. One request per plan content.
+  const planSignature = useMemo(() => planResult?.plan ? JSON.stringify(planResult.plan) : '', [planResult?.plan]);
+  const reviewInFlight = useRef(new Set<string>());
+  useEffect(() => {
+    const plan = planResult?.plan;
+    const reviewTask = task ?? planResult?.task;
+    if (!plan || !reviewTask || planResult.readiness) return;
+    const key = `${plan.id}:${reviewTask.id}:${planSignature}`;
+    if (reviewInFlight.current.has(key)) return;
+    reviewInFlight.current.add(key);
+    let live = true;
+    void api<{ readiness?: PlanResult['readiness']; method?: PlanResult['method'] }>('/plan/review', { task: reviewTask, plan }).then((res) => {
+      if (!live) return;
+      const current = getApp().planResult;
+      if (!current?.plan || current.plan.id !== plan.id || JSON.stringify(current.plan) !== planSignature) return;
+      update({ planResult: { ...current, ...(res.readiness ? { readiness: res.readiness } : {}), ...(res.method && !current.method ? { method: res.method } : {}) } });
+    }, () => {}).finally(() => { reviewInFlight.current.delete(key); });
+    return () => { live = false; };
+  }, [planSignature, planResult?.plan?.id, planResult?.readiness, planResult?.task?.id, task?.id]);
   const goalLabel = (id: string) => { const g = goals.find((x) => x.id === id); return g ? pick(g.label).text : concept(id); };
   // A question sent from another page (a case study's example on the knowledge graph page) is asked once.
   useEffect(() => {
@@ -667,6 +688,7 @@ export function Workbench() {
         {(split || pane === 'results') && lastRun && model && (
           <div className="ws-pane res" style={split ? { flex: `0 0 ${ws.splitW}px` } : undefined}>
           {split && <Grip side="right" onDrag={(dx) => ws.set({ splitW: ws.splitW - dx })} onReset={() => ws.set({ splitW: 460 })} />}
+          {planResult?.readiness && lastRun.planId === planResult.plan?.id && <Readiness r={planResult.readiness} compact />}
           <ResultsBoard run={lastRun} task={task} model={model} story={story} fmt={fmt} frame={frame} onFrame={(i) => { setPlaying(false); setFrame(i); }}
             link={{ selected, hovered, onHover: setHovered, onPick: (id) => pickZone(id) }} onClearSel={() => setSelected([])} onStory={tell} compare={compare ?? null} lead={resultsLead}
             onReviewed={() => reviewed(lastRun.id)}

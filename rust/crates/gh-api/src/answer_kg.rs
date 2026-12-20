@@ -998,6 +998,75 @@ impl KnowledgeData {
         data
     }
 
+    /// The loaded peer case studies, papers, GIS knowledge and cards. The
+    /// readiness review audits these without running retrieval.
+    pub fn cases(&self) -> &[Value] { &self.cases }
+    pub fn gis(&self) -> &[Value] { &self.gis }
+
+    /// The published method (case study) a plan follows, as the TypeScript
+    /// `methodFor(concept, goal)` does. No exact case means no citation.
+    pub fn method_for(&self, concept: Option<&str>, goal: Option<&str>) -> Option<Value> {
+        let case = self.cases.iter().find(|case| {
+            let case_goal = case.get("goal").and_then(Value::as_str);
+            let case_concept = case.get("concept").and_then(Value::as_str);
+            goal.is_some_and(|goal| case_goal == Some(goal))
+                || concept.is_some_and(|concept| case_concept == Some(concept))
+        })?;
+        let id = case.get("id").and_then(Value::as_str)?;
+        let mut papers_map: HashMap<String, &Value> = HashMap::new();
+        for paper in &self.papers {
+            if let Some(doi) = paper.get("doi").and_then(Value::as_str) {
+                papers_map.entry(doi.to_lowercase()).or_insert(paper);
+            }
+        }
+        let mut papers = Vec::new();
+        for doi in case.get("papers").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let mut paper = paper_output(doi, &papers_map);
+            if let Some(known) = papers_map.get(&doi.to_lowercase()) {
+                for key in ["venue", "cited_by"] {
+                    if let Some(value) = known.get(key) {
+                        if !value.is_null() {
+                            paper[key] = value.clone();
+                        }
+                    }
+                }
+            }
+            papers.push(paper);
+        }
+        let mut methods = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for operator in case.get("operators").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if let Some(entry) = self.gis.iter().find(|entry| {
+                entry.get("cls").and_then(Value::as_str) == Some("Method")
+                    && entry.get("operators").and_then(Value::as_array).into_iter().flatten().any(|op| op.as_str() == Some(operator))
+            }) {
+                let mid = entry.get("id").and_then(Value::as_str).unwrap_or(operator);
+                if seen.insert(mid.to_string()) {
+                    methods.push(json!({
+                        "id": format!("gis:{mid}"),
+                        "name": entry.get("label").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+            } else if seen.insert(operator.to_string()) {
+                let name = self.cards.iter()
+                    .find(|card| card.get("id").and_then(Value::as_str) == Some(operator))
+                    .and_then(|card| card.get("discoverable"))
+                    .and_then(|d| d.get("name"))
+                    .cloned()
+                    .unwrap_or_else(|| json!(operator));
+                methods.push(json!({ "id": operator, "name": name }));
+            }
+        }
+        Some(json!({
+            "case": format!("case:{id}"),
+            "name": case.get("name").cloned().unwrap_or(Value::Null),
+            "summary": case.get("summary").cloned().unwrap_or(Value::Null),
+            "caveats": case.get("caveats").cloned().unwrap_or(Value::Null),
+            "papers": papers,
+            "methods": methods,
+        }))
+    }
+
     fn merge_peer_value(&mut self, value: &Value, seen: &mut Seen) {
         if let Some(array) = value.as_array() {
             for item in array {
@@ -1423,6 +1492,16 @@ mod tests {
         assert!(result.rules.contains("doi:10.1596/1813-9450-7876"), "{}", result.rules);
         assert!(result.follow_ups.iter().any(|q| q.contains("Kenya")));
         assert!(result.kg["knowledge"].as_array().unwrap().iter().any(|k| k["id"] == "gis:method.rural_access_index"));
+    }
+
+    #[test]
+    fn method_for_returns_the_case_papers_and_matched_methods() {
+        let method = sample().method_for(Some("accessibility.rural_access"), Some("indicator.rural_access")).expect("method");
+        assert_eq!(method["case"], "case:rural-access-index");
+        assert_eq!(method["papers"][0]["doi"], "10.1596/1813-9450-7876");
+        assert_eq!(method["papers"][0]["title"], "New Rural Access Index");
+        assert!(method["methods"].as_array().unwrap().iter().any(|entry| entry["id"] == "gis:method.rural_access_index"));
+        assert!(method["caveats"]["en"].as_str().unwrap().contains("all-season"));
     }
 
     #[test]

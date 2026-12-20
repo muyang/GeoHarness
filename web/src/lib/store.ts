@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { Plan, Run, TaskSpec, ValidationReport } from '../../../shared/schema/index.ts';
 
 export interface Attempt { n: number; origin: Plan['origin']; plan: Plan | null; report: ValidationReport | null; questions: string[]; repaired: string[]; note?: string }
-export interface PlanResult { /** Steps that already have a result from an earlier run and will be reused. */ reuse?: { step: string; runId: string; at: string }[]; /** The task as rebuilt by the server, when its stored goal no longer exists. */ task?: TaskSpec; /** The task's size, judged with the plan in hand. */ scope?: TaskSpec['scope']; status: 'ok' | 'needs_input' | 'failed'; planner: 'llm' | 'template' | 'manual'; plan: Plan | null; report: ValidationReport | null; attempts: Attempt[]; questions: string[]; notice?: string; gaps?: Gap[]; method?: PlanMethodView }
+export interface PlanResult { /** Steps that already have a result from an earlier run and will be reused. */ reuse?: { step: string; runId: string; at: string }[]; /** The task as rebuilt by the server, when its stored goal no longer exists. */ task?: TaskSpec; /** The task's size, judged with the plan in hand. */ scope?: TaskSpec['scope']; status: 'ok' | 'needs_input' | 'failed'; planner: 'llm' | 'template' | 'manual'; plan: Plan | null; report: ValidationReport | null; attempts: Attempt[]; questions: string[]; notice?: string; gaps?: Gap[]; method?: PlanMethodView; /** The server's acceptance review of this plan: event evidence, method and data fit. */ readiness?: ReadinessView }
 /** What no known resource could provide ("not found among known resources", never "does not exist"). */
 export interface Gap {
   semantic: string; label?: Record<string, string>; catalogOnly: { id: string; name: string }[]; elsewhere: { id: string; name: string; coverage?: string; maxAreaDeg2?: number }[]; related: { id: string; name: string; semantic: string }[];
@@ -40,6 +40,51 @@ export interface KgAnswerView {
 export interface PlanMethodView {
   case: string; name: { en: string; 'zh-CN'?: string }; summary?: { en: string; 'zh-CN'?: string }; caveats?: { en: string; 'zh-CN'?: string };
   papers: KgPaper[]; methods: { id: string; name?: { en: string; 'zh-CN'?: string } }[];
+}
+
+export type ReviewStatus = 'ok' | 'warn' | 'fail';
+export type ReviewLevel = ReviewStatus | 'info';
+export interface ReviewFinding { level: ReviewLevel; text: string }
+export type ReviewCriterionId = 'scientific' | 'reproducibility' | 'economy' | 'credibility';
+export interface ReviewCriterion { id: ReviewCriterionId; status: ReviewStatus; summary: string; findings: ReviewFinding[] }
+export interface ReviewEventRecord {
+  kind: 'record' | 'case' | 'dataset'; id: string;
+  title?: Record<string, string>; name?: Record<string, string>; summary?: Record<string, string>;
+  source?: { name?: Record<string, string> | string; url?: string; kind?: string };
+  published?: string | null; retrievedAt?: string | null; derived?: boolean; independence?: string;
+  provider?: string | null; license?: string | null; resolution?: { value?: number; unit?: string } | null;
+  coverage?: { bbox?: number[]; temporal?: { start?: string; end?: string }; description?: Record<string, string> } | null;
+}
+export interface ReviewEventSource { id: string; name: string; provider?: string; url?: string; coverage?: string; formats?: string; license?: string; access?: string; note?: string; why?: string }
+export interface ReviewEvent {
+  required: boolean; status: 'found' | 'derived_only' | 'not_found' | 'not_applicable' | string; severity?: ReviewStatus;
+  hazard?: { key: string; name: Record<string, string> }; period?: { start?: string; end?: string };
+  place?: { name?: string | null; place?: string | null; bbox?: number[] | null };
+  message?: string; sourceNote?: string; footprint?: { status: string; independent?: boolean; message?: string };
+  searched?: { source: string; checked: number; found: number; text: string }[];
+  records?: ReviewEventRecord[]; sources?: ReviewEventSource[];
+}
+export interface ReviewMethodKnowledge { id: string; cls?: string; name?: Record<string, string>; text?: Record<string, string>; matchedBy?: string[]; refs?: { title?: string; doi?: string }[] }
+export interface ReviewReference { title?: string; doi?: string; url?: string }
+export interface ReviewMethod { status: ReviewStatus; criteria: ReviewCriterion[]; knowledge?: ReviewMethodKnowledge[]; references?: ReviewReference[]; case?: PlanMethodView | null }
+export interface ReviewDataItem {
+  cardId: string; name?: Record<string, string>; role: string; semantic?: string; kind?: string; version?: string | null;
+  provider?: { id?: string; name?: string; node?: string } | null; license?: string | null; cardStatus?: string; source?: string | null;
+  resolution?: { value?: number; unit?: string } | null;
+  spatial?: { status: string; level: ReviewStatus; share?: number | null; taskBbox?: number[] | null; bbox?: number[] | null; note?: string };
+  temporal?: { status: string; level: ReviewStatus; taskStart?: string; taskEnd?: string; coverageStart?: string; coverageEnd?: string; pin?: string | null } | null;
+  quality?: { status: string; level: ReviewStatus; derived?: boolean; applicability?: string | null; criteria?: string[]; reports?: { title?: string; uri?: string }[]; referenceCases?: number };
+  sourceCheck?: { level: ReviewStatus; provider?: { id?: string; name?: string; node?: string } | null; license?: string | null; status?: string; node?: string | null };
+  uses?: { step?: string; port?: string; pin?: string | null; portSemantic?: string }[];
+  pins?: string[]; issues?: { code: string; level: ReviewLevel; text: string }[];
+}
+export interface ReviewDataCheck { id: 'space' | 'time' | 'resolution' | 'source' | 'quality' | string; status: ReviewStatus; text: string }
+export interface ReviewRemediation extends Gap { id?: string; severity?: ReviewStatus; title?: string; issue?: string }
+export interface ReviewData { status: ReviewStatus; checks: ReviewDataCheck[]; items: ReviewDataItem[]; remediations?: ReviewRemediation[] }
+export interface ReviewKeyIssue { section: string; id?: string; level: ReviewLevel; text: string }
+export interface ReadinessView {
+  by: 'rules' | 'llm'; verdict: 'ready' | 'conditional' | 'not_ready'; counts: { fail: number; warn: number; ok: number; total?: number };
+  summary: string; keyIssues?: ReviewKeyIssue[]; event: ReviewEvent; method: ReviewMethod; data: ReviewData;
 }
 /** What the chat can do to recover from a failure (server/diagnose.ts). */
 export type DiagAction = { kind: 'draw_box'; grid?: boolean } | { kind: 'level'; concept: string } | { kind: 'retry' } | { kind: 'open'; page: 'network' | 'market' } | { kind: 'ask'; text: string };

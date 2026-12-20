@@ -61,6 +61,14 @@ impl<T: Clone> Cache<T> {
         }
         guard.insert(key, (Instant::now(), value));
     }
+
+    fn find(&self, mut predicate: impl FnMut(&T) -> bool) -> Option<T> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .filter(|(at, _)| at.elapsed() < self.ttl)
+            .find_map(|(_, value)| predicate(value).then(|| value.clone()))
+    }
 }
 
 static PLACES: std::sync::OnceLock<Cache<Vec<Value>>> = std::sync::OnceLock::new();
@@ -130,6 +138,28 @@ fn call(store: &Shared, skill: &str, params: Value) -> Result<Value, String> {
         .cloned()
         .unwrap_or_else(|| call.result.clone());
     Ok(envelope.get("outputs").cloned().unwrap_or(envelope))
+}
+
+/// A place that was already looked up in this process, for bilingual names
+/// without another network round trip. Checked by key, not by search text.
+pub fn cached_place(key: &str) -> Option<Value> {
+    if let Some(cache) = PLACES.get() {
+        if let Some(found) = cache.find(|places| {
+            places
+                .iter()
+                .any(|place| place.get("key").and_then(Value::as_str) == Some(key))
+        }) {
+            if let Some(place) = found
+                .into_iter()
+                .find(|place| place.get("key").and_then(Value::as_str) == Some(key))
+            {
+                return Some(place);
+            }
+        }
+    }
+    FOUND.get().and_then(|cache| {
+        cache.find(|place| place.get("key").and_then(Value::as_str) == Some(key))
+    })
 }
 
 /// `place.find`: the places a text names, best first.

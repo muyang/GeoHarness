@@ -888,6 +888,46 @@ async fn planning_requires_a_task_and_a_session() {
 }
 
 #[tokio::test]
+async fn a_plan_carries_the_acceptance_readiness_review() {
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let task = parse(
+        &f.app,
+        &cookie,
+        serde_json::json!({ "utterance": "2026 年 7 月武汉洪水中，各区县有多少人口暴露？" }),
+    )
+    .await;
+    let (status, _, body) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan", &cookie, Some(serde_json::json!({ "task": task }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["plan"].is_object(), "the flood plan should still be produced: {body}");
+    let review = &body["readiness"];
+    assert!(review.is_object(), "a planned task should carry its review: {body}");
+    assert!(review["verdict"].is_string());
+    assert_eq!(review["event"]["required"], true);
+    assert!(!review["event"]["records"].as_array().unwrap().is_empty(), "curated event records should be listed");
+    assert_eq!(review["method"]["criteria"].as_array().unwrap().len(), 4);
+    assert!(!review["data"]["checks"].as_array().unwrap().is_empty());
+
+    // The same review can be refreshed without generating a new plan (for a
+    // plan saved before reviews existed or one edited on the canvas).
+    let (_, _, refreshed) = send(
+        &f.app,
+        with_cookie("POST", "/api/plan/review", &cookie, Some(serde_json::json!({
+            "task": task.clone(),
+            "plan": body["plan"].clone(),
+        }))),
+    )
+    .await;
+    assert!(!refreshed["readiness"]["verdict"].is_null(), "{refreshed}");
+    assert_eq!(refreshed["readiness"]["event"]["required"], true);
+    assert_eq!(refreshed["readiness"]["verdict"], review["verdict"]);
+}
+
+#[tokio::test]
 async fn a_task_with_a_blocking_gap_is_asked_about_instead_of_planned() {
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;

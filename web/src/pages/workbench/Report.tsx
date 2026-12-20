@@ -5,6 +5,8 @@ import { useI18n } from '../../i18n/index.ts';
 import { useCards } from '../../lib/data.ts';
 import { Icon } from '../../components/Icon.tsx';
 import type { Plan } from '../../../../shared/schema/index.ts';
+import type { ReadinessView } from '../../lib/store.ts';
+import { Readiness } from './Readiness.tsx';
 
 /** The parts of a run's report the Report card shows (GET /api/runs/:id/report?format=json). */
 export interface ReportView {
@@ -12,7 +14,7 @@ export interface ReportView {
   results: { label: string; zones: number; figures?: { story: { title: string }[]; figures: { id: string; kind: string; title: string }[]; table: { rows: unknown[]; total: number } } }[];
   method: { name: string }[];
   citations: { n: number; cardId: string; name: string; provider: string; doi?: string }[];
-  caveats: string[]; assumptions: string[];
+  caveats: string[]; assumptions: string[]; review?: ReadinessView;
 }
 
 /** What a report holds, counted: maps, charts, tables, text (story, caveats, assumptions), data sources, references. */
@@ -71,6 +73,7 @@ export function ReportDetails({ task, plan, run, rep, concept, onResults }: { ta
         ? <ul className="xs">{figs.map((f) => <li key={f.id}>{f.title}</li>)}{rep.results.filter((x) => (x.figures?.table.total ?? x.zones) > 0).map((x, i) => <li key={`tb${i}`}>{t('cv.rep.tableOf', { n: x.figures?.table.total ?? x.zones })}</li>)}</ul>
         : <ul className="xs">{(task?.outputs.value ?? []).map((o, i) => <li key={i}>{concept(o.semantic)}{o.groupBy ? ` × ${concept(o.groupBy)}` : ''}</li>)}</ul>)}
       {rep && (rep.caveats.length > 0 || rep.assumptions.length > 0) && sect('cv.rep.texts', <ul className="xs">{[...rep.assumptions, ...rep.caveats].slice(0, 6).map((x, i) => <li key={i}>{x}</li>)}</ul>)}
+      {rep?.review && <Readiness r={rep.review} compact />}
       {sect('cv.rep.refs', rep
         ? <ol className="xs">{rep.citations.slice(0, 8).map((c) => <li key={c.n}>{c.name} — {c.provider}{c.doi ? ` · doi:${c.doi}` : ''}</li>)}{rep.citations.length > 8 && <li className="muted">{t('cv.rep.more', { n: rep.citations.length - 8 })}</li>}</ol>
         : <span className="xs muted">{t('cv.rep.refsPlanned')}</span>)}

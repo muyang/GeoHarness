@@ -1,0 +1,1407 @@
+{
+  "question": "2026 年 7 月武汉洪水中，各区县有多少人口暴露？",
+  "generatedAt": "2026-12-20T22:20:36+08:00",
+  "apiResponse": {
+    "attempts": [
+      {
+        "n": 1,
+        "ok": true,
+        "origin": "template"
+      }
+    ],
+    "plan": {
+      "assumptions": [
+        "Population comes from the latest available WorldPop coverage (through 2020-12-31), not the flood event period.",
+        "The available flood mask covers only part of the requested area; districts outside its coverage have no flood cells."
+      ],
+      "attempt": 1,
+      "id": "plan_0313740c",
+      "origin": "template",
+      "steps": [
+        {
+          "cardId": "gc:operator/raster-align",
+          "id": "s1",
+          "inputs": {
+            "reference": "card:gc:data/worldpop-2020@latest",
+            "source": "card:gc:data/s1-flood-mask"
+          },
+          "params": {
+            "method": "fraction"
+          },
+          "rationale": "gc:operator/raster-align produces this step's output.",
+          "title": "Raster alignment"
+        },
+        {
+          "cardId": "gc:operator/exposure-overlay",
+          "id": "s2",
+          "inputs": {
+            "hazard": "step:s1.aligned",
+            "population": "card:gc:data/worldpop-2020@latest"
+          },
+          "params": {},
+          "rationale": "gc:operator/exposure-overlay produces this step's output.",
+          "title": "Hazard exposure overlay"
+        },
+        {
+          "cardId": "gc:operator/zonal-stats",
+          "id": "s3",
+          "inputs": {
+            "values": "step:s2.exposed",
+            "zones": "card:gc:data/ggpg.gb-adm3"
+          },
+          "params": {
+            "statistic": "sum"
+          },
+          "rationale": "gc:operator/zonal-stats produces this step's output.",
+          "title": "Zonal statistics"
+        },
+        {
+          "cardId": "gc:operator/choropleth",
+          "id": "s4",
+          "inputs": {
+            "features": "step:s3.table"
+          },
+          "params": {
+            "classes": 5
+          },
+          "rationale": "gc:operator/choropleth produces this step's output.",
+          "title": "Choropleth map"
+        },
+        {
+          "cardId": "gc:skill/uncertainty-note",
+          "id": "s5",
+          "inputs": {
+            "result": "step:s3.table"
+          },
+          "params": {},
+          "rationale": "gc:skill/uncertainty-note produces this step's output.",
+          "title": "Uncertainty note"
+        }
+      ],
+      "taskId": "task_33babf2d"
+    },
+    "planner": "template",
+    "questions": [],
+    "readiness": {
+      "by": "rules",
+      "counts": {
+        "fail": 1,
+        "ok": 3,
+        "total": 10,
+        "warn": 6
+      },
+      "data": {
+        "checks": [
+          {
+            "id": "space",
+            "status": "fail",
+            "text": "输入覆盖不完整（bbox 比较）：WorldPop 2020 人口数量（100 m） (部分覆盖 1.7%)；Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (部分覆盖 1.7%)。范围外没有数据，不能当作 0。"
+          },
+          {
+            "id": "time",
+            "status": "warn",
+            "text": "WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+          },
+          {
+            "id": "resolution",
+            "status": "ok",
+            "text": "输入栅格分辨率不同（10 m, 100 m）；计划以 fraction 方法对齐到参考格网。"
+          },
+          {
+            "id": "source",
+            "status": "ok",
+            "text": "所有输入都声明了提供方和许可证。"
+          },
+          {
+            "id": "quality",
+            "status": "warn",
+            "text": "WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+          }
+        ],
+        "items": [
+          {
+            "cardId": "gc:data/worldpop-2020",
+            "cardStatus": "public",
+            "issues": [
+              {
+                "code": "SPATIAL_FIT",
+                "level": "warn",
+                "text": "只覆盖任务范围 bbox 的约 1.7%（bbox 比较）；范围外没有数据，不能当作 0。"
+              },
+              {
+                "code": "TEMPORAL_FIT",
+                "level": "warn",
+                "text": "覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+              },
+              {
+                "code": "APPLICABILITY",
+                "level": "warn",
+                "text": "适用范围限制：经普查校准；城市核心区精度较低。"
+              }
+            ],
+            "kind": "raster",
+            "license": "CC-BY-4.0",
+            "name": {
+              "en": "WorldPop population counts 2020 (100 m)",
+              "zh-CN": "WorldPop 2020 人口数量（100 m）"
+            },
+            "pin": "latest",
+            "pins": [
+              "latest",
+              "latest"
+            ],
+            "provider": {
+              "id": "worldpop",
+              "name": "WorldPop, University of Southampton",
+              "node": "gh-data-01"
+            },
+            "quality": {
+              "applicability": "经普查校准；城市核心区精度较低",
+              "criteria": [
+                "总量与国家普查相差 1% 以内"
+              ],
+              "derived": false,
+              "level": "warn",
+              "referenceCases": 0,
+              "reports": [
+                {
+                  "title": "WorldPop methods",
+                  "uri": "https://www.worldpop.org/methods"
+                }
+              ],
+              "status": "documented"
+            },
+            "resolution": {
+              "unit": "m",
+              "value": 100
+            },
+            "role": "population",
+            "semantic": "population.count",
+            "source": "third_party",
+            "sourceCheck": {
+              "level": "ok",
+              "license": "CC-BY-4.0",
+              "node": "gh-data-01",
+              "provider": {
+                "id": "worldpop",
+                "name": "WorldPop, University of Southampton",
+                "node": "gh-data-01"
+              },
+              "status": "public"
+            },
+            "spatial": {
+              "bbox": [
+                114.2,
+                30.5,
+                114.4,
+                30.66
+              ],
+              "level": "warn",
+              "note": "bbox comparison",
+              "share": 0.01669069587902896,
+              "status": "partial",
+              "taskBbox": [
+                113.6967,
+                29.9731,
+                115.0769,
+                31.3622
+              ]
+            },
+            "temporal": {
+              "coverageEnd": "2020-12-31",
+              "coverageStart": "2020-01-01",
+              "level": "warn",
+              "pin": "latest",
+              "status": "outside",
+              "taskEnd": "2026-07-31",
+              "taskStart": "2026-07-01"
+            },
+            "uses": [
+              {
+                "pin": "latest",
+                "port": "reference",
+                "portSemantic": "*",
+                "step": "s1"
+              },
+              {
+                "pin": "latest",
+                "port": "population",
+                "portSemantic": "population.count",
+                "step": "s2"
+              }
+            ],
+            "version": "2020.1.0"
+          },
+          {
+            "cardId": "gc:data/s1-flood-mask",
+            "cardStatus": "public",
+            "issues": [
+              {
+                "code": "SPATIAL_FIT",
+                "level": "fail",
+                "text": "只覆盖任务范围 bbox 的约 1.7%（bbox 比较）；范围外没有数据，不能当作 0。"
+              },
+              {
+                "code": "DERIVED_DATA",
+                "level": "warn",
+                "text": "这是派生数据产品，没有独立的验证记录。"
+              },
+              {
+                "code": "QUALITY_UNVALIDATED",
+                "level": "warn",
+                "text": "声明了质量指标，但目录中没有验证报告或参考案例。"
+              },
+              {
+                "code": "APPLICABILITY",
+                "level": "warn",
+                "text": "适用范围限制：开阔水面；不含植被下与密集城区。"
+              }
+            ],
+            "kind": "raster",
+            "license": "CC-BY-4.0",
+            "name": {
+              "en": "Sentinel-1 flood-season water anomaly (Central Wuhan, July 2026)",
+              "zh-CN": "Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月）"
+            },
+            "pin": null,
+            "pins": [],
+            "provider": {
+              "id": "copernicus-derived",
+              "name": "GeoHarness (derived from Copernicus Sentinel-1 via Planetary Computer)",
+              "node": "gh-data-01"
+            },
+            "quality": {
+              "applicability": "开阔水面；不含植被下与密集城区",
+              "criteria": [
+                "对照参考多边形总体精度 ≥ 0.9"
+              ],
+              "derived": true,
+              "level": "warn",
+              "referenceCases": 0,
+              "reports": [],
+              "status": "unvalidated"
+            },
+            "resolution": {
+              "unit": "m",
+              "value": 10
+            },
+            "role": "hazard",
+            "semantic": "flood.extent",
+            "source": "public",
+            "sourceCheck": {
+              "level": "ok",
+              "license": "CC-BY-4.0",
+              "node": "gh-data-01",
+              "provider": {
+                "id": "copernicus-derived",
+                "name": "GeoHarness (derived from Copernicus Sentinel-1 via Planetary Computer)",
+                "node": "gh-data-01"
+              },
+              "status": "public"
+            },
+            "spatial": {
+              "bbox": [
+                114.2,
+                30.5,
+                114.4,
+                30.66
+              ],
+              "level": "fail",
+              "note": "bbox comparison",
+              "share": 0.01669069587902896,
+              "status": "partial",
+              "taskBbox": [
+                113.6967,
+                29.9731,
+                115.0769,
+                31.3622
+              ]
+            },
+            "temporal": {
+              "coverageEnd": "2026-07-31",
+              "coverageStart": "2026-07-01",
+              "level": "ok",
+              "pin": null,
+              "status": "covers",
+              "taskEnd": "2026-07-31",
+              "taskStart": "2026-07-01"
+            },
+            "uses": [
+              {
+                "pin": null,
+                "port": "source",
+                "portSemantic": "*",
+                "step": "s1"
+              }
+            ],
+            "version": "2026.7.0"
+          },
+          {
+            "cardId": "gc:data/ggpg.gb-adm3",
+            "cardStatus": "public",
+            "issues": [],
+            "kind": "vector",
+            "license": "CC-BY-4.0",
+            "name": {
+              "en": "Third-level admin units (geoBoundaries, COD-AB)",
+              "zh-CN": "三级行政区（geoBoundaries、COD-AB）"
+            },
+            "pin": null,
+            "pins": [],
+            "provider": {
+              "id": "geoboundaries",
+              "name": "geoBoundaries (William & Mary geoLab), OCHA COD-AB where geoBoundaries has no release",
+              "node": "ggpg"
+            },
+            "quality": {
+              "applicability": "年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO",
+              "criteria": [],
+              "derived": false,
+              "level": "ok",
+              "referenceCases": 0,
+              "reports": [
+                {
+                  "title": "geoBoundaries",
+                  "uri": "https://www.geoboundaries.org"
+                },
+                {
+                  "title": "OCHA COD-AB on HDX",
+                  "uri": "https://data.humdata.org/dashboards/cod"
+                }
+              ],
+              "status": "documented"
+            },
+            "resolution": null,
+            "role": "zones",
+            "semantic": "admin.boundary.l3",
+            "source": "third_party",
+            "sourceCheck": {
+              "level": "ok",
+              "license": "CC-BY-4.0",
+              "node": "ggpg",
+              "provider": {
+                "id": "geoboundaries",
+                "name": "geoBoundaries (William & Mary geoLab), OCHA COD-AB where geoBoundaries has no release",
+                "node": "ggpg"
+              },
+              "status": "public"
+            },
+            "spatial": {
+              "bbox": [
+                -180.0,
+                -90.0,
+                180.0,
+                90.0
+              ],
+              "level": "ok",
+              "note": "bbox comparison",
+              "share": 1.0,
+              "status": "covers",
+              "taskBbox": [
+                113.6967,
+                29.9731,
+                115.0769,
+                31.3622
+              ]
+            },
+            "temporal": {
+              "level": "ok",
+              "status": "not_time_specific"
+            },
+            "uses": [
+              {
+                "pin": null,
+                "port": "zones",
+                "portSemantic": "*",
+                "step": "s3"
+              }
+            ],
+            "version": "7.0.0"
+          }
+        ],
+        "remediations": [
+          {
+            "catalogOnly": [],
+            "directory": [
+              {
+                "access": "open",
+                "concepts": [
+                  "flood.extent",
+                  "hazard.extent"
+                ],
+                "coverage": "Activations worldwide",
+                "formats": "Shapefile, GeoJSON, PDF maps",
+                "id": "cems",
+                "license": "Copernicus open licence",
+                "match": "exact",
+                "name": "Copernicus Emergency Management Service (rapid mapping)",
+                "note": "官方快速制图任务；可核查本次事件的洪水范围。",
+                "provider": "European Commission",
+                "url": "https://emergency.copernicus.eu"
+              },
+              {
+                "access": "open",
+                "concepts": [
+                  "hazard",
+                  "hazard.extent",
+                  "hazard.earthquake"
+                ],
+                "coverage": "Global, current and past events",
+                "formats": "GeoJSON, KML, RSS",
+                "id": "gdacs",
+                "license": "Open",
+                "match": "exact",
+                "name": "GDACS (disaster alerts)",
+                "note": "带日期和地点的灾害警报；可用于核对事件记录。",
+                "provider": "UN / European Commission",
+                "url": "https://www.gdacs.org"
+              },
+              {
+                "access": "registration",
+                "concepts": [
+                  "imagery.optical",
+                  "imagery.reflectance",
+                  "terrain.elevation",
+                  "flood.extent"
+                ],
+                "coverage": "Global",
+                "formats": "SAFE, GeoTIFF, COG",
+                "id": "copernicus-dataspace",
+                "license": "Copernicus open licence",
+                "match": "narrower",
+                "name": "Copernicus Data Space (Sentinel-1/2, Copernicus DEM)",
+                "note": "可处理得到洪水范围的 Sentinel-1 影像；本身不是事件记录。",
+                "provider": "European Space Agency",
+                "url": "https://dataspace.copernicus.eu"
+              },
+              {
+                "access": "open",
+                "concepts": [
+                  "admin.boundary",
+                  "population.count",
+                  "facility",
+                  "facility.hospital",
+                  "facility.school",
+                  "hazard",
+                  "hazard.extent",
+                  "health"
+                ],
+                "coverage": "Countries with humanitarian operations, and more",
+                "formats": "Shapefile, GeoJSON, CSV",
+                "id": "hdx",
+                "license": "By dataset",
+                "match": "exact",
+                "name": "Humanitarian Data Exchange (HDX)",
+                "note": "Common operational datasets: boundaries and population per country. 人道行动的操作数据集及事件相关图层。",
+                "provider": "UN OCHA",
+                "url": "https://data.humdata.org"
+              }
+            ],
+            "elsewhere": [],
+            "id": "review-hazard-hazard.extent",
+            "issue": "只覆盖任务范围 bbox 的约 1.7%（bbox 比较）；范围外没有数据，不能当作 0。",
+            "label": {
+              "en": "Hazard extent",
+              "zh-CN": "灾害范围"
+            },
+            "related": [],
+            "requirement": {
+              "area": "武汉",
+              "bbox": [
+                113.6967,
+                29.9731,
+                115.0769,
+                31.3622
+              ],
+              "geometry": null,
+              "kind": "raster",
+              "period": "2026-07-01..2026-07-31",
+              "semantic": "hazard.extent"
+            },
+            "semantic": "hazard.extent",
+            "severity": "fail",
+            "title": "提供覆盖武汉全域、可核验的洪水范围"
+          },
+          {
+            "catalogOnly": [],
+            "directory": [
+              {
+                "access": "open",
+                "concepts": [
+                  "population.count",
+                  "population.density"
+                ],
+                "coverage": "All countries, 100 m and 1 km, 2000–2020+",
+                "formats": "GeoTIFF",
+                "id": "worldpop",
+                "license": "CC-BY-4.0",
+                "match": "exact",
+                "name": "WorldPop",
+                "provider": "University of Southampton",
+                "url": "https://hub.worldpop.org"
+              },
+              {
+                "access": "open",
+                "concepts": [
+                  "population.count",
+                  "settlement.place",
+                  "builtup.ndbi"
+                ],
+                "coverage": "Global, 1975–2030 in 5-year steps",
+                "formats": "GeoTIFF",
+                "id": "ghsl",
+                "license": "CC-BY-4.0",
+                "match": "exact",
+                "name": "Global Human Settlement Layer (GHS-POP, GHS-BUILT, GHS-SMOD)",
+                "provider": "European Commission JRC",
+                "url": "https://human-settlement.emergency.copernicus.eu"
+              },
+              {
+                "access": "open",
+                "concepts": [
+                  "admin.boundary",
+                  "population.count",
+                  "facility",
+                  "facility.hospital",
+                  "facility.school",
+                  "hazard",
+                  "hazard.extent",
+                  "health"
+                ],
+                "coverage": "Countries with humanitarian operations, and more",
+                "formats": "Shapefile, GeoJSON, CSV",
+                "id": "hdx",
+                "license": "By dataset",
+                "match": "exact",
+                "name": "Humanitarian Data Exchange (HDX)",
+                "note": "Common operational datasets: boundaries and population per country. 人道行动的操作数据集及事件相关图层。",
+                "provider": "UN OCHA",
+                "url": "https://data.humdata.org"
+              }
+            ],
+            "elsewhere": [],
+            "id": "review-population-population.count",
+            "issue": "只覆盖任务范围 bbox 的约 1.7%（bbox 比较）；范围外没有数据，不能当作 0。",
+            "label": {
+              "en": "Population count",
+              "zh-CN": "人口数量"
+            },
+            "related": [],
+            "requirement": {
+              "area": "武汉",
+              "bbox": [
+                113.6967,
+                29.9731,
+                115.0769,
+                31.3622
+              ],
+              "geometry": null,
+              "kind": "raster",
+              "period": "2026-07-01..2026-07-31",
+              "semantic": "population.count"
+            },
+            "semantic": "population.count",
+            "severity": "warn",
+            "title": "提供与事件时段和范围匹配的人口数据"
+          }
+        ],
+        "status": "fail"
+      },
+      "event": {
+        "footprint": {
+          "independent": false,
+          "message": "找到的事件范围数据是派生数据，没有独立验证的覆盖全域的事件范围记录。",
+          "status": "derived_only"
+        },
+        "hazard": {
+          "key": "flood",
+          "name": {
+            "en": "Flood",
+            "zh-CN": "洪水"
+          }
+        },
+        "message": "检索到 7 条与洪水相关的公开事件记录（官方通报、气象部门和新闻机构），以及 1 个事件相关数据卡；地点为武汉，时段为 2026-07-01 至 2026-07-31。找到的事件范围数据是派生数据，没有独立验证的覆盖全域的事件范围记录。",
+        "period": {
+          "end": "2026-07-31",
+          "start": "2026-07-01"
+        },
+        "place": {
+          "bbox": [
+            113.6967,
+            29.9731,
+            115.0769,
+            31.3622
+          ],
+          "name": "武汉",
+          "place": "osm:R3076268"
+        },
+        "records": [
+          {
+            "id": "wuhan-flood-2026-07-07-response",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-07",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_notice",
+              "name": {
+                "en": "Wuhan Municipal People's Government (source: Changjiang Daily)",
+                "zh-CN": "武汉市人民政府门户网站（来源：长江日报）"
+              },
+              "url": "https://www.wuhan.gov.cn/sy/whyw/202607/t20260707_2817462.shtml"
+            },
+            "summary": {
+              "en": "At 18:44 on 6 July the Wuhan meteorological observatory upgraded its rainstorm warning to orange. At 19:00 the urban drainage emergency response rose from Level IV to Level III, with water, emergency, traffic and district teams deployed to key roads and flood-prone points.",
+              "zh-CN": "7月6日18时44分，武汉市气象台将暴雨预警信号升级为橙色；19时，城市排涝Ⅳ级应急响应提升至Ⅲ级。水务、应急、交管、城管等部门和各区防汛力量上岗，重点路段与易积水点布设抽排设备。"
+            },
+            "title": {
+              "en": "Wuhan raises its urban drainage response to Level III as overnight rain hits the city",
+              "zh-CN": "昨晚骤雨急袭全城响应：降雨不停 我们不撤！"
+            }
+          },
+          {
+            "id": "wuhan-flood-2026-07-08-level-iv",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-08",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_notice",
+              "name": {
+                "en": "Wuhan Municipal People's Government (source: Changjiang Daily)",
+                "zh-CN": "武汉市人民政府门户网站（来源：长江日报）"
+              },
+              "url": "https://www.wuhan.gov.cn/sy/whyw/202607/t20260708_2818446.shtml"
+            },
+            "summary": {
+              "en": "Wuhan's flood-control headquarters reported that, after continuous rain and upstream inflow, the Yangtze Hankou station reached its 25.00 m warning level by 22:00 on 7 July; several tributaries were at or near warning levels. A Level IV flood-control response began at 12:00 on 8 July.",
+              "zh-CN": "据武汉市防洪抗旱指挥部，受连续降雨和上游来水影响，至7月7日22时长江汉口站水位达到设防水位25.00米，举水、滠水、倒水、府澴河、沙河达到或接近设防水位；7月8日12时启动防汛四级应急响应。"
+            },
+            "title": {
+              "en": "Hankou station reaches warning level; Wuhan starts a Level IV flood-control response at noon",
+              "zh-CN": "长江汉口站已达设防水位，今12时武汉启动防汛四级应急响应"
+            }
+          },
+          {
+            "id": "xinhua-2026-07-09-water-level-en",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-09",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_news",
+              "name": {
+                "en": "Xinhua",
+                "zh-CN": "新华社"
+              },
+              "url": "http://english.news.cn/20260709/fb3a9c0ad30c4ee3af26dcd477236e22/c.html"
+            },
+            "summary": {
+              "en": "Xinhua reported that heavy rainfall raised the Yangtze River in Wuhan on 8 July 2026. The Yangtze Hankou monitoring station reached 25.11 m, 0.11 m above the warning mark. Photos show flood-control staff checking levees and riverside platforms submerged.",
+              "zh-CN": "新华社报道，2026年7月8日强降雨使长江武汉段水位明显上涨，长江汉口站水位达到25.11米，超设防水位0.11米。照片显示防汛人员巡查堤防，江边亲水平台被水淹没。"
+            },
+            "title": {
+              "en": "Water level in Wuhan section of Yangtze River rises obviously due to heavy rainfall",
+              "zh-CN": "强降雨导致长江武汉段水位明显上涨"
+            }
+          },
+          {
+            "id": "xinhua-2026-07-09-water-level-zh",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-09",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_news",
+              "name": {
+                "en": "Xinhua",
+                "zh-CN": "新华网"
+              },
+              "url": "https://www.xinhuanet.com/photo/20260709/b832513b528a4530b3c2ef92e8ac9308/c.html"
+            },
+            "summary": {
+              "en": "On 8 July heavy rainfall raised the Yangtze River in Wuhan. The Hankou station reached 25.11 m, 0.11 m above the warning level; water authorities patrolled levees, checked hazards and set warning zones.",
+              "zh-CN": "7月8日，受强降雨影响，长江武汉段水位明显上涨，长江汉口站水位25.11米，超设防水位0.11米。武汉水务部门巡查堤防、排查隐患并划定警戒区域。"
+            },
+            "title": {
+              "en": "Hankou station in Wuhan exceeds the flood warning level",
+              "zh-CN": "长江武汉汉口站水位超设防水位"
+            }
+          },
+          {
+            "id": "hubei-cma-2026-07-09-rain",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-09",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_met",
+              "name": {
+                "en": "Hubei Meteorological Service",
+                "zh-CN": "湖北省气象局"
+              },
+              "url": "https://hb.cma.gov.cn/xwzx/qxyw/202607/t20260709_7914046.html"
+            },
+            "summary": {
+              "en": "The Hubei Meteorological Service activated a Level III major meteorological disaster response for rainstorms and severe convection at 17:00 on 2 July. The article records heavy convective rain, geological-hazard warnings and response measures in Wuhan (including Huangpi) starting on the night of 2 July.",
+              "zh-CN": "湖北省气象局于7月2日17时启动重大气象灾害（暴雨、强对流）三级应急响应。文章记录7月2日夜间起武汉（含黄陂等）的强对流暴雨、地质灾害风险预警与排查应对。"
+            },
+            "title": {
+              "en": "Hubei meteorological services respond to heavy rainfall",
+              "zh-CN": "【汛期一线】跟随三个镜头，看湖北全力应对强降雨天气"
+            }
+          },
+          {
+            "id": "wuhan-flood-2026-07-12-agriculture",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-12",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_news",
+              "name": {
+                "en": "Wuhan Municipal People's Government (source: People's Daily)",
+                "zh-CN": "武汉市人民政府门户网站（来源：人民网）"
+              },
+              "url": "https://www.wuhan.gov.cn/sy/kwh/202607/t20260712_2819786.shtml"
+            },
+            "summary": {
+              "en": "A People's Daily report republished by Wuhan said heavy rain from a typhoon's outer circulation brought 40–80 mm to most street areas, with some points above 100 mm. Agricultural authorities identified 27 flood-prone farmland sites and coordinated drainage.",
+              "zh-CN": "以人民网报道为来源，武汉市遭遇台风外围环流带来的强降雨，大部分街道累计雨量40至80毫米，部分点位超过100毫米；农业部门排查27处农田易涝风险点并调度排涝。"
+            },
+            "title": {
+              "en": "Wuhan responds to heavy rain to protect agricultural production",
+              "zh-CN": "人民网：武汉全力应对强降雨天气 守护农业生产安全"
+            }
+          },
+          {
+            "id": "wuhan-flood-2026-07-22-red-warning",
+            "independence": "published",
+            "kind": "record",
+            "published": "2026-07-22",
+            "retrievedAt": "2026-12-20",
+            "source": {
+              "kind": "official_warning",
+              "name": {
+                "en": "China National Emergency Broadcasting",
+                "zh-CN": "国家应急广播网"
+              },
+              "url": "http://www.cneb.gov.cn/yjxx/hsyj/20260722/t20260722_527723522.html"
+            },
+            "summary": {
+              "en": "At 13:01 on 22 July the Wuhan meteorological observatory upgraded its rainstorm warning to red. Past-three-hour rainfall reached 30 mm in parts of central Wuhan, with another 50–70 mm expected and totals up to 100 mm. Urban waterlogging, geological hazards and small-river flooding were rated high risk.",
+              "zh-CN": "武汉市气象台7月22日13时1分将暴雨预警信号升级为红色：过去3小时中心城区武昌片区、东湖高新部分街道降雨30毫米，预计未来3小时仍有50至70毫米，累计雨量可达100毫米；城乡积涝、地质灾害和中小河流洪水风险极高。"
+            },
+            "title": {
+              "en": "Wuhan issues a red rainstorm warning",
+              "zh-CN": "湖北省武汉市发布暴雨红色预警"
+            }
+          },
+          {
+            "coverage": {
+              "bbox": [
+                114.2,
+                30.5,
+                114.4,
+                30.66
+              ],
+              "temporal": {
+                "end": "2026-07-31",
+                "start": "2026-07-01"
+              }
+            },
+            "derived": true,
+            "id": "gc:data/s1-flood-mask",
+            "kind": "dataset",
+            "license": "CC-BY-4.0",
+            "name": {
+              "en": "Sentinel-1 flood-season water anomaly (Central Wuhan, July 2026)",
+              "zh-CN": "Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月）"
+            },
+            "provider": "GeoHarness (derived from Copernicus Sentinel-1 via Planetary Computer)",
+            "resolution": {
+              "unit": "m",
+              "value": 10
+            },
+            "source": "public",
+            "status": "public",
+            "summary": {
+              "en": "Open water in the July 2026 Sentinel-1 RTC median (2026-07-01, 2026-07-13, 2026-07-25) that was dry in the Jan–Mar reference and is not permanent water (JRC GSW). Threshold -17 dB; derived on fetch.",
+              "zh-CN": "2026 年 7 月 Sentinel-1 RTC 中值影像（2026-07-01、2026-07-13、2026-07-25）中出现、而 1–3 月参考期无水且非常年水体（JRC GSW）的开阔水面。阈值 -17 dB；获取时派生。"
+            },
+            "temporal": {
+              "end": "2026-07-31",
+              "start": "2026-07-01"
+            }
+          }
+        ],
+        "required": true,
+        "searched": [
+          {
+            "checked": 7,
+            "found": 7,
+            "source": "event_registry",
+            "text": "内置公开事件记录库：7 条，匹配 7 条。"
+          },
+          {
+            "checked": 828,
+            "found": 1,
+            "source": "catalogue",
+            "text": "数据目录：检查 828 张可见卡，匹配 1 张事件数据卡。"
+          },
+          {
+            "checked": 9,
+            "found": 0,
+            "source": "knowledge",
+            "text": "peer 知识库：检查 9 个案例，匹配 0 个。"
+          }
+        ],
+        "severity": "warn",
+        "sourceNote": "事件记录来自平台内置的公开记录库；外部目录只列出候选来源，尚未在线查询。",
+        "sources": [
+          {
+            "access": "open",
+            "concepts": [
+              "flood.extent",
+              "hazard.extent"
+            ],
+            "coverage": "Activations worldwide",
+            "formats": "Shapefile, GeoJSON, PDF maps",
+            "id": "cems",
+            "license": "Copernicus open licence",
+            "name": "Copernicus Emergency Management Service (rapid mapping)",
+            "provider": "European Commission",
+            "url": "https://emergency.copernicus.eu",
+            "why": "官方快速制图任务；可核查本次事件的洪水范围。"
+          },
+          {
+            "access": "open",
+            "concepts": [
+              "hazard",
+              "hazard.extent",
+              "hazard.earthquake"
+            ],
+            "coverage": "Global, current and past events",
+            "formats": "GeoJSON, KML, RSS",
+            "id": "gdacs",
+            "license": "Open",
+            "name": "GDACS (disaster alerts)",
+            "provider": "UN / European Commission",
+            "url": "https://www.gdacs.org",
+            "why": "带日期和地点的灾害警报；可用于核对事件记录。"
+          },
+          {
+            "access": "registration",
+            "concepts": [
+              "imagery.optical",
+              "imagery.reflectance",
+              "terrain.elevation",
+              "flood.extent"
+            ],
+            "coverage": "Global",
+            "formats": "SAFE, GeoTIFF, COG",
+            "id": "copernicus-dataspace",
+            "license": "Copernicus open licence",
+            "name": "Copernicus Data Space (Sentinel-1/2, Copernicus DEM)",
+            "provider": "European Space Agency",
+            "url": "https://dataspace.copernicus.eu",
+            "why": "可处理得到洪水范围的 Sentinel-1 影像；本身不是事件记录。"
+          },
+          {
+            "access": "open",
+            "concepts": [
+              "admin.boundary",
+              "population.count",
+              "facility",
+              "facility.hospital",
+              "facility.school",
+              "hazard",
+              "hazard.extent",
+              "health"
+            ],
+            "coverage": "Countries with humanitarian operations, and more",
+            "formats": "Shapefile, GeoJSON, CSV",
+            "id": "hdx",
+            "license": "By dataset",
+            "name": "Humanitarian Data Exchange (HDX)",
+            "note": "Common operational datasets: boundaries and population per country.",
+            "provider": "UN OCHA",
+            "url": "https://data.humdata.org",
+            "why": "人道行动的操作数据集及事件相关图层。"
+          },
+          {
+            "access": "open",
+            "concepts": [
+              "flood.extent",
+              "hazard.extent"
+            ],
+            "coverage": "913 flood events 2000–2018",
+            "formats": "GeoTIFF (also in Google Earth Engine)",
+            "id": "gfd",
+            "license": "CC-BY-NC-4.0",
+            "name": "Global Flood Database",
+            "provider": "Cloud to Street / Tellman et al.",
+            "url": "https://global-flood-database.cloudtostreet.ai",
+            "why": "历史洪水事件库（2000–2018）；不覆盖本次事件。"
+          }
+        ],
+        "status": "found"
+      },
+      "keyIssues": [
+        {
+          "id": "space",
+          "level": "fail",
+          "section": "data",
+          "text": "输入覆盖不完整（bbox 比较）：WorldPop 2020 人口数量（100 m） (部分覆盖 1.7%)；Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (部分覆盖 1.7%)。范围外没有数据，不能当作 0。"
+        },
+        {
+          "id": "footprint",
+          "level": "warn",
+          "section": "event",
+          "text": "找到的事件范围数据是派生数据，没有独立验证的覆盖全域的事件范围记录。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "没有匹配到与当前任务完全相同的公开案例；现有方法和原则只是通用依据，需要说明其对本次事件数据的适用性。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "任务以计数制图：分级设色图表示计数会让大分区显得突出；改用比率、密度或比例符号更合适。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "空间覆盖不完整时，按分区分组统计可能把无数据当作零；需要显式的无数据掩膜或覆盖比例统计。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "数据条件（空间）：输入覆盖不完整（bbox 比较）：WorldPop 2020 人口数量（100 m） (部分覆盖 1.7%)；Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (部分覆盖 1.7%)。范围外没有数据，不能当作 0。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "数据条件（时间）：WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+        },
+        {
+          "id": "scientific",
+          "level": "warn",
+          "section": "method",
+          "text": "数据条件（质量）：WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+        },
+        {
+          "id": "reproducibility",
+          "level": "warn",
+          "section": "method",
+          "text": "以下输入按 @latest 读取：WorldPop 2020 人口数量（100 m）。未来重跑可能读到更新的年份，若要精确复现应固定年份。"
+        },
+        {
+          "id": "credibility",
+          "level": "warn",
+          "section": "method",
+          "text": "事件范围数据是派生数据，没有独立验证；事件记录本身不等于淹没范围记录。"
+        },
+        {
+          "id": "credibility",
+          "level": "warn",
+          "section": "method",
+          "text": "没有与当前事件完全对应的公开方法案例；方法证据为通用条目。"
+        },
+        {
+          "id": "credibility",
+          "level": "warn",
+          "section": "method",
+          "text": "数据可信性：WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+        },
+        {
+          "id": "credibility",
+          "level": "warn",
+          "section": "method",
+          "text": "数据可信性：WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+        },
+        {
+          "id": "time",
+          "level": "warn",
+          "section": "data",
+          "text": "WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+        },
+        {
+          "id": "quality",
+          "level": "warn",
+          "section": "data",
+          "text": "WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+        }
+      ],
+      "method": {
+        "case": null,
+        "criteria": [
+          {
+            "findings": [
+              {
+                "level": "ok",
+                "text": "方法链匹配文档条目：分区统计、暴露叠加。"
+              },
+              {
+                "level": "warn",
+                "text": "没有匹配到与当前任务完全相同的公开案例；现有方法和原则只是通用依据，需要说明其对本次事件数据的适用性。"
+              },
+              {
+                "level": "ok",
+                "text": "输入栅格分辨率不同（10 m, 100 m）；计划以 fraction 方法对齐到参考格网。"
+              },
+              {
+                "level": "ok",
+                "text": "计数输出通过分区统计求和。"
+              },
+              {
+                "level": "warn",
+                "text": "任务以计数制图：分级设色图表示计数会让大分区显得突出；改用比率、密度或比例符号更合适。"
+              },
+              {
+                "level": "warn",
+                "text": "空间覆盖不完整时，按分区分组统计可能把无数据当作零；需要显式的无数据掩膜或覆盖比例统计。"
+              },
+              {
+                "level": "warn",
+                "text": "数据条件（空间）：输入覆盖不完整（bbox 比较）：WorldPop 2020 人口数量（100 m） (部分覆盖 1.7%)；Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (部分覆盖 1.7%)。范围外没有数据，不能当作 0。"
+              },
+              {
+                "level": "warn",
+                "text": "数据条件（时间）：WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+              },
+              {
+                "level": "warn",
+                "text": "数据条件（质量）：WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+              }
+            ],
+            "id": "scientific",
+            "status": "warn",
+            "summary": "方法条目有文档依据，但缺少同案先例，且数据/无数据条件限制了推断。"
+          },
+          {
+            "findings": [
+              {
+                "level": "ok",
+                "text": "计划包含 5 个步骤，算子卡、输入和参数均在计划中列明。"
+              },
+              {
+                "level": "info",
+                "text": "计划步骤没有嵌入算子版本；执行证据会记录实际解析到的卡版本，复现时应一并保存。"
+              },
+              {
+                "level": "warn",
+                "text": "以下输入按 @latest 读取：WorldPop 2020 人口数量（100 m）。未来重跑可能读到更新的年份，若要精确复现应固定年份。"
+              }
+            ],
+            "id": "reproducibility",
+            "status": "warn",
+            "summary": "步骤与参数明确，但部分输入按最新版本读取；复现时需要固定数据年份。"
+          },
+          {
+            "findings": [
+              {
+                "level": "ok",
+                "text": "计划为 5 步、3 个数据输入，其中 2 个栅格输入；无分组展开, 无回退分支。"
+              },
+              {
+                "level": "info",
+                "text": "数据提供方和许可证已核对；计划本身没有给出运行耗时或传输量的测量。"
+              }
+            ],
+            "id": "economy",
+            "status": "ok",
+            "summary": "步骤数和数据读取量适中，使用已接入的公开数据。"
+          },
+          {
+            "findings": [
+              {
+                "level": "ok",
+                "text": "事件有 7 条公开记录支持（官方通报、气象部门或新闻机构），可与事件时段和地点核对。"
+              },
+              {
+                "level": "warn",
+                "text": "事件范围数据是派生数据，没有独立验证；事件记录本身不等于淹没范围记录。"
+              },
+              {
+                "level": "warn",
+                "text": "没有与当前事件完全对应的公开方法案例；方法证据为通用条目。"
+              },
+              {
+                "level": "ok",
+                "text": "方法或数据说明引用了文献/方法来源。"
+              },
+              {
+                "level": "warn",
+                "text": "数据可信性：WorldPop 2020 人口数量（100 m） (适用范围: 经普查校准；城市核心区精度较低) | Sentinel-1 汛期水体异常（武汉中心城区，2026 年 7 月） (派生; 有质量指标、无验证报告; 适用范围: 开阔水面；不含植被下与密集城区) | 三级行政区（geoBoundaries、COD-AB） (适用范围: 年份与许可因国家和来源而异（每个单元注明来源）；geoBoundaries 多为 CC BY 4.0 / ODbL，COD-AB 多为 CC BY-IGO)"
+              },
+              {
+                "level": "warn",
+                "text": "数据可信性：WorldPop 2020 人口数量（100 m）: 覆盖时段为 2020-01-01 至 2020-12-31，任务时段为 2026-07-01 至 2026-07-31。计划按 @latest 读取最新可用年份。"
+              }
+            ],
+            "id": "credibility",
+            "status": "warn",
+            "summary": "事件有公开记录，但范围数据为派生、缺少独立验证，方法先例和质量证据不足。"
+          }
+        ],
+        "knowledge": [
+          {
+            "cls": "Method",
+            "id": "gis:method.zonal_statistics",
+            "matchedBy": [
+              "about:population.count",
+              "operator:gc:operator/zonal-stats"
+            ],
+            "name": {
+              "en": "Zonal statistics",
+              "zh-CN": "分区统计"
+            },
+            "refs": [],
+            "text": {
+              "en": "Summarise raster cells per polygon, weighting each cell by the share of it inside the zone: sum for counts (people), area-weighted mean for continuous values (elevation, rainfall), class share for categories (land cover).",
+              "zh-CN": "按多边形汇总栅格像元，按像元落在分区内的比例加权：计数（人口）求和，连续值（高程、降水）按面积加权平均，类别（土地覆盖）求占比。"
+            }
+          },
+          {
+            "cls": "Method",
+            "id": "gis:method.exposure_overlay",
+            "matchedBy": [
+              "about:flood.exposure",
+              "operator:gc:operator/exposure-overlay"
+            ],
+            "name": {
+              "en": "Exposure overlay",
+              "zh-CN": "暴露叠加"
+            },
+            "refs": [
+              {
+                "doi": "10.1038/s41467-022-30727-4",
+                "title": "Rentschler, Salhab & Jafino (2022) Nature Communications 13:3527"
+              }
+            ],
+            "text": {
+              "en": "People exposed = population in the cells where the hazard meets a threshold (flood depth > 0.15 m for a 100-year flood). The hazard is resampled onto the population grid as the share of each cell exposed.",
+              "zh-CN": "暴露人口 = 灾害达到阈值的像元中的人口（百年一遇洪水深度 > 0.15 米）。灾害图层按每个人口像元的暴露比例重采样到人口格网。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.counts_vs_density",
+            "matchedBy": [
+              "about:population.count",
+              "check:mass.conserved",
+              "check:values.count"
+            ],
+            "name": {
+              "en": "Sum counts, never average them",
+              "zh-CN": "计数求和，不可平均"
+            },
+            "refs": [],
+            "text": {
+              "en": "Counts (people, hospitals) are added up over a zone; a density is the zone total divided by the zone area, not the mean of cell densities. Averaging counts gives a number with no meaning.",
+              "zh-CN": "计数（人口、医院）在分区内求和；密度是分区总量除以分区面积，而不是像元密度的平均值。对计数求平均得到的数字没有意义。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.mass_conservation",
+            "matchedBy": [
+              "about:population.count",
+              "check:mass.conserved"
+            ],
+            "name": {
+              "en": "Totals are conserved",
+              "zh-CN": "总量守恒"
+            },
+            "refs": [],
+            "text": {
+              "en": "When a count raster is split among zones, the zone totals must add up to the raster total over those zones (within rounding); a gap means cells were lost or counted twice.",
+              "zh-CN": "把计数栅格分配到各分区时，分区总和须等于这些分区范围内的栅格总量（允许舍入误差）；不一致说明像元被遗漏或重复计算。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.resampling",
+            "matchedBy": [
+              "check:raster.resamples_inputs",
+              "check:raster.same_grid"
+            ],
+            "name": {
+              "en": "Resample by what the values are",
+              "zh-CN": "按数值类型重采样"
+            },
+            "refs": [],
+            "text": {
+              "en": "Bringing rasters onto one grid needs a rule that fits the values: nearest neighbour for classes, average or bilinear for continuous fields, and a count-preserving sum for counts.",
+              "zh-CN": "将栅格对齐到同一格网时，规则须与数值类型匹配：类别用最邻近，连续场用平均或双线性，计数用保持总量的求和。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.temporal_alignment",
+            "matchedBy": [
+              "about:flood.extent",
+              "check:temporal.overlap"
+            ],
+            "name": {
+              "en": "Match the period",
+              "zh-CN": "时间要一致"
+            },
+            "refs": [],
+            "text": {
+              "en": "A flood extent must be the one of the event asked about, and population or land cover should be from a close year; mixing periods silently changes the answer.",
+              "zh-CN": "洪水范围必须是所问事件的范围，人口或土地覆盖应来自相近年份；混用不同时期会悄然改变结果。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.nodata",
+            "matchedBy": [
+              "check:coverage.partial"
+            ],
+            "name": {
+              "en": "No data is not zero",
+              "zh-CN": "无数据不等于零"
+            },
+            "refs": [],
+            "text": {
+              "en": "Cells without data are unknown and must not be counted as zero, except where the product defines them so (flood depth outside modelled flooding is 0). Report how much of each zone has data.",
+              "zh-CN": "无数据的像元是未知值，不能当作零，除非数据产品如此定义（模拟洪水范围外的淹没深度为 0）。应报告每个分区有数据的比例。"
+            }
+          },
+          {
+            "cls": "Principle",
+            "id": "gis:principle.modelled_data",
+            "matchedBy": [
+              "about:population.count"
+            ],
+            "name": {
+              "en": "Modelled grids carry model error",
+              "zh-CN": "模型格网带有模型误差"
+            },
+            "refs": [],
+            "text": {
+              "en": "Gridded population, travel time and wealth are model estimates, not observations: state the model and its limits with the result (the uncertainty note does).",
+              "zh-CN": "格网人口、出行时间与财富是模型估计而非观测：应随结果说明模型及其局限（不确定性说明会给出）。"
+            }
+          },
+          {
+            "cls": "Pitfall",
+            "id": "gis:pitfall.maup",
+            "matchedBy": [
+              "about:admin.boundary.l3"
+            ],
+            "name": {
+              "en": "Modifiable areal unit problem (MAUP)",
+              "zh-CN": "可塑面积单元问题（MAUP）"
+            },
+            "refs": [],
+            "text": {
+              "en": "Statistics change with the size and shape of the zones: the same data by province and by district can rank places differently. Compare at more than one level before concluding.",
+              "zh-CN": "统计结果随分区的大小与形状变化：同一数据按省和按区统计，排序可能不同。下结论前应在多个层级上比较。"
+            }
+          },
+          {
+            "cls": "Pitfall",
+            "id": "gis:pitfall.choropleth_counts",
+            "matchedBy": [
+              "about:cartography.map",
+              "operator:gc:operator/choropleth"
+            ],
+            "name": {
+              "en": "Mapping counts as a choropleth",
+              "zh-CN": "用分级设色图表示计数"
+            },
+            "refs": [],
+            "text": {
+              "en": "Large zones hold more people or hospitals simply because they are large; map rates, shares or densities on a choropleth, or show counts as proportional symbols.",
+              "zh-CN": "大分区人口或医院更多仅仅因为面积大；分级设色图应表示比率、比例或密度，计数可用比例符号表示。"
+            }
+          }
+        ],
+        "references": [
+          {
+            "doi": "10.1038/s41467-022-30727-4",
+            "title": "Rentschler, Salhab & Jafino (2022) Nature Communications 13:3527",
+            "url": "https://doi.org/10.1038/s41467-022-30727-4"
+          }
+        ],
+        "status": "warn"
+      },
+      "summary": "验收预审：未通过（1 项未满足，6 项需注意）。",
+      "verdict": "not_ready"
+    },
+    "report": {
+      "edges": {
+        "s1.reference": "valid",
+        "s1.source": "valid",
+        "s2.hazard": "valid",
+        "s2.population": "valid",
+        "s3.values": "valid",
+        "s3.zones": "valid",
+        "s4.features": "valid"
+      },
+      "issues": [],
+      "ok": true,
+      "passed": {
+        "s1": [],
+        "s2": [],
+        "s3": [],
+        "s4": [],
+        "s5": []
+      }
+    },
+    "status": "planned"
+  },
+  "sourceRecordIds": [
+    "wuhan-flood-2026-07-07-response",
+    "wuhan-flood-2026-07-08-level-iv",
+    "xinhua-2026-07-09-water-level-en",
+    "xinhua-2026-07-09-water-level-zh",
+    "hubei-cma-2026-07-09-rain",
+    "wuhan-flood-2026-07-12-agriculture",
+    "wuhan-flood-2026-07-22-red-warning"
+  ],
+  "checks": {
+    "verdict": "not_ready",
+    "counts": {
+      "fail": 1,
+      "ok": 3,
+      "total": 10,
+      "warn": 6
+    },
+    "event": "found",
+    "eventFootprint": "derived_only",
+    "method": "warn",
+    "data": "fail",
+    "dataChecks": {
+      "space": "fail",
+      "time": "warn",
+      "resolution": "ok",
+      "source": "ok",
+      "quality": "warn"
+    },
+    "eventPublicRecords": 7,
+    "eventDatasets": 1
+  },
+  "verificationRun": {
+    "runId": "run_3d577a93",
+    "planId": "plan_0313740c",
+    "status": "succeeded",
+    "acceptance": {
+      "count": true,
+      "note": true,
+      "time": true,
+      "zones": true
+    },
+    "districts": 13,
+    "reportReviewVerdict": "not_ready"
+  }
+}

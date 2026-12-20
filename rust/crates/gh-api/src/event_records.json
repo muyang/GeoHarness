@@ -1,0 +1,156 @@
+[
+  {
+    "id": "wuhan-flood-2026-07-07-response",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "昨晚骤雨急袭全城响应：降雨不停 我们不撤！",
+      "en": "Wuhan raises its urban drainage response to Level III as overnight rain hits the city"
+    },
+    "summary": {
+      "zh-CN": "7月6日18时44分，武汉市气象台将暴雨预警信号升级为橙色；19时，城市排涝Ⅳ级应急响应提升至Ⅲ级。水务、应急、交管、城管等部门和各区防汛力量上岗，重点路段与易积水点布设抽排设备。",
+      "en": "At 18:44 on 6 July the Wuhan meteorological observatory upgraded its rainstorm warning to orange. At 19:00 the urban drainage emergency response rose from Level IV to Level III, with water, emergency, traffic and district teams deployed to key roads and flood-prone points."
+    },
+    "source": {
+      "name": { "zh-CN": "武汉市人民政府门户网站（来源：长江日报）", "en": "Wuhan Municipal People's Government (source: Changjiang Daily)" },
+      "url": "https://www.wuhan.gov.cn/sy/whyw/202607/t20260707_2817462.shtml",
+      "kind": "official_notice"
+    },
+    "published": "2026-07-07",
+    "places": ["武汉", "Wuhan"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "wuhan-flood-2026-07-08-level-iv",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "长江汉口站已达设防水位，今12时武汉启动防汛四级应急响应",
+      "en": "Hankou station reaches warning level; Wuhan starts a Level IV flood-control response at noon"
+    },
+    "summary": {
+      "zh-CN": "据武汉市防洪抗旱指挥部，受连续降雨和上游来水影响，至7月7日22时长江汉口站水位达到设防水位25.00米，举水、滠水、倒水、府澴河、沙河达到或接近设防水位；7月8日12时启动防汛四级应急响应。",
+      "en": "Wuhan's flood-control headquarters reported that, after continuous rain and upstream inflow, the Yangtze Hankou station reached its 25.00 m warning level by 22:00 on 7 July; several tributaries were at or near warning levels. A Level IV flood-control response began at 12:00 on 8 July."
+    },
+    "source": {
+      "name": { "zh-CN": "武汉市人民政府门户网站（来源：长江日报）", "en": "Wuhan Municipal People's Government (source: Changjiang Daily)" },
+      "url": "https://www.wuhan.gov.cn/sy/whyw/202607/t20260708_2818446.shtml",
+      "kind": "official_notice"
+    },
+    "published": "2026-07-08",
+    "places": ["武汉", "Wuhan"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "xinhua-2026-07-09-water-level-en",
+    "hazard": "flood",
+    "title": {
+      "en": "Water level in Wuhan section of Yangtze River rises obviously due to heavy rainfall",
+      "zh-CN": "强降雨导致长江武汉段水位明显上涨"
+    },
+    "summary": {
+      "en": "Xinhua reported that heavy rainfall raised the Yangtze River in Wuhan on 8 July 2026. The Yangtze Hankou monitoring station reached 25.11 m, 0.11 m above the warning mark. Photos show flood-control staff checking levees and riverside platforms submerged.",
+      "zh-CN": "新华社报道，2026年7月8日强降雨使长江武汉段水位明显上涨，长江汉口站水位达到25.11米，超设防水位0.11米。照片显示防汛人员巡查堤防，江边亲水平台被水淹没。"
+    },
+    "source": {
+      "name": { "en": "Xinhua", "zh-CN": "新华社" },
+      "url": "http://english.news.cn/20260709/fb3a9c0ad30c4ee3af26dcd477236e22/c.html",
+      "kind": "official_news"
+    },
+    "published": "2026-07-09",
+    "places": ["武汉", "Wuhan"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "xinhua-2026-07-09-water-level-zh",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "长江武汉汉口站水位超设防水位",
+      "en": "Hankou station in Wuhan exceeds the flood warning level"
+    },
+    "summary": {
+      "zh-CN": "7月8日，受强降雨影响，长江武汉段水位明显上涨，长江汉口站水位25.11米，超设防水位0.11米。武汉水务部门巡查堤防、排查隐患并划定警戒区域。",
+      "en": "On 8 July heavy rainfall raised the Yangtze River in Wuhan. The Hankou station reached 25.11 m, 0.11 m above the warning level; water authorities patrolled levees, checked hazards and set warning zones."
+    },
+    "source": {
+      "name": { "zh-CN": "新华网", "en": "Xinhua" },
+      "url": "https://www.xinhuanet.com/photo/20260709/b832513b528a4530b3c2ef92e8ac9308/c.html",
+      "kind": "official_news"
+    },
+    "published": "2026-07-09",
+    "places": ["武汉", "Wuhan"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "hubei-cma-2026-07-09-rain",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "【汛期一线】跟随三个镜头，看湖北全力应对强降雨天气",
+      "en": "Hubei meteorological services respond to heavy rainfall"
+    },
+    "summary": {
+      "zh-CN": "湖北省气象局于7月2日17时启动重大气象灾害（暴雨、强对流）三级应急响应。文章记录7月2日夜间起武汉（含黄陂等）的强对流暴雨、地质灾害风险预警与排查应对。",
+      "en": "The Hubei Meteorological Service activated a Level III major meteorological disaster response for rainstorms and severe convection at 17:00 on 2 July. The article records heavy convective rain, geological-hazard warnings and response measures in Wuhan (including Huangpi) starting on the night of 2 July."
+    },
+    "source": {
+      "name": { "zh-CN": "湖北省气象局", "en": "Hubei Meteorological Service" },
+      "url": "https://hb.cma.gov.cn/xwzx/qxyw/202607/t20260709_7914046.html",
+      "kind": "official_met"
+    },
+    "published": "2026-07-09",
+    "places": ["武汉", "Wuhan", "黄陂", "Huangpi"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "wuhan-flood-2026-07-12-agriculture",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "人民网：武汉全力应对强降雨天气 守护农业生产安全",
+      "en": "Wuhan responds to heavy rain to protect agricultural production"
+    },
+    "summary": {
+      "zh-CN": "以人民网报道为来源，武汉市遭遇台风外围环流带来的强降雨，大部分街道累计雨量40至80毫米，部分点位超过100毫米；农业部门排查27处农田易涝风险点并调度排涝。",
+      "en": "A People's Daily report republished by Wuhan said heavy rain from a typhoon's outer circulation brought 40–80 mm to most street areas, with some points above 100 mm. Agricultural authorities identified 27 flood-prone farmland sites and coordinated drainage."
+    },
+    "source": {
+      "name": { "zh-CN": "武汉市人民政府门户网站（来源：人民网）", "en": "Wuhan Municipal People's Government (source: People's Daily)" },
+      "url": "https://www.wuhan.gov.cn/sy/kwh/202607/t20260712_2819786.shtml",
+      "kind": "official_news"
+    },
+    "published": "2026-07-12",
+    "places": ["武汉", "Wuhan"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  },
+  {
+    "id": "wuhan-flood-2026-07-22-red-warning",
+    "hazard": "flood",
+    "title": {
+      "zh-CN": "湖北省武汉市发布暴雨红色预警",
+      "en": "Wuhan issues a red rainstorm warning"
+    },
+    "summary": {
+      "zh-CN": "武汉市气象台7月22日13时1分将暴雨预警信号升级为红色：过去3小时中心城区武昌片区、东湖高新部分街道降雨30毫米，预计未来3小时仍有50至70毫米，累计雨量可达100毫米；城乡积涝、地质灾害和中小河流洪水风险极高。",
+      "en": "At 13:01 on 22 July the Wuhan meteorological observatory upgraded its rainstorm warning to red. Past-three-hour rainfall reached 30 mm in parts of central Wuhan, with another 50–70 mm expected and totals up to 100 mm. Urban waterlogging, geological hazards and small-river flooding were rated high risk."
+    },
+    "source": {
+      "name": { "zh-CN": "国家应急广播网", "en": "China National Emergency Broadcasting" },
+      "url": "http://www.cneb.gov.cn/yjxx/hsyj/20260722/t20260722_527723522.html",
+      "kind": "official_warning"
+    },
+    "published": "2026-07-22",
+    "places": ["武汉", "Wuhan", "武昌", "Wuchang", "东湖高新", "East Lake High-tech"],
+    "place_ids": ["osm:R3076268"],
+    "place_bbox": [113.6967, 29.9731, 115.0769, 31.3622],
+    "retrieved_at": "2026-12-20"
+  }
+]

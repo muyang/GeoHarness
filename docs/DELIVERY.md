@@ -1,6 +1,6 @@
 # GeoHarness delivery baseline — Rust
 
-Date: 2026-12-17 (switch to Rust); phase-8 update and Wuhan flood follow-up 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
+Date: 2026-12-17 (switch to Rust); phase-8 update, Wuhan flood follow-up and acceptance-review follow-up 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
 decision, what changed to make the Rust server the default, what was verified, and the parity gaps that are
 still open. Command-level evidence is in
 [`docs/evidence/2026-12-17-rust-switch.md`](evidence/2026-12-17-rust-switch.md).
@@ -24,7 +24,7 @@ triggered fallback chains; phase-4 adds rules-only question/search routing when 
 model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
 artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations and
 discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. `cargo test
---workspace` is 367 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+--workspace` is 372 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
 HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
 execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). The phase-8 build's plan-only run is **30/30 discovery and 30/30 composability** (§7); its full 30-case `--run` completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29**. Phase 8 closes the real local-workspace connector, re-placement of runtime-replanned and workflow-expanded steps, the GeoKG answer graph, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh. Remaining
@@ -379,6 +379,36 @@ execution and acceptance. Evidence: `docs/evidence/2026-12-20-wuhan-flood-exposu
 `docs/evidence/wuhan-flood-exposure-2026-12-20.json`,
 `docs/evidence/bench-rust-2026-12-20-wuhan-fix.json`.
 
+### Phase 9 (2026-12-20): acceptance readiness review
+
+Every plan and run report now carries an acceptance-readiness review, separate from the task's
+automatic acceptance checks. It reports four method criteria (scientific validity,
+reproducibility, economy, credibility), a five-way data-fit audit (space, time, resolution,
+source, quality), event-record evidence, and remediation actions. It searches a curated public
+event registry, the visible data catalogue and peer knowledge; candidate event catalogues from
+the resource directory are listed but not queried online. The rules path remains the planning
+route when the model is unavailable. `POST /api/plan` attaches the review, and
+`POST /api/plan/review` re-reviews an existing or hand-edited plan without replanning. The task
+card, canvas inspector, results pane and reports show the verdict; reports also carry the plan's
+assumptions. Private user/workspace cards are filtered by caller.
+
+For the July 2026 Wuhan flood question the review finds **seven curated public event records**
+(2026-07-07 to 2026-07-22) and the derived Sentinel-1 data card, but returns **not_ready**:
+the event footprint is derived and has no independent validation, its coverage is about 1.7% of
+the requested Wuhan bbox, the population vintage ends in 2020, and the quality criteria have no
+validation report. The plan still runs (`run_3d577a93`, 13 districts, automatic acceptance 4/4),
+but it is presented as an exploratory central-Wuhan result, not a full-Wuhan estimate. Evidence:
+`docs/evidence/2026-12-20-wuhan-readiness-review.md` and
+`docs/evidence/wuhan-readiness-2026-12-20.json`.
+
+`cargo test --workspace` is **372 passing** (60 + 146 + 153 + 4 + 7 + 2); the web typecheck,
+production build and 138 TypeScript tests pass. New tests cover event detection and
+place/record matching, the method review, the data audit, remediation/source selection, the
+ported `method_for` case citation and `/api/plan/review`. The 30-case benchmark was not rerun
+because this review is attached after planning and does not change planning or execution. The
+review is implemented in the supported Rust server and web app; the TypeScript reference server
+has not been brought to parity for this new field.
+
 ## 8. Residual work before external production
 
 1. Close the remaining small parity edges: the chain planner's specialised shapes; workflow-internal
@@ -392,3 +422,6 @@ execution and acceptance. Evidence: `docs/evidence/2026-12-20-wuhan-flood-exposu
    phase.
 4. Operations: restrict registration, automate backups, monitoring, TLS and key rotation; see
    `docs/DEPLOYMENT.md`.
+5. The event registry is curated; connect live event-catalogue queries (e.g. GDACS/CEMS) when
+   network access and rate limits allow. The review currently lists those catalogues but does
+   not query them online.

@@ -11,6 +11,7 @@ import { IssueList, Spinner, StatusTag } from '../../components/bits.tsx';
 import { Icon } from '../../components/Icon.tsx';
 import type { Plan } from '../../../../shared/schema/index.ts';
 import { MethodNote } from './Answer.tsx';
+import { Readiness } from './Readiness.tsx';
 import { type Acquired, GapList } from './Gaps.tsx';
 
 /** What a clear task needs (what, where, when, result): a guide before the first question, then the state of each part with a fix at hand. */
@@ -179,10 +180,13 @@ export function TaskCard({ task, r, busy, running, onPlan, onRun, onSweep, onDet
       )}
       {r?.gaps?.length ? <GapList gaps={r.gaps} onUploaded={onUploaded} onAcquired={onAcquired} onBox={onBox} /> : errors.length > 0 && <span className="xs" style={{ color: 'var(--bad)' }}>{errors.slice(0, 2).map((e) => e.message).join(' · ')}</span>}
       {r?.method && <MethodNote m={r.method} />}
+      {r?.readiness && <Readiness r={r.readiness} onUploaded={onUploaded} onAcquired={onAcquired} />}
       {(plan || !gaps.length) && (
         <div className="card-foot">
           {plan && (r?.report?.ok
-            ? <span className="xs foot-state ok"><Icon name="check" size={12} />{t('wb.ready', { n: steps.length })}{r?.planner === 'manual' ? ` · ${t('wb.editedCanvas')}` : ''}</span>
+            ? r?.readiness && r.readiness.verdict !== 'ready'
+              ? <span className="xs foot-state warn" title={r.readiness.summary}>{t('wb.reviewAttention', { fail: r.readiness.counts.fail, warn: r.readiness.counts.warn })}</span>
+              : <span className="xs foot-state ok"><Icon name="check" size={12} />{t('wb.ready', { n: steps.length })}{r?.planner === 'manual' ? ` · ${t('wb.editedCanvas')}` : ''}</span>
             : <span className="xs foot-state bad">{t('wb.invalid')}</span>)}
           <span className="grow" />
           {plan ? <RunButton plan={plan} disabled={!r?.report?.ok || !!busy || running} onRun={onRun} onSweep={onSweep} />
@@ -416,6 +420,7 @@ export function PlanInfo({ r }: { r: PlanResult }) {
       )}
       {report && report.issues.some((i) => !i.stepId) && <IssueList issues={report.issues.filter((i) => !i.stepId)} />}
       {plan && plan.assumptions.length > 0 && <div className="xs"><b>{t('wb.assumptions')}</b><ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>{plan.assumptions.map((a, i) => <li key={i}>{a}</li>)}</ul></div>}
+      {r.readiness && <Readiness r={r.readiness} compact />}
     </section>
   );
 }

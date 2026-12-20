@@ -804,6 +804,15 @@ pub fn markdown(report: &Value) -> String {
             }
         }
     }
+    let assumptions = report.get("assumptions").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !assumptions.is_empty() {
+        out.push_str("\n## 假设 / Assumptions\n\n");
+        for assumption in assumptions {
+            if let Some(text) = assumption.as_str() {
+                out.push_str(&format!("- {text}\n"));
+            }
+        }
+    }
     if let Some(run) = report.pointer("/reproducibility/runs/0/id").and_then(Value::as_str) {
         out.push_str(&format!("\n## 复现 / Reproduce\n\n- 运行 / Run: `{run}`\n- 清单 / Manifest: `/api/runs/{run}/manifest`\n"));
     }
