@@ -8,10 +8,10 @@
 //! a named region or the study area, time resolution (year, month, "since", season
 //! defaults, latest), and the output/acceptance sets the goal template declares.
 //!
-//! What is not (and says so in the returned task's notes): place names are not
-//! resolved — there is no gazetteer in this port yet — so "population of Nairobi"
-//! comes back with a blocking area question instead of Nairobi's bbox. Composite
-//! questions, follow-ups and the case-study goal are not ported either.
+//! This function itself stays offline. The request handler fills named places
+//! from the gazetteer after parsing (see `places::fill_area`); without a
+//! gazetteer they stay a blocking question rather than silently using the study
+//! area. Composite questions and follow-ups have their own shaping routines here.
 
 use std::sync::OnceLock;
 
@@ -1083,12 +1083,7 @@ fn parse_task_rules_base(
                 &format!("{zh_name}：近似范围 {bbox:?}。"),
             ),
         })
-    } else if !template.map(|tpl| tpl.indicator).unwrap_or(false)
-        && (utterance.to_lowercase().contains("wuhan")
-            || utterance.contains("武汉")
-            || utterance.to_lowercase().contains("study area")
-            || utterance.contains("研究区"))
-    {
+    } else if utterance.to_lowercase().contains("study area") || utterance.contains("研究区") {
         json!({
             "value": { "name": sa_en, "bbox": sa_bbox },
             "status": "explicit",
@@ -1104,8 +1099,8 @@ fn parse_task_rules_base(
             "status": "missing",
             "blocking": true,
             "note": t(
-                "Which place? Draw an area on the map (place names are not resolved in this build yet).",
-                "哪个地方？请在地图上绘制区域（当前版本还不能解析地名）。",
+                "Which place? Name a place the gazetteer knows, or draw an area on the map.",
+                "哪个地方？请写一个地名，或在地图上绘制区域。",
             ),
         })
     } else if template.map(|tpl| tpl.country_level).unwrap_or(false) {
@@ -2158,9 +2153,158 @@ fn missing_composite_criteria(store: &Shared, task: &Value, user: Option<&gh_cor
     gaps
 }
 
+/// A raster data source that can serve one of `semantics`, ranked over the
+/// task area. Hazard data are often narrower concepts (flood extent is a kind
+/// of hazard extent), so the caller can offer several meanings.
+fn pick_raster_card<'a>(
+    cards: &'a [Value],
+    semantics: &[&str],
+    area: Option<[f64; 4]>,
+) -> Option<&'a Value> {
+    let rasters: Vec<Value> = cards
+        .iter()
+        .filter(|card| {
+            card_first_output(card)
+                .and_then(|port| port.get("kind"))
+                .and_then(Value::as_str)
+                == Some("raster")
+        })
+        .cloned()
+        .collect();
+    for semantic in semantics {
+        if let Some(found) = pick_data_card(&rasters, semantic, area) {
+            let id = found.get("id").and_then(Value::as_str)?.to_string();
+            return cards.iter().find(|card| card.get("id").and_then(Value::as_str) == Some(id.as_str()));
+        }
+    }
+    None
+}
+
+/// The population raster for a flood overlay is chosen for the hazard's
+/// coverage, not for the larger reporting area. The deliverable may be per
+/// district all over Wuhan while the available flood mask is Central Wuhan;
+/// aligning a Central Wuhan mask to a global population grid would be 98%
+/// NoData. Among sources that cover the hazard, the smallest coverage (the
+/// most local one) wins, so the mask is aligned to the local grid.
+fn pick_population_for_hazard<'a>(
+    cards: &'a [Value],
+    hazard: &Value,
+    area: Option<[f64; 4]>,
+) -> Option<&'a Value> {
+    let target = card_bbox(hazard).or(area);
+    if let Some(target) = target {
+        let mut best: Option<(&Value, f64)> = None;
+        for card in cards {
+            let Some(port) = card_first_output(card) else { continue };
+            if port.get("kind").and_then(Value::as_str) != Some("raster")
+                || port.get("semantic").and_then(Value::as_str) != Some("population.count")
+            {
+                continue;
+            }
+            let Some(bbox) = card_bbox(card) else { continue };
+            if !contains(bbox, target) {
+                continue;
+            }
+            if pick_data_card(std::slice::from_ref(card), "population.count", Some(target)).is_none() {
+                continue;
+            }
+            let deg2 = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]);
+            if best.map(|(_, best_deg2)| deg2 < best_deg2).unwrap_or(true) {
+                best = Some((card, deg2));
+            }
+        }
+        if let Some((card, _)) = best {
+            return Some(card);
+        }
+    }
+    pick_raster_card(cards, &["population.count"], area)
+}
+
+/// Flood exposure: hazard mask → align to the population grid (a boolean mask
+/// becomes the share of each population cell) → exposure overlay → zonal
+/// statistics → map and uncertainty note.
+///
+/// This is the shape the TypeScript contract planner produces and its validator
+/// repair turns a boolean mask into `method: fraction`. Returning an honest
+/// missing-resource result here avoids a plan whose overlay has an unconnected
+/// `hazard` input.
+fn flood_chain(chain: &mut Chain, task: &Value) -> Result<Vec<String>, &'static str> {
+    let mut assumptions: Vec<String> = Vec::new();
+    let area = task_bbox(task);
+    let hazard = pick_raster_card(&chain.cards, &["hazard.extent", "flood.extent"], area)
+        .ok_or("hazard.extent")?
+        .clone();
+    let hazard_id = hazard.get("id").and_then(Value::as_str).ok_or("hazard.extent")?.to_string();
+    let population = pick_population_for_hazard(&chain.cards, &hazard, area)
+        .ok_or("population.count")?
+        .clone();
+    let population_id = population
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("population.count")?
+        .to_string();
+    // Population is not the event period (the flood is July 2026, WorldPop ends
+    // in 2020). Pin the read to the source's latest instead of asking the node
+    // for 2026 population cells it cannot supply; the uncertainty note carries
+    // the age difference.
+    let population_ref = format!("card:{population_id}@latest");
+    let zones = zone_card_id(&chain.cards, task).ok_or("admin.boundary")?;
+    let method = match card_first_output(&hazard)
+        .and_then(|port| port.get("valueKind"))
+        .and_then(Value::as_str)
+    {
+        Some("boolean") => "fraction",
+        Some("count") => "sum",
+        _ => "bilinear",
+    };
+    let mut align_inputs = Map::new();
+    align_inputs.insert("source".into(), json!(format!("card:{hazard_id}")));
+    align_inputs.insert("reference".into(), json!(population_ref));
+    let aligned = chain
+        .add(
+            "gc:operator/raster-align",
+            align_inputs,
+            Map::from_iter([("method".to_string(), json!(method))]),
+        )
+        .ok_or("gc:operator/raster-align")?;
+    let mut overlay_inputs = Map::new();
+    overlay_inputs.insert("hazard".into(), json!(aligned));
+    overlay_inputs.insert("population".into(), json!(population_ref));
+    let exposed = chain
+        .add("gc:operator/exposure-overlay", overlay_inputs, Map::new())
+        .ok_or("gc:operator/exposure-overlay")?;
+    let mut stats_inputs = Map::new();
+    stats_inputs.insert("values".into(), json!(exposed));
+    stats_inputs.insert("zones".into(), json!(format!("card:{zones}")));
+    let table = chain
+        .add("gc:operator/zonal-stats", stats_inputs, Map::new())
+        .ok_or("gc:operator/zonal-stats")?;
+    chain.add_map_and_note(&table).ok_or("cartography.map")?;
+    let task_end = task.pointer("/time/value/end").and_then(Value::as_str);
+    let population_end = population
+        .pointer("/discoverable/coverage/temporal/end")
+        .and_then(Value::as_str);
+    if let (Some(task_end), Some(population_end)) = (task_end, population_end) {
+        if population_end < task_end {
+            assumptions.push(format!(
+                "Population comes from the latest available WorldPop coverage (through {population_end}), not the flood event period."
+            ));
+        }
+    }
+    if let (Some(area), Some(covered)) = (area, card_bbox(&hazard)) {
+        if !contains(covered, area) {
+            assumptions.push(
+                "The available flood mask covers only part of the requested area; districts outside its coverage have no flood cells.".into(),
+            );
+        }
+    }
+    Ok(assumptions)
+}
+
 fn specialized_plan(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> Option<Value> {
     let goal = task.pointer("/goal/value").and_then(Value::as_str)?;
-    if !(goal.starts_with("indicator.") || goal.starts_with("composite.") || goal.starts_with("kg:")) {
+    let flood = goal == "flood.exposure";
+    if !(flood || goal.starts_with("indicator.") || goal.starts_with("composite.") || goal.starts_with("kg:")) {
         return None;
     }
     // Only the product shapes this planner can finish; others keep the old builder.
@@ -2174,19 +2318,48 @@ fn specialized_plan(store: &Shared, task: &Value, user: Option<&gh_core::User>) 
     }
     let cards = cards_for(store, user);
     let mut chain = Chain::new(&cards);
-    if goal.starts_with("composite.") {
+    let mut assumptions: Vec<String> = Vec::new();
+    if flood {
+        match flood_chain(&mut chain, task) {
+            Ok(notes) => assumptions = notes,
+            Err(semantic) => return Some(json!({
+                "status": "failed",
+                "planner": "template",
+                "plan": null,
+                "report": {
+                    "ok": false,
+                    "issues": [{
+                        "code": "MISSING_RESOURCE",
+                        "severity": "error",
+                        "message": format!("No readable source covers this area for {semantic}."),
+                    }],
+                },
+                "attempts": [{ "n": 1, "origin": "template", "ok": false }],
+                "questions": [],
+                "gaps": [{
+                    "semantic": semantic,
+                    "goal": goal,
+                    "reason": format!("no readable data source covers this area for {semantic}"),
+                }],
+            })),
+        }
+    } else if goal.starts_with("composite.") {
         composite_chain(&mut chain, task)?;
     } else {
         indicator_chain(&mut chain, task)?;
     }
-    add_fallbacks(&mut chain, task);
+    // Flood fallbacks would need their own grid alignment. The reference drops
+    // fallbacks that fail validation; keeping the primary chain is safer.
+    if !flood {
+        add_fallbacks(&mut chain, task);
+    }
     let mut plan = json!({
         "id": gh_core::new_id("plan"),
         "taskId": task.get("id"),
         "origin": "template",
         "attempt": 1,
         "steps": chain.steps,
-        "assumptions": [],
+        "assumptions": assumptions,
     });
     if !chain.groups.is_empty() {
         plan["groups"] = json!(chain.groups);
@@ -2300,13 +2473,7 @@ pub fn plan_task(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> 
                             source.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         inputs.insert(name.to_string(), json!(format!("card:{source_id}")));
                     }
-                    None => issues.push(json!({
-                        "code": "MISSING_INPUT",
-                        "severity": "error",
-                        "stepId": step_id,
-                        "input": name,
-                        "message": format!("Required input \"{name}\" of step {step_id} is not connected."),
-                    })),
+                    None => {}
                 }
             }
         }
@@ -2356,6 +2523,9 @@ pub fn plan_task(store: &Shared, task: &Value, user: Option<&gh_core::User>) -> 
             .unwrap_or_default();
         for port in inputs_of(card) {
             let Some(name) = port.get("name").and_then(Value::as_str) else { continue };
+            if port.get("required") == Some(&Value::Bool(false)) {
+                continue;
+            }
             if !bound.iter().any(|b| b == name) {
                 issues.push(json!({
                     "code": "MISSING_INPUT",
@@ -2550,6 +2720,126 @@ mod tests {
         assert_eq!(task["area"]["status"], "assumption");
         assert_eq!(task["area"]["value"]["name"], "Central Wuhan");
         assert_eq!(task["lang"], "en");
+    }
+
+    #[test]
+    fn a_named_wuhan_flood_defers_its_area_to_the_gazetteer() {
+        let task = parse_task_rules(
+            &store(),
+            "2026 年 7 月武汉洪水中，各区县有多少人口暴露？",
+            &MapContext::default(),
+            None,
+        );
+        assert_eq!(task["goal"]["value"], "flood.exposure");
+        assert_eq!(task["time"]["value"]["start"], "2026-07-01");
+        assert_eq!(task["time"]["value"]["end"], "2026-07-31");
+        // The parser must not make the central study-area box an explicit Wuhan
+        // answer; the request handler fills named places from the gazetteer.
+        assert_eq!(task["area"]["status"], "assumption", "{task}");
+        assert_eq!(task["area"]["source"], "default", "{task}");
+    }
+
+    #[test]
+    fn a_flood_exposure_plan_connects_and_aligns_its_hazard_mask() {
+        let store = store();
+        let mut task = parse_task_rules(
+            &store,
+            "2026 年 7 月武汉洪水中，各区县有多少人口暴露？",
+            &MapContext::default(),
+            None,
+        );
+        task["area"] = json!({
+            "value": {
+                "name": "武汉", "place": "osm:R3076268",
+                "iso3": "CHN", "bbox": [113.6967, 29.9731, 115.0769, 31.3622]
+            },
+            "status": "assumption", "source": "gazetteer", "blocking": false
+        });
+        task["outputs"]["value"][0]["groupBy"] = json!("admin.boundary.l3");
+        // The live peer supplies a global population card and a true Wuhan
+        // district layer. The hazard's Central Wuhan coverage must still choose
+        // the local 100 m population grid for alignment, while the reporting
+        // zones are the true Wuhan ADM3 units.
+        {
+            let mut state = store.lock();
+            state.cards.push(json!({
+                "id": "gc:data/ggpg.worldpop-1km-2020", "type": "data",
+                "source": "third_party", "status": "public",
+                "discoverable": {
+                    "coverage": { "bbox": [-180, -90, 180, 90] },
+                    "provider": { "id": "worldpop", "node": "ggpg" }
+                },
+                "invocable": {
+                    "binding": { "protocol": "geomcp", "uri": "geomcp://ggpg/worldpop" },
+                    "outputs": [{
+                        "name": "population", "kind": "raster",
+                        "semantic": "population.count", "valueKind": "count",
+                        "resolution": { "value": 1, "unit": "km" }
+                    }]
+                }
+            }));
+            state.cards.push(json!({
+                "id": "gc:data/ggpg.gb-adm3", "type": "data",
+                "source": "public", "status": "public",
+                "discoverable": { "coverage": { "bbox": [-180, -90, 180, 90] } },
+                "invocable": {
+                    "binding": { "protocol": "geomcp", "uri": "geomcp://ggpg/adm3" },
+                    "outputs": [{ "name": "zones", "kind": "vector", "semantic": "admin.boundary.l3" }]
+                }
+            }));
+        }
+        let view = plan_task(&store, &task, None);
+        assert_eq!(view["status"], "planned", "{view}");
+        let steps = view["plan"]["steps"].as_array().expect("steps");
+        let cards: Vec<&str> = steps.iter().filter_map(|s| s["cardId"].as_str()).collect();
+        assert_eq!(
+            cards,
+            vec![
+                "gc:operator/raster-align",
+                "gc:operator/exposure-overlay",
+                "gc:operator/zonal-stats",
+                "gc:operator/choropleth",
+                "gc:skill/uncertainty-note"
+            ],
+            "{view}"
+        );
+        assert_eq!(steps[0]["inputs"]["source"], "card:gc:data/s1-flood-mask");
+        assert_eq!(steps[0]["params"]["method"], "fraction");
+        assert_eq!(steps[1]["inputs"]["hazard"], "step:s1.aligned");
+        assert_eq!(steps[0]["inputs"]["reference"], "card:gc:data/worldpop-2020@latest");
+        assert_eq!(steps[1]["inputs"]["population"], "card:gc:data/worldpop-2020@latest");
+        assert_eq!(steps[2]["inputs"]["values"], "step:s2.exposed");
+        assert_eq!(steps[2]["inputs"]["zones"], "card:gc:data/ggpg.gb-adm3");
+        let notes: Vec<&str> = view["plan"]["assumptions"]
+            .as_array()
+            .expect("assumptions")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(notes.iter().any(|n| n.contains("latest available WorldPop")), "{view}");
+        assert!(notes.iter().any(|n| n.contains("covers only part")), "{view}");
+        assert!(view["report"]["issues"].as_array().expect("issues").is_empty(), "{view}");
+    }
+
+    #[test]
+    fn a_generic_planner_reports_a_missing_required_input_once() {
+        let store = store();
+        let mut task = parse_task_rules(
+            &store,
+            "2026 年 7 月武汉洪水中，各区县有多少人口暴露？",
+            &MapContext::default(),
+            None,
+        );
+        // Force the older generic builder: the audit below its port-binding loop
+        // must report the unconnected hazard exactly once.
+        task["goal"]["value"] = json!("sandbox");
+        let view = plan_task(&store, &task, None);
+        let issues = view["report"]["issues"].as_array().expect("issues");
+        let hazards = issues
+            .iter()
+            .filter(|issue| issue["code"] == "MISSING_INPUT" && issue["input"] == "hazard")
+            .count();
+        assert_eq!(hazards, 1, "{view}");
     }
 
     #[test]

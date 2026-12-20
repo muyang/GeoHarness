@@ -1,6 +1,6 @@
 # GeoHarness delivery baseline — Rust
 
-Date: 2026-12-17 (switch to Rust); phase-8 update 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
+Date: 2026-12-17 (switch to Rust); phase-8 update and Wuhan flood follow-up 2026-12-20. Repository: `GeoHarness_Collab` (SDK 1.2.0). This note records the
 decision, what changed to make the Rust server the default, what was verified, and the parity gaps that are
 still open. Command-level evidence is in
 [`docs/evidence/2026-12-17-rust-switch.md`](evidence/2026-12-17-rust-switch.md).
@@ -24,7 +24,7 @@ triggered fallback chains; phase-4 adds rules-only question/search routing when 
 model-first multi-task parts, previous-selected zones and artifact download retries; phase-5 streams remote
 artifact downloads under a per-read timeout; phase-6 adds model-failure question fallback, GeoKG citations and
 discovery leads in answers, authorized workspace concurrency and fallback-cycle validation. `cargo test
---workspace` is 363 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
+--workspace` is 367 passing (§7). The executor expands plan loop groups, selects planned fallbacks when their primary step
 fails, applies node checks/partial coverage, computes automatic acceptance, and runs batch/sweep jobs off the
 HTTP handler. The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30,
 execution 29/29, acceptance 29/29** (§7); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (§7). The phase-8 build's plan-only run is **30/30 discovery and 30/30 composability** (§7); its full 30-case `--run` completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29**. Phase 8 closes the real local-workspace connector, re-placement of runtime-replanned and workflow-expanded steps, the GeoKG answer graph, resource-directory hits, GeoKG geo-entity mentions and live peer-knowledge refresh. Remaining
@@ -53,7 +53,7 @@ Environment: Node v22.22.1, Python 3.12.9, SDK 1.2.0 (core+sdk), local GeoNodes 
 :8790, OGE bridge :8793, GGPG :9861, GeoKG :9871, LLM Qwen (model `deepseek-v4.1-flash-1214`). The Rust
 server ran with the migrated TS store and the cache-backed catalogue.
 
-- `cargo test --workspace`: **363 passing** (60 gh-core, 138 gh-api lib, 152 gh-api HTTP, 4 + 7 + 2 in the other suites).
+- `cargo test --workspace`: **367 passing** (60 gh-core, 142 gh-api lib, 152 gh-api HTTP, 4 + 7 + 2 in the other suites).
 - `/api/health`: `ok: true`, `llm: true`, `registry.cards: 828`, nodes online.
 - `npm run typecheck` and `npx vite build` (reference frontend) were verified before the switch.
 - `npm run dev` now builds and starts the Rust server: `/api/health` returned `adapter: local`,
@@ -164,6 +164,9 @@ data, not committed); record them with the environment.
       acceptance**; rows `docs/evidence/bench-rust-2026-12-20-run-phase8.json`, plan-only
       `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`, narrative
       `docs/evidence/2026-12-20-phase8.md`.
+- [x] The July 2026 Wuhan flood-exposure question parses to true Wuhan ADM3 districts, produces a valid
+      five-step flood plan, and completes a run with all automatic acceptance checks; see
+      `docs/evidence/2026-12-20-wuhan-flood-exposure-fix.md`.
 - [ ] A TS-store account logs in, sees projects and settings; sessions survive a restart.
 - [ ] Quotas: a member's low plan returns 429 after the daily allowance; a project quota does the same.
 - [ ] Storage/card submission/review is verified against the registry in a staging environment.
@@ -354,13 +357,27 @@ cards, resource-tool reads go through the connector, the per-workspace node key 
 node unless an `ask` grant releases them. The real movement scenario passes **32/32**, including the kept and
 released result paths (`docs/evidence/movement-scenario-2026-12-20-phase8.json`).
 
-`cargo test --workspace` is **363 passing** (60 + 138 + 152 + 4 + 7 + 2). New tests cover workflow expansion
+`cargo test --workspace` is **367 passing** (60 + 142 + 152 + 4 + 7 + 2). New tests cover workflow expansion
 and re-placement in `/api/movement/check`, runtime alternative re-placement, graph activation, resource and
 GeoKG entity hits, live peer knowledge, the real connector inventory/key lifecycle and planner visibility of
 private workspace data. The phase-8 plan-only run is **30/30 discovery and 30/30 composability**
 (`docs/evidence/bench-rust-2026-12-20-plan-phase8.json`). The full phase-8 benchmark result:
 **30/30 discovery, 30/30 composability, 29/29 execution, 29/29 acceptance** (full rows
 `docs/evidence/bench-rust-2026-12-20-run-phase8.json`; plan-only rows `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`; narrative `docs/evidence/2026-12-20-phase8.md`).
+
+### Post-phase-8 fix: the Wuhan flood-exposure question (2026-12-20)
+
+The rules parser no longer forces every non-indicator question that mentions Wuhan onto the Central Wuhan
+study-area box; named places now go through the gazetteer (`osm:R3076268`, true Wuhan outline, 13 ADM3
+districts). The `flood.exposure` template now has a contract chain: Sentinel-1 mask → raster alignment
+(`fraction`) → exposure overlay → zonal statistics over `ggpg.gb-adm3` → choropleth → uncertainty note. It
+uses the latest available population (2020) and states that the available flood mask covers Central Wuhan
+only, so the five outer districts have no flood cells and show zero. Missing resources return an honest gap,
+and generic planning no longer duplicates an unconnected-input error on optional or required ports. The task
+plans and runs successfully; the seven Wuhan benchmark cases were re-run at 7/7 discovery, composability,
+execution and acceptance. Evidence: `docs/evidence/2026-12-20-wuhan-flood-exposure-fix.md`,
+`docs/evidence/wuhan-flood-exposure-2026-12-20.json`,
+`docs/evidence/bench-rust-2026-12-20-wuhan-fix.json`.
 
 ## 8. Residual work before external production
 

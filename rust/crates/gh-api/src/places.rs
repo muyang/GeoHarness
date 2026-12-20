@@ -344,6 +344,66 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_named_wuhan_flood_uses_the_gazetteer_outline() {
+        use axum::routing::post;
+        use axum::Json;
+        let app = axum::Router::new().route(
+            "/geomcp",
+            post(|Json(body): Json<Value>| async move {
+                let id = body.get("id").cloned().unwrap_or(json!(1));
+                let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+                let skill = body.pointer("/params/skill").and_then(Value::as_str).unwrap_or("");
+                let result = if method == "geo.capabilities" {
+                    json!({ "status": "ok", "skills": [{ "name": "place.find" }] })
+                } else if skill == "place.find" {
+                    json!({ "status": "ok", "outputs": { "places": [{
+                        "key": "osm:R3076268", "kind": "city", "admin_level": 2,
+                        "iso3": "CHN", "name_en": "Wuhan", "name_zh": "武汉",
+                        "bbox": [113.6967, 29.9731, 115.0769, 31.3622]
+                    }] } })
+                } else {
+                    return Json(json!({ "jsonrpc": "2.0", "id": id,
+                        "error": { "code": 2001, "message": "unexpected method" } }));
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+
+        let _guard = crate::test_env::lock();
+        let previous = std::env::var("GH_PEERS").ok();
+        std::env::set_var("GH_PEERS", format!("gaz=http://{addr}"));
+        let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
+            gh_store::State::fresh(),
+            std::path::PathBuf::from("/tmp/nonexistent-places-flood-test.json"),
+        ));
+        let utterance = "2026 年 7 月武汉洪水中，各区县有多少人口暴露？";
+        let task = crate::planner::parse_task_rules(&store, utterance, &crate::planner::MapContext::default(), None);
+        assert_eq!(task["area"]["status"], "assumption", "{task}");
+        let filled = {
+            let store = store.clone();
+            let mut task = task.clone();
+            tokio::task::spawn_blocking(move || {
+                fill_area(&store, &mut task, utterance, "zh-CN").map(|place| (place, task))
+            })
+            .await
+            .unwrap()
+        };
+        match previous {
+            Some(value) => std::env::set_var("GH_PEERS", value),
+            None => std::env::remove_var("GH_PEERS"),
+        }
+        let (place, task) = filled.expect("a gazetteer place");
+        assert_eq!(place["key"], "osm:R3076268");
+        assert_eq!(task["area"]["value"]["place"], "osm:R3076268");
+        assert_eq!(task["area"]["source"], "gazetteer");
+        assert_eq!(task["area"]["value"]["bbox"], json!([113.6967, 29.9731, 115.0769, 31.3622]));
+        assert_eq!(task["outputs"]["value"][0]["groupBy"], "admin.boundary.l3");
+    }
+
     #[test]
     fn an_explicit_area_is_never_replaced() {
         let store: Shared = std::sync::Arc::new(crate::store::SharedState::new(
