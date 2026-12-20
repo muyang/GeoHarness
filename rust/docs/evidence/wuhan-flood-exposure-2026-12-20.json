@@ -1,0 +1,392 @@
+{
+  "question": "2026 年 7 月武汉洪水中，各区县有多少人口暴露？",
+  "generatedAt": "2026-12-20T02:59:19.003Z",
+  "before": {
+    "area": {
+      "name": "Central Wuhan",
+      "bbox": [
+        114.2,
+        30.5,
+        114.4,
+        30.66
+      ],
+      "source": "user",
+      "status": "explicit"
+    },
+    "planStatus": "failed",
+    "issue": "Required input \"hazard\" of step s1 is not connected. (reported twice)"
+  },
+  "parse": {
+    "goal": "flood.exposure",
+    "time": {
+      "end": "2026-07-31",
+      "start": "2026-07-01"
+    },
+    "area": {
+      "blocking": false,
+      "note": {
+        "en": "Resolved from the name in the request; check the box.",
+        "zh-CN": "根据请求中的地名解析，请核对范围。"
+      },
+      "source": "gazetteer",
+      "status": "assumption",
+      "value": {
+        "bbox": [
+          113.6967,
+          29.9731,
+          115.0769,
+          31.3622
+        ],
+        "iso3": "CHN",
+        "name": "武汉",
+        "place": "osm:R3076268"
+      }
+    },
+    "outputs": [
+      {
+        "form": "table",
+        "groupBy": "admin.boundary.l3",
+        "semantic": "population.exposed_count"
+      },
+      {
+        "form": "map",
+        "semantic": "cartography.map"
+      },
+      {
+        "form": "report",
+        "semantic": "report.uncertainty"
+      }
+    ],
+    "llmError": "Your token-plan quota has been exhausted."
+  },
+  "areaShape": {
+    "endpoint": "/api/places/osm%3AR3076268/shape",
+    "type": "FeatureCollection",
+    "features": 1,
+    "geometryType": "MultiPolygon"
+  },
+  "plan": {
+    "id": "plan_c310f839",
+    "status": "planned",
+    "report": {
+      "edges": {
+        "s1.reference": "valid",
+        "s1.source": "valid",
+        "s2.hazard": "valid",
+        "s2.population": "valid",
+        "s3.values": "valid",
+        "s3.zones": "valid",
+        "s4.features": "valid"
+      },
+      "issues": [],
+      "ok": true,
+      "passed": {
+        "s1": [],
+        "s2": [],
+        "s3": [],
+        "s4": [],
+        "s5": []
+      }
+    },
+    "assumptions": [
+      "Population comes from the latest available WorldPop coverage (through 2020-12-31), not the flood event period.",
+      "The available flood mask covers only part of the requested area; districts outside its coverage have no flood cells."
+    ],
+    "steps": [
+      {
+        "id": "s1",
+        "cardId": "gc:operator/raster-align",
+        "inputs": {
+          "reference": "card:gc:data/worldpop-2020@latest",
+          "source": "card:gc:data/s1-flood-mask"
+        },
+        "params": {
+          "method": "fraction"
+        }
+      },
+      {
+        "id": "s2",
+        "cardId": "gc:operator/exposure-overlay",
+        "inputs": {
+          "hazard": "step:s1.aligned",
+          "population": "card:gc:data/worldpop-2020@latest"
+        },
+        "params": {}
+      },
+      {
+        "id": "s3",
+        "cardId": "gc:operator/zonal-stats",
+        "inputs": {
+          "values": "step:s2.exposed",
+          "zones": "card:gc:data/ggpg.gb-adm3"
+        },
+        "params": {
+          "statistic": "sum"
+        }
+      },
+      {
+        "id": "s4",
+        "cardId": "gc:operator/choropleth",
+        "inputs": {
+          "features": "step:s3.table"
+        },
+        "params": {
+          "classes": 5
+        }
+      },
+      {
+        "id": "s5",
+        "cardId": "gc:skill/uncertainty-note",
+        "inputs": {
+          "result": "step:s3.table"
+        },
+        "params": {}
+      }
+    ]
+  },
+  "run": {
+    "id": "run_cfa0c63d",
+    "status": "succeeded",
+    "acceptance": {
+      "count": true,
+      "note": true,
+      "time": true,
+      "zones": true
+    },
+    "failure": null,
+    "steps": [
+      {
+        "stepId": "s1",
+        "cardId": "gc:operator/raster-align",
+        "status": "ok",
+        "checks": [
+          {
+            "name": "read:gc:data/worldpop-2020",
+            "ok": true,
+            "detail": "read from gh-data-01"
+          },
+          {
+            "name": "read:gc:data/s1-flood-mask",
+            "ok": true,
+            "detail": "read from gh-data-01"
+          },
+          {
+            "name": "inputs:connected",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "node:available",
+            "ok": true
+          },
+          {
+            "name": "execute",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "nodata.fraction<0.01",
+            "ok": true,
+            "detail": "NoData 0.00%"
+          }
+        ]
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/exposure-overlay",
+        "status": "ok",
+        "checks": [
+          {
+            "name": "read:gc:data/worldpop-2020",
+            "ok": true,
+            "detail": "read from gh-data-01"
+          },
+          {
+            "name": "inputs:connected",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "node:available",
+            "ok": true
+          },
+          {
+            "name": "execute",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "raster.same_grid",
+            "ok": true,
+            "detail": "hazard and population on one grid"
+          },
+          {
+            "name": "mass.bounded",
+            "ok": true,
+            "detail": "exposed 1,849 ≤ population 3,782,906"
+          }
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:operator/zonal-stats",
+        "status": "ok",
+        "checks": [
+          {
+            "name": "read:gc:data/ggpg.gb-adm3",
+            "ok": true,
+            "detail": "read from ggpg"
+          },
+          {
+            "name": "transfer",
+            "ok": true,
+            "detail": "adm3-c748bab20026b4c4.geojson (0.09 MB) fetched from ggpg"
+          },
+          {
+            "name": "inputs:connected",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "node:available",
+            "ok": true
+          },
+          {
+            "name": "execute",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "mass.conserved",
+            "ok": true,
+            "detail": "zone total 1,850 vs raster total in zones 1,849 (0.047%)"
+          },
+          {
+            "name": "range.plausible",
+            "ok": true,
+            "detail": "table: 13 values within 0 … ∞ (never negative)"
+          }
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:operator/choropleth",
+        "status": "ok",
+        "checks": [
+          {
+            "name": "inputs:connected",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "node:available",
+            "ok": true
+          },
+          {
+            "name": "execute",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "legend.matches_classes",
+            "ok": true,
+            "detail": "5 classes, 6 breaks"
+          }
+        ]
+      },
+      {
+        "stepId": "s5",
+        "cardId": "gc:skill/uncertainty-note",
+        "status": "ok",
+        "checks": [
+          {
+            "name": "inputs:connected",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "node:available",
+            "ok": true
+          },
+          {
+            "name": "execute",
+            "ok": true,
+            "detail": null
+          },
+          {
+            "name": "mentions.every_assumption",
+            "ok": true,
+            "detail": "0 assumptions"
+          }
+        ]
+      }
+    ]
+  },
+  "districts": [
+    {
+      "name": "江岸区",
+      "value": 62,
+      "parent": "武汉市"
+    },
+    {
+      "name": "江汉区",
+      "value": 18,
+      "parent": "武汉市"
+    },
+    {
+      "name": "硚口区",
+      "value": 212,
+      "parent": "武汉市"
+    },
+    {
+      "name": "汉阳区",
+      "value": 1016,
+      "parent": "武汉市"
+    },
+    {
+      "name": "武昌区",
+      "value": 161,
+      "parent": "武汉市"
+    },
+    {
+      "name": "青山区",
+      "value": 16,
+      "parent": "武汉市"
+    },
+    {
+      "name": "洪山区",
+      "value": 114,
+      "parent": "武汉市"
+    },
+    {
+      "name": "东西湖区",
+      "value": 251,
+      "parent": "武汉市"
+    },
+    {
+      "name": "汉南区",
+      "value": 0,
+      "parent": "武汉市"
+    },
+    {
+      "name": "蔡甸区",
+      "value": 0,
+      "parent": "武汉市"
+    },
+    {
+      "name": "江夏区",
+      "value": 0,
+      "parent": "武汉市"
+    },
+    {
+      "name": "黄陂区",
+      "value": 0,
+      "parent": "武汉市"
+    },
+    {
+      "name": "新洲区",
+      "value": 0,
+      "parent": "武汉市"
+    }
+  ]
+}

@@ -1,0 +1,246 @@
+{
+  "fallback_selection": {
+    "runId": "run_2c48f8f0",
+    "status": "succeeded",
+    "acceptance": {
+      "count": true,
+      "map": true,
+      "note": true,
+      "range": true
+    },
+    "evidence": [
+      {
+        "stepId": "s1",
+        "cardId": "gc:operator/zonal-stats",
+        "status": "failed",
+        "replacedBy": "s4",
+        "standby": null,
+        "failedChecks": [
+          "inputs:connected"
+        ],
+        "outputs": []
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:operator/zonal-stats",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/choropleth",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "map"
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:skill/uncertainty-note",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "note"
+        ]
+      }
+    ]
+  },
+  "loop_expansion": {
+    "runId": "run_673e73b7",
+    "status": "succeeded",
+    "acceptance": {
+      "count": false,
+      "map": true,
+      "note": true,
+      "range": true
+    },
+    "evidence": [
+      {
+        "stepId": "s1-2020",
+        "cardId": "gc:operator/point-count",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s1-2021",
+        "cardId": "gc:operator/point-count",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s1-2022",
+        "cardId": "gc:operator/point-count",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/zone-trend",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:operator/choropleth",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "map"
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:skill/uncertainty-note",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "note"
+        ]
+      }
+    ]
+  },
+  "composite_acceptance": {
+    "runId": "run_08655cf9",
+    "status": "succeeded",
+    "acceptance": {
+      "map": true,
+      "note": true,
+      "range": true,
+      "source": true
+    },
+    "evidence": [
+      {
+        "stepId": "s1",
+        "cardId": "gc:operator/zone-score",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/zone-select",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:operator/choropleth",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "map"
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:skill/uncertainty-note",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "note"
+        ]
+      }
+    ]
+  },
+  "wuhan_followup_acceptance": {
+    "runId": "run_2f771886",
+    "status": "succeeded",
+    "acceptance": {
+      "count": true,
+      "map": true,
+      "note": true,
+      "range": true
+    },
+    "evidence": [
+      {
+        "stepId": "s1",
+        "cardId": "gc:operator/zonal-stats",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "table"
+        ]
+      },
+      {
+        "stepId": "s4",
+        "cardId": "gc:operator/zonal-stats",
+        "status": "skipped",
+        "replacedBy": null,
+        "standby": true,
+        "failedChecks": [],
+        "outputs": []
+      },
+      {
+        "stepId": "s2",
+        "cardId": "gc:operator/choropleth",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "map"
+        ]
+      },
+      {
+        "stepId": "s3",
+        "cardId": "gc:skill/uncertainty-note",
+        "status": "ok",
+        "replacedBy": null,
+        "standby": null,
+        "failedChecks": [],
+        "outputs": [
+          "note"
+        ]
+      }
+    ]
+  }
+}

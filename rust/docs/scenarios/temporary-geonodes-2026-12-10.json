@@ -1,0 +1,400 @@
+{
+  "scenario": "temporary-geonodes",
+  "api": "http://127.0.0.1:8797",
+  "startedAt": "2026-12-10T06:46:56.163Z",
+  "checks": [
+    {
+      "name": "two members in the project",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "without its key the node is not admitted",
+      "ok": true,
+      "detail": "the node wants a key"
+    },
+    {
+      "name": "with the key it keeps the protocol",
+      "ok": true,
+      "detail": "✓ health ✓ jsonrpc ✓ describe ✓ identity ✓ jobs ✓ catalog ✓ cards"
+    },
+    {
+      "name": "…and nothing was admitted by checking",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "an address that is not a GeoNode is refused",
+      "ok": true,
+      "detail": "the node does not keep the protocol: GET /health answered HTTP 404 with status \"\""
+    },
+    {
+      "name": "somebody outside the project cannot add a node to it",
+      "ok": true,
+      "detail": "not a member of this project"
+    },
+    {
+      "name": "admitted for one hour",
+      "ok": true,
+      "detail": "field-064656: 1 data card, until 2026-12-10T07:46:58.442Z"
+    },
+    {
+      "name": "both members see its card",
+      "ok": true,
+      "detail": "gc:data/field-064656.clinics"
+    },
+    {
+      "name": "somebody outside the project does not",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the same node cannot be in two projects at once",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the run succeeds",
+      "ok": true,
+      "detail": "5 steps on gh-compute-01"
+    },
+    {
+      "name": "the file was served by the guest node",
+      "ok": true,
+      "detail": "gc:data/field-064656.clinics: 100 of 100 features in the request area — served by field-064656 (bbox gated)"
+    },
+    {
+      "name": "the report names the move from the guest node",
+      "ok": true,
+      "detail": "field-064656 → gh-compute-01 [open]"
+    },
+    {
+      "name": "a run outside the project cannot use the guest",
+      "ok": true,
+      "detail": "gc:data/field-064656.clinics is served by the guest node field-064656, which is not taking part in this project (its stay may have ended): add the node again un"
+    },
+    {
+      "name": "the computer is connected and can compute",
+      "ok": true,
+      "detail": "local-51510246"
+    },
+    {
+      "name": "its file stays on the computer",
+      "ok": true,
+      "detail": "gc:data/ws.51510246.my-clinics-40d38d"
+    },
+    {
+      "name": "the other member does not see the file",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "…and cannot run with it",
+      "ok": true,
+      "detail": "gc:data/ws.51510246.my-clinics-40d38d is private data from another member's local workspace: only its owner can run steps that read it (ask "
+    },
+    {
+      "name": "only the owner can let the computer take part",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the owner lets it take part for one hour",
+      "ok": true,
+      "detail": "2026-12-10T07:47:04.169Z"
+    },
+    {
+      "name": "the other member sees what it offers, not its folder",
+      "ok": true,
+      "detail": "[{\"id\":\"data.my-clinics.8eb740d38d\",\"cardId\":\"gc:data/ws.51510246.my-clinics-40d38d\",\"concept\":\"facility.hospital\",\"policy\":\"stay\"}]"
+    },
+    {
+      "name": "…and the card",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "somebody outside the project still does not",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the other member's run succeeds",
+      "ok": true,
+      "detail": "5 steps on local-51510246, gh-compute-01"
+    },
+    {
+      "name": "the count ran on the owner's computer and the file did not move",
+      "ok": true,
+      "detail": "point-count on local-51510246; moves of the file: 0"
+    },
+    {
+      "name": "when the owner ends it, the file is private again",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "…and the other member's run is refused again",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the other member cannot send the guest away",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "its stay can be made longer",
+      "ok": true,
+      "detail": "2026-12-10T14:47:06.286Z"
+    },
+    {
+      "name": "its card is gone",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "a plan that used it no longer runs",
+      "ok": true,
+      "detail": "contract_incompatible"
+    }
+  ],
+  "runs": [
+    {
+      "label": "guest data",
+      "by": "mate-261210064656",
+      "run": "run_d92ce566",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/field-064656.clinics",
+                "label": "clinics (field-064656)",
+                "cardId": "gc:data/field-064656.clinics",
+                "from": "field-064656",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/ggpg.worldpop-1km-2020",
+                "label": "WorldPop population counts 2000–2020 (1 km, global)",
+                "cardId": "gc:data/ggpg.worldpop-1km-2020",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        }
+      ]
+    },
+    {
+      "label": "guest data, outside",
+      "by": "other-261210064656",
+      "run": "run_ec7ab767",
+      "status": "failed",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "geoharness",
+          "status": "failed"
+        }
+      ]
+    },
+    {
+      "label": "private file, not taking part",
+      "by": "mate-261210064656",
+      "run": "run_6838c0f6",
+      "status": "failed",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "geoharness",
+          "status": "failed"
+        }
+      ]
+    },
+    {
+      "label": "private file, taking part",
+      "by": "mate-261210064656",
+      "run": "run_88b4f4ae",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "local-51510246",
+          "status": "ok",
+          "movement": {
+            "planned": "gh-compute-01",
+            "moves": [
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "local-51510246",
+                "policy": "open",
+                "basis": "open"
+              }
+            ],
+            "inPlace": [
+              "gc:data/ws.51510246.my-clinics-40d38d"
+            ]
+          }
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/ggpg.worldpop-1km-2020",
+                "label": "WorldPop population counts 2000–2020 (1 km, global)",
+                "cardId": "gc:data/ggpg.worldpop-1km-2020",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "s1.table",
+                "label": "s1.table",
+                "from": "local-51510246",
+                "to": "gh-compute-01",
+                "policy": "stay",
+                "basis": "summary"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        }
+      ]
+    },
+    {
+      "label": "private file, ended",
+      "by": "mate-261210064656",
+      "run": "run_30456afb",
+      "status": "failed",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "geoharness",
+          "status": "failed"
+        }
+      ]
+    },
+    {
+      "label": "guest data, after it left",
+      "by": "lead-261210064656",
+      "run": "run_6110e9ff",
+      "status": "failed",
+      "steps": []
+    }
+  ],
+  "finishedAt": "2026-12-10T06:47:06.294Z"
+}

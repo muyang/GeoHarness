@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Run",
+  "$defs": {
+    "Run": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "accepted",
+            "rejected"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        },
+        "acceptance": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "failure": {
+          "$ref": "#/$defs/FailureClass"
+        },
+        "publishedWorkflow": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "planId",
+        "status",
+        "evidence",
+        "createdAt"
+      ]
+    },
+    "Evidence": {
+      "type": "object",
+      "properties": {
+        "stepId": {
+          "type": "string"
+        },
+        "cardId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "failed",
+            "skipped"
+          ]
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": "string"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Check"
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "geojson": {}
+            },
+            "required": [
+              "uri",
+              "summary"
+            ]
+          }
+        },
+        "assumptions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "simulated": {
+          "default": false,
+          "type": "boolean"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "stepId",
+        "cardId",
+        "version",
+        "nodeId",
+        "status",
+        "startedAt",
+        "finishedAt",
+        "checks",
+        "outputs"
+      ]
+    },
+    "Check": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "ok"
+      ]
+    },
+    "FailureClass": {
+      "type": "string",
+      "enum": [
+        "intent_unclear",
+        "missing_resource",
+        "contract_incompatible",
+        "execution_failed",
+        "result_unacceptable"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/Run.schema.json"
+}

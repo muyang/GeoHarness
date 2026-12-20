@@ -1,0 +1,105 @@
+{
+  "summary": {
+    "at": "2026-12-17T10:34:04.638Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "5/5",
+    "composability": "5/5",
+    "execution": "5/5",
+    "acceptance": "5/5"
+  },
+  "rows": [
+    {
+      "id": "yunnan-elev",
+      "discovery": true,
+      "composability": true,
+      "ms": 64022,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "wuhan-followup",
+      "discovery": true,
+      "composability": true,
+      "ms": 39918,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "mcda-africa-health",
+      "discovery": true,
+      "composability": true,
+      "ms": 60375,
+      "note": "",
+      "plans": [
+        [
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 33129,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-ratio",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "fallback-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 121229,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    }
+  ]
+}

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — Workbench</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.45}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.btn:disabled{background:#EEF0ED;color:#5F6B65;border-color:#DCE1DC;cursor:not-allowed}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#56625C}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1000px; width: 100%">
+
+<nav aria-label="Main" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">BUILD</div>
+    <a class="on" href="Main.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Workbench</a>
+    <a href="Marketplace.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Marketplace</a>
+    <a href="Register.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Register &amp; pre-release</a>
+    <a href="Acceptance.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>Acceptance &amp; publish</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">NETWORK</div>
+    <a href="Network.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNodes &amp; settings</a>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 8px; padding: 0 12px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8">PROJECT</div>
+    <div style="font-weight: 600; color: #FFFFFF">Riverside flood 2026</div>
+    <div style="font-size: 13px; color: #C9D4CF">#14 Flood exposure · planning</div>
+    <div style="font-size: 13px; color: #C9D4CF">#09 Bus stop coverage · accepted</div>
+  </div>
+  <div class="lang" role="group" aria-label="Language" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Main.dc.html" aria-current="true">English</a><a href="Main_zh.dc.html" lang="zh-CN" hreflang="zh-CN">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>Local GeoNode online · 3 peers
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 16px 24px; border-bottom: 1px solid #DCE1DC; background: #FFFFFF">
+    <div style="flex: 1 1 320px; min-width: 0">
+      <div style="font-size: 13px; color: #56625C">Riverside flood 2026 / Task #14</div>
+      <h1 style="font-size: 22px">Flood-exposed population assessment</h1>
+    </div>
+    <div role="group" aria-label="Orchestration mode" style="display: flex; border: 1px solid #C9D1CB; border-radius: 8px; overflow: hidden">
+      <button class="btn" aria-pressed="true" style="border: 0; border-radius: 0; background: #16201B; color: #FFFFFF">Natural language</button>
+      <a class="btn" href="Canvas.dc.html" style="border: 0; border-radius: 0">Manual canvas</a>
+    </div>
+    <button class="btn">Validate plan</button>
+    <button class="btn pri">Run on GeoNode</button>
+    <button class="btn" disabled title="Available once the result passes acceptance">Publish as Workflow</button>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px 24px; align-items: stretch; flex: 1">
+
+    <section aria-label="Conversation" class="card" style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; overflow: hidden">
+      <div style="padding: 14px 16px; border-bottom: 1px solid #DCE1DC; display: flex; justify-content: space-between; align-items: center">
+        <h2 style="font-size: 15px">Conversation</h2>
+        <span class="tag" style="background: #E3F1EE; color: #0A5249">Planner · constrained by GeoKG</span>
+      </div>
+      <div style="padding: 16px; display: flex; flex-direction: column; gap: 14px; flex: 1">
+        <div style="align-self: flex-end; max-width: 88%; background: #16201B; color: #FFFFFF; padding: 10px 14px; border-radius: 12px 12px 2px 12px">
+          Assess how many people the flood in the selected area affected, and show it on a map.
+          <div style="margin-top: 6px; font-size: 12px; color: #C9D4CF">Map selection attached · 1 polygon</div>
+        </div>
+        <div style="max-width: 94%; display: flex; flex-direction: column; gap: 10px">
+          <p>I drafted a TaskSpec. Before planning, two gaps change the result:</p>
+          <div style="border: 1px solid #F2C9A8; background: #FDF3EA; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+            <div style="font-weight: 600">1 · Which flood extent?</div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px">
+              <button class="btn" style="min-height: 36px; font-size: 13px">Sentinel-1 water mask (observed)</button>
+              <button class="btn" style="min-height: 36px; font-size: 13px">HAND simulation (needs gauge level)</button>
+            </div>
+          </div>
+          <div style="border: 1px solid #F2C9A8; background: #FDF3EA; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+            <div style="font-weight: 600">2 · Result meaning</div>
+            <p style="font-size: 13px; color: #3D4843">A spatial exposure estimate, or a verified count of affected people? The catalog only supports the estimate.</p>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px">
+              <button class="btn" style="min-height: 36px; font-size: 13px">Exposure estimate</button>
+              <button class="btn" style="min-height: 36px; font-size: 13px">Explain the difference</button>
+            </div>
+          </div>
+          <p style="font-size: 13px; color: #56625C">Assumed WorldPop 2020 counts (people per cell, not density). Confirm in the TaskSpec →</p>
+        </div>
+      </div>
+      <form style="border-top: 1px solid #DCE1DC; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+        <label for="ask" class="lbl">Ask or refine</label>
+        <textarea id="ask" rows="2" placeholder="Describe a task, or type @ to reference a GeoCard" style="resize: none; border: 1px solid #C9D1CB; border-radius: 8px; padding: 10px; font: 14px Inter, sans-serif"></textarea>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <button type="button" class="btn" style="min-height: 36px; font-size: 13px">+ Map selection</button>
+          <button type="button" class="btn" style="min-height: 36px; font-size: 13px">@ GeoCard</button>
+          <button type="submit" class="btn pri" style="margin-left: auto; min-height: 36px">Send</button>
+        </div>
+      </form>
+    </section>
+
+    <section aria-label="Map" class="card" style="flex: 3 1 460px; min-width: 0; position: relative; overflow: hidden; min-height: 560px; background: #E6ECE5">
+      <svg viewBox="0 0 800 640" preserveAspectRatio="xMidYMid slice" style="position: absolute; inset: 0; width: 100%; height: 100%" role="img" aria-label="Map preview: river, flood extent over the selected area, population density cells and district boundaries">
+        <rect width="800" height="640" fill="#E6ECE5"/>
+        <path d="M0 120 C160 90 260 160 400 140 S640 80 800 110 L800 0 L0 0Z" fill="#DCE5D9"/>
+        <path d="M0 520 C180 500 300 560 460 540 S700 500 800 520 L800 640 L0 640Z" fill="#DDE6DA"/>
+        <g stroke="#FFFFFF" stroke-width="5" fill="none"><path d="M40 600 L300 420 L520 380 L790 200"/><path d="M120 40 L260 300 L300 420 L340 630"/><path d="M520 380 L600 630"/></g>
+        <g stroke="#CBD4CA" stroke-width="2" fill="none"><path d="M200 200 L420 260 L600 180"/><path d="M380 470 L700 430"/><path d="M90 360 L260 300"/></g>
+        <path d="M-10 300 C120 280 190 330 300 350 S470 300 560 330 S720 420 810 400" stroke="#5E8DBF" stroke-width="14" fill="none" stroke-linecap="round"/>
+        <path d="M170 300 C230 270 330 300 390 300 S520 270 600 300 C650 330 660 400 600 420 C520 450 450 400 380 410 C300 420 220 400 180 370 C150 350 140 320 170 300Z" fill="#2B63B5" fill-opacity="0.32" stroke="#1D4F96" stroke-width="2"/>
+        <g fill="#C2410C"><circle cx="250" cy="330" r="9" fill-opacity=".75"/><circle cx="300" cy="380" r="12" fill-opacity=".8"/><circle cx="350" cy="340" r="7" fill-opacity=".6"/><circle cx="430" cy="380" r="14" fill-opacity=".85"/><circle cx="480" cy="320" r="6" fill-opacity=".55"/><circle cx="530" cy="400" r="10" fill-opacity=".7"/><circle cx="580" cy="360" r="5" fill-opacity=".5"/><circle cx="210" cy="250" r="6" fill-opacity=".5"/><circle cx="640" cy="240" r="8" fill-opacity=".6"/><circle cx="360" cy="470" r="9" fill-opacity=".6"/></g>
+        <g stroke="#3D4843" stroke-width="1.5" stroke-dasharray="6 5" fill="none"><path d="M140 60 L160 560"/><path d="M160 240 L700 200"/><path d="M380 230 L400 600"/><path d="M700 60 L680 600"/></g>
+        <rect x="150" y="230" width="520" height="240" fill="none" stroke="#0E6E63" stroke-width="3" stroke-dasharray="10 6"/>
+        <g font-family="Inter, sans-serif" font-size="14" fill="#3D4843" font-weight="600"><text x="200" y="120">District 1</text><text x="470" y="120">District 2</text><text x="220" y="560">District 3</text><text x="520" y="560">District 4</text></g>
+      </svg>
+      <div class="card" style="position: absolute; left: 16px; top: 16px; width: 248px; padding: 12px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 2px 10px rgba(22,32,27,.08)">
+        <div style="display: flex; justify-content: space-between; align-items: center"><h3 style="font-size: 14px">Layers</h3><span class="mono" style="font-size: 11px; color: #56625C">EPSG:4326</span></div>
+        <label style="display: flex; gap: 8px; align-items: center; font-size: 13px"><input type="checkbox" checked="checked"><span style="width: 12px; height: 12px; background: #2B63B5; opacity: .6; border-radius: 2px"></span>Flood extent · S1 · candidate</label>
+        <label style="display: flex; gap: 8px; align-items: center; font-size: 13px"><input type="checkbox" checked="checked"><span style="width: 12px; height: 12px; background: #C2410C; border-radius: 50%"></span>WorldPop 2020 counts</label>
+        <label style="display: flex; gap: 8px; align-items: center; font-size: 13px"><input type="checkbox" checked="checked"><span style="width: 12px; border-top: 2px dashed #3D4843"></span>Admin level 2</label>
+        <label style="display: flex; gap: 8px; align-items: center; font-size: 13px"><input type="checkbox" checked="checked"><span style="width: 12px; height: 12px; border: 2px dashed #0E6E63"></span>Selected area</label>
+      </div>
+      <div class="card" style="position: absolute; right: 16px; top: 16px; padding: 8px 12px; font-size: 12px; color: #3D4843">Basemap: GeoLibre via GeoMCP</div>
+      <div class="card" style="position: absolute; left: 16px; right: 16px; bottom: 16px; padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center">
+        <span class="tag" style="background: #E8F0FB; color: #1D4F96">Preview</span>
+        <span style="font-size: 13px">Showing candidate inputs only. No result is shown until the plan passes validation and execution checks.</span>
+      </div>
+    </section>
+
+    <section aria-label="Task specification and plan" style="flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+      <div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <h2 style="font-size: 15px">TaskSpec</h2>
+          <span style="font-size: 12px; color: #56625C">5 of 7 fields set</span>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap">
+          <span class="tag" style="background: #0E6E63; color: #FFFFFF">Explicit</span>
+          <span class="tag" style="background: #FDF0E6; color: #9A3A0A; border: 1px solid #F2C9A8">Assumption · confirm</span>
+          <span class="tag" style="background: #FFFFFF; color: #B42318; border: 1px dashed #B42318">Missing</span>
+        </div>
+        <dl style="margin: 0; display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px 12px; font-size: 13px">
+          <dt style="color: #56625C">Question</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #0E6E63; color: #FFFFFF">E</span>People exposed to the flood</dd>
+          <dt style="color: #56625C">Extent</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #0E6E63; color: #FFFFFF">E</span>Selected polygon · flood week</dd>
+          <dt style="color: #56625C">Known data</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #FDF0E6; color: #9A3A0A; border: 1px solid #F2C9A8">A</span>WorldPop 2020 counts, admin L2</dd>
+          <dt style="color: #56625C">Target result</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #0E6E63; color: #FFFFFF">E</span>Map + table per district</dd>
+          <dt style="color: #56625C">Constraints</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #FFFFFF; color: #B42318; border: 1px dashed #B42318">M</span>Flood extent source</dd>
+          <dt style="color: #56625C">Preferences</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #FDF0E6; color: #9A3A0A; border: 1px solid #F2C9A8">A</span>Open data first</dd>
+          <dt style="color: #56625C">Acceptance</dt><dd style="margin: 0; display: flex; gap: 6px; align-items: baseline"><span class="tag" style="background: #FFFFFF; color: #B42318; border: 1px dashed #B42318">M</span>Uncertainty statement required?</dd>
+        </dl>
+      </div>
+
+      <div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px; flex: 1">
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <h2 style="font-size: 15px">Candidate plan π</h2>
+          <span class="tag" style="background: #FDF0E6; color: #9A3A0A">2 checks open</span>
+        </div>
+        <ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0">
+          <li style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #EEF0ED">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: #FDF0E6; color: #9A3A0A; display: grid; place-items: center; font-size: 12px; font-weight: 700">1</span>
+            <div><div style="font-weight: 600">Flood extent acquisition</div><div style="font-size: 12px; color: #9A3A0A">Waiting on your choice · source missing</div></div>
+          </li>
+          <li style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #EEF0ED">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: #E3F1EE; color: #0A5249; display: grid; place-items: center; font-size: 12px; font-weight: 700">2</span>
+            <div><div style="font-weight: 600">Population data selection</div><div style="font-size: 12px; color: #0A5249">Contract ✓ · values are counts ✓</div></div>
+          </li>
+          <li style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #EEF0ED">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: #FDF0E6; color: #9A3A0A; display: grid; place-items: center; font-size: 12px; font-weight: 700">3</span>
+            <div><div style="font-weight: 600">Spatial alignment</div><div style="font-size: 12px; color: #9A3A0A">10 m mask vs 100 m grid · resampling rule needed</div></div>
+          </li>
+          <li style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid #EEF0ED">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: #E3F1EE; color: #0A5249; display: grid; place-items: center; font-size: 12px; font-weight: 700">4</span>
+            <div><div style="font-weight: 600">Exposed-population statistics</div><div style="font-size: 12px; color: #0A5249">Zonal sum, area-weighted partial pixels ✓</div></div>
+          </li>
+          <li style="display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 8px 0">
+            <span style="width: 24px; height: 24px; border-radius: 50%; background: #EEF0ED; color: #3D4843; display: grid; place-items: center; font-size: 12px; font-weight: 700">5</span>
+            <div><div style="font-weight: 600">Map + uncertainty statement</div><div style="font-size: 12px; color: #56625C">Not checked yet</div></div>
+          </li>
+        </ol>
+        <p style="font-size: 12px; color: #56625C">Every arrow needs evidence: contract, geo-semantics and permission checks run before execution; results are checked step by step on the GeoNode.</p>
+      </div>
+    </section>
+  </div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

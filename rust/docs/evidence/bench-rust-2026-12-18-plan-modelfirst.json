@@ -1,0 +1,471 @@
+{
+  "summary": {
+    "at": "2026-12-17T18:27:09.656Z",
+    "base": "http://127.0.0.1:8787",
+    "run": false,
+    "discovery": "30/30",
+    "composability": "30/30",
+    "execution": "—",
+    "acceptance": "—"
+  },
+  "rows": [
+    {
+      "id": "gdp-sea",
+      "discovery": true,
+      "composability": true,
+      "ms": 12287,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "yunnan-elev",
+      "discovery": true,
+      "composability": true,
+      "ms": 11279,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "kenya-compound",
+      "discovery": true,
+      "composability": true,
+      "ms": 4835,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ],
+        [
+          "operator/zonal-stats",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "japan-quakes",
+      "discovery": true,
+      "composability": true,
+      "ms": 7479,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "china-maize",
+      "discovery": true,
+      "composability": true,
+      "ms": 12018,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "spain-temp",
+      "discovery": true,
+      "composability": true,
+      "ms": 7581,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "india-solar",
+      "discovery": true,
+      "composability": true,
+      "ms": 7886,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "vietnam-plants",
+      "discovery": true,
+      "composability": true,
+      "ms": 13361,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "selangor-forest",
+      "discovery": true,
+      "composability": true,
+      "ms": 8250,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "sa-logistics",
+      "discovery": true,
+      "composability": true,
+      "ms": 6887,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "nairobi-hosp",
+      "discovery": true,
+      "composability": true,
+      "ms": 7430,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "wuhan-followup",
+      "discovery": true,
+      "composability": true,
+      "ms": 20324,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ]
+    },
+    {
+      "id": "rwanda-sweep",
+      "discovery": true,
+      "composability": true,
+      "ms": 7040,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-wuhan-transit",
+      "discovery": true,
+      "composability": true,
+      "ms": 7288,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-wuhan-transit-zh",
+      "discovery": true,
+      "composability": true,
+      "ms": 13693,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-africa-health",
+      "discovery": true,
+      "composability": true,
+      "ms": 73263,
+      "note": "",
+      "plans": [
+        [
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 11247,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-ratio",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-stats"
+        ]
+      ]
+    },
+    {
+      "id": "open-unemployment-europe",
+      "discovery": true,
+      "composability": true,
+      "ms": 56796,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "open-internet-zh",
+      "discovery": true,
+      "composability": true,
+      "ms": 47676,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "tiled-kenya-hospitals",
+      "discovery": true,
+      "composability": true,
+      "ms": 6920,
+      "note": "",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-ratio",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "change-kenya-pop",
+      "discovery": true,
+      "composability": true,
+      "ms": 8226,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zonal-stats",
+          "operator/zone-change",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-growth-transit",
+      "discovery": true,
+      "composability": true,
+      "ms": 6766,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zonal-stats",
+          "operator/zone-change",
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/walk-service-area",
+          "operator/coverage-ratio"
+        ]
+      ]
+    },
+    {
+      "id": "change-africa-forest",
+      "discovery": true,
+      "composability": true,
+      "ms": 8905,
+      "note": "",
+      "plans": [
+        [
+          "operator/zone-change",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "change-zh-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 5855,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zonal-stats",
+          "operator/zone-change",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "gdp-year-2015",
+      "discovery": true,
+      "composability": true,
+      "ms": 6589,
+      "note": "",
+      "plans": [
+        [
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "world-default-zh",
+      "discovery": true,
+      "composability": true,
+      "ms": 44351,
+      "note": "",
+      "plans": [
+        [
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "gap-tanzania-drc-hospitals",
+      "discovery": true,
+      "composability": true,
+      "ms": 5389,
+      "note": "",
+      "plans": [
+        []
+      ]
+    },
+    {
+      "id": "trend-kenya-pop",
+      "discovery": true,
+      "composability": true,
+      "ms": 8169,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zone-trend",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "trend-zh-kenya",
+      "discovery": true,
+      "composability": true,
+      "ms": 20579,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zone-trend",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "fallback-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 7732,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/zone-score",
+          "operator/zone-select",
+          "operator/choropleth",
+          "skill/uncertainty-note",
+          "operator/zonal-density",
+          "operator/walk-service-area",
+          "operator/coverage-ratio"
+        ]
+      ]
+    }
+  ]
+}

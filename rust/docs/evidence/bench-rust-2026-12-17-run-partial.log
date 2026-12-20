@@ -1,0 +1,5 @@
+✓ ✓ ✓ ✓  gdp-sea            29.2s  
+✓ ✓ ✗ ✗  yunnan-elev       677.2s  Required input not connected: zones
+✓ ✓ ✗ ✗  kenya-compound    428.2s  GeoMCP transport error: read from 127.0.0.1:8792 failed: Resource temporarily unavailable (os error 35)
+✓ ✓ ✗ ✗  japan-quakes      230.5s  GeoMCP transport error: read from 127.0.0.1:8792 failed: Resource temporarily unavailable (os error 35)
+✓ ✓ ✓ ✓  china-maize        39.8s  

@@ -1,0 +1,48 @@
+{
+  "summary": {
+    "at": "2026-12-17T07:21:40.057Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "1/2",
+    "composability": "2/2",
+    "execution": "2/2",
+    "acceptance": "2/2"
+  },
+  "rows": [
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": false,
+      "composability": true,
+      "ms": 89189,
+      "note": "goal composite.score; missing zone-ratio; ",
+      "plans": [
+        [
+          "operator/point-count",
+          "operator/zonal-stats",
+          "operator/zone-score",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    },
+    {
+      "id": "change-zh-wuhan",
+      "discovery": true,
+      "composability": true,
+      "ms": 26008,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-stats",
+          "operator/zone-change",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    }
+  ]
+}

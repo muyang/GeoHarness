@@ -1,0 +1,29 @@
+{
+  "summary": {
+    "at": "2026-12-18T15:58:46.994Z",
+    "base": "http://127.0.0.1:8787",
+    "run": true,
+    "discovery": "1/1",
+    "composability": "1/1",
+    "execution": "1/1",
+    "acceptance": "1/1"
+  },
+  "rows": [
+    {
+      "id": "yunnan-elev",
+      "discovery": true,
+      "composability": true,
+      "ms": 1606532,
+      "note": "",
+      "plans": [
+        [
+          "operator/zonal-mean",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ],
+      "execution": true,
+      "acceptance": true
+    }
+  ]
+}

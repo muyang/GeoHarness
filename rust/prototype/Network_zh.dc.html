@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — GeoNode 与设置</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+SC:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,'Noto Sans SC',system-ui,sans-serif;font-size:14px;line-height:1.55}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk','Noto Sans SC',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,'Noto Sans SC',sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.btn:disabled{background:#EEF0ED;color:#5F6B65;border-color:#DCE1DC;cursor:not-allowed}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;color:#56625C}
+.fld{display:flex;flex-direction:column;gap:6px}
+.fld label{font-weight:600;font-size:13px}
+.fld input,.fld select{min-height:40px;border:1px solid #C9D1CB;border-radius:8px;padding:0 12px;font:14px Inter,'Noto Sans SC',sans-serif;background:#FFFFFF;color:#16201B;box-sizing:border-box;width:100%}
+.tg{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 0;border-top:1px solid #EEF0ED;font-size:13px}
+.src{display:flex;flex-direction:column;gap:4px;padding:12px;border:1px solid #DCE1DC;border-radius:10px}
+th{font-weight:600;text-align:left;color:#56625C;padding:8px 12px;font-size:12px}
+td{padding:10px 12px;border-top:1px solid #EEF0ED}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1680px; width: 100%">
+
+<nav aria-label="主导航" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">构建</div>
+    <a href="Main_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>工作台</a>
+    <a href="Marketplace_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>产品市场</a>
+    <a href="Register_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>注册与预发布</a>
+    <a href="Acceptance_zh.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>验收与发布</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">网络</div>
+    <a class="on" href="Network_zh.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNode 与设置</a>
+  </div>
+  <div class="lang" role="group" aria-label="语言" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Network.dc.html" lang="en" hreflang="en">English</a><a href="Network_zh.dc.html" aria-current="true">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>本地 GeoNode 在线 · 3 个对等节点
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+  <div>
+    <h1 style="font-size: 28px">GeoNode 与设置</h1>
+    <p style="color: #56625C; margin-top: 4px">承载并运行 GeoCard 的去中心化网络，以及工作台使用的基础大模型和地图服务。</p>
+  </div>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center">
+      <h2 style="font-size: 18px">GeoNode 节点</h2>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button class="btn">查询网络</button>
+        <button class="btn">广播 GeoCard</button>
+        <button class="btn pri">接入节点</button>
+      </div>
+    </div>
+    <div style="overflow-x: auto">
+      <table style="width: 100%; min-width: 720px; border-collapse: collapse; font-size: 13px">
+        <thead><tr><th>节点</th><th>角色</th><th>状态</th><th>托管 GeoCard</th><th>算力</th><th>广播范围</th></tr></thead>
+        <tbody>
+          <tr><td><strong>local</strong> <span style="color: #56625C">本机</span></td><td>所有者</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">在线</span></td><td>[数量]</td><td>CPU</td><td>仅私有草稿</td></tr>
+          <tr><td><strong>node-eu-02</strong></td><td>对等 · 研究机构</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">在线</span></td><td>[数量]</td><td>GPU</td><td>公共产品</td></tr>
+          <tr><td><strong>node-ap-07</strong></td><td>对等 · 社区</td><td><span class="tag" style="background: #FDF0E6; color: #9A3A0A">繁忙</span></td><td>[数量]</td><td>CPU</td><td>公共产品</td></tr>
+          <tr><td><strong>node-us-11</strong></td><td>对等 · 数据提供方</td><td><span class="tag" style="background: #EEF0ED; color: #3D4843">等待接入</span></td><td>—</td><td>—</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+    <section class="card" style="flex: 1 1 380px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <h2 style="font-size: 18px">基础大模型（LLM）</h2>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+        <div class="fld"><label for="pr">提供方</label><select id="pr"><option>[提供方]</option></select></div>
+        <div class="fld"><label for="md">规划模型</label><select id="md"><option>[模型]</option></select></div>
+        <div class="fld"><label for="ep">接口地址</label><input id="ep" class="mono" value="https://[ENDPOINT]"></div>
+        <div class="fld"><label for="ky">API 密钥</label><input id="ky" type="password" value="••••••••••••"></div>
+      </div>
+      <div>
+        <div class="tg"><span><strong>计划仅限已知 GeoCard</strong><br><span style="color: #56625C">计划中只能出现公共产品和已注册资源</span></span><input type="checkbox" checked="checked" aria-label="计划仅限已知 GeoCard" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>使用 GeoKG 与知识库</strong><br><span style="color: #56625C">用领域术语、方法和文献引导检索</span></span><input type="checkbox" checked="checked" aria-label="使用 GeoKG 与知识库" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>执行前校验契约</strong><br><span style="color: #56625C">单位、坐标系、语义、权限</span></span><input type="checkbox" checked="checked" aria-label="执行前校验契约" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>先问再假设</strong><br><span style="color: #56625C">会改变结果的缺口交由用户决定</span></span><input type="checkbox" checked="checked" aria-label="先问再假设" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>多智能体协作</strong><br><span style="color: #56625C">规划、检索与验证智能体协同完成同一任务</span></span><input type="checkbox" aria-label="多智能体协作" style="width: 20px; height: 20px"></div>
+      </div>
+    </section>
+
+    <section class="card" style="flex: 1 1 380px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <h2 style="font-size: 18px">地图与 GeoMCP</h2>
+      <div class="fld"><label for="mp">地图服务</label><select id="mp"><option>GeoLibre（推荐）</option><option>自定义 GeoMCP 服务</option></select></div>
+      <div class="fld"><label for="gm">GeoMCP 地址</label><input id="gm" class="mono" value="geomcp://localhost:8765"></div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+        <div class="fld"><label for="bm">默认底图</label><select id="bm"><option>OSM 浅色</option><option>卫星影像</option><option>地形</option></select></div>
+        <div class="fld"><label for="crs">显示坐标系</label><select id="crs"><option>EPSG:3857</option><option>EPSG:4326</option></select></div>
+      </div>
+      <div class="tg"><span><strong>在地图上预览产品</strong><br><span style="color: #56625C">查询结果与预览以图层形式显示</span></span><input type="checkbox" checked="checked" aria-label="在地图上预览产品" style="width: 20px; height: 20px"></div>
+    </section>
+  </div>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div>
+      <h2 style="font-size: 18px">语言与地区</h2>
+      <p style="font-size: 13px; color: #56625C">首批支持 English 和简体中文。所有界面文字都是语言键，新增语言无需改动布局。</p>
+    </div>
+    <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+      <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+          <div class="fld"><label for="ui">界面语言</label><select id="ui"><option>简体中文</option><option lang="en">English</option></select></div>
+          <div class="fld"><label for="fmt">数字与日期格式</label><select id="fmt"><option>跟随界面语言</option><option>ISO 8601</option></select></div>
+        </div>
+        <div class="tg"><span><strong>用我输入的语言回复</strong><br><span style="color: #56625C">规划器以用户的语言回答并撰写 TaskSpec</span></span><input type="checkbox" checked="checked" aria-label="用我输入的语言回复" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>跨语言检索</strong><br><span style="color: #56625C">中文查询可找到仅有英文描述的 GeoCard，反之亦然</span></span><input type="checkbox" checked="checked" aria-label="跨语言检索" style="width: 20px; height: 20px"></div>
+        <div class="tg"><span><strong>GeoCard 元数据回退</strong><br><span style="color: #56625C">缺少译文时显示提供方原文，并加以标注</span></span><input type="checkbox" checked="checked" aria-label="GeoCard 元数据回退" style="width: 20px; height: 20px"></div>
+      </div>
+      <div style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 8px">
+        <div style="font-weight: 600; font-size: 13px">GeoKG 双语概念对齐</div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 13px">
+          <thead><tr><th>English</th><th>中文</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr><td lang="en">bus accessibility</td><td>公交可达性</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">已对齐</span></td></tr>
+            <tr><td lang="en">service-area analysis</td><td>服务区分析</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">已对齐</span></td></tr>
+            <tr><td lang="en">zonal statistics</td><td>分区统计</td><td><span class="tag" style="background: #E3F1EE; color: #0A5249">已对齐</span></td></tr>
+            <tr><td lang="en">exposed population</td><td>暴露人口</td><td><span class="tag" style="background: #FDF0E6; color: #9A3A0A">待审核</span></td></tr>
+          </tbody>
+        </table>
+        <p style="font-size: 12px; color: #56625C">术语按概念对齐。方法是否等价仍由契约决定，而不是由翻译决定。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px">
+    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: center">
+      <div>
+        <h2 style="font-size: 18px">公共数据源</h2>
+        <p style="font-size: 13px; color: #56625C">为产品市场供给内容的目录。仅目录条目只作列示；经 GeoMCP 接入后即可调用。</p>
+      </div>
+      <button class="btn">添加数据源</button>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px">
+      <div class="src"><strong>GeoLibre</strong><span style="font-size: 12px; color: #56625C">地图服务 · 已接入</span></div>
+      <div class="src"><strong>OpenStreetMap</strong><span style="font-size: 12px; color: #56625C">矢量基础数据 · 已接入</span></div>
+      <div class="src"><strong>QGIS 处理工具</strong><span style="font-size: 12px; color: #56625C">算子 · 已接入</span></div>
+      <div class="src"><strong>USGS</strong><span style="font-size: 12px; color: #56625C">Landsat、DEM · 仅目录</span></div>
+      <div class="src"><strong>NASA Earthdata</strong><span style="font-size: 12px; color: #56625C">遥感 · 仅目录</span></div>
+      <div class="src"><strong>DLR</strong><span style="font-size: 12px; color: #56625C">遥感 · 仅目录</span></div>
+      <div class="src"><strong>世界银行</strong><span style="font-size: 12px; color: #56625C">经济与社会 · 仅目录</span></div>
+      <div class="src"><strong>WTO</strong><span style="font-size: 12px; color: #56625C">贸易统计 · 仅目录</span></div>
+      <div class="src"><strong>联合国机构</strong><span style="font-size: 12px; color: #56625C">环境、人口 · 仅目录</span></div>
+      <div class="src"><strong>合作方数据集</strong><span class="mono" style="font-size: 12px; color: #56625C">47.107.61.86/dataset</span></div>
+      <div class="src"><strong>合作方模型</strong><span class="mono" style="font-size: 12px; color: #56625C">47.107.61.86/models</span></div>
+    </div>
+  </section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1680}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

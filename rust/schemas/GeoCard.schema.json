@@ -1,0 +1,694 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/GeoCard",
+  "$defs": {
+    "GeoCard": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^gc:[a-z]+\\/[a-z0-9._-]+$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"
+        },
+        "type": {
+          "$ref": "#/$defs/GeoCardType"
+        },
+        "source": {
+          "$ref": "#/$defs/CardSource"
+        },
+        "status": {
+          "$ref": "#/$defs/CardStatus"
+        },
+        "discoverable": {
+          "$ref": "#/$defs/Discoverable"
+        },
+        "invocable": {
+          "$ref": "#/$defs/Invocable"
+        },
+        "composable": {
+          "$ref": "#/$defs/Composable"
+        },
+        "verifiable": {
+          "$ref": "#/$defs/Verifiable"
+        },
+        "extensions": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "evaluation": {
+          "default": {
+            "ratings": 0,
+            "runs": 0
+          },
+          "$ref": "#/$defs/Evaluation"
+        },
+        "workflow": {
+          "$ref": "#/$defs/WorkflowBody"
+        },
+        "preview": {
+          "type": "object",
+          "properties": {
+            "geojson": {},
+            "uri": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "type",
+        "source",
+        "status",
+        "discoverable"
+      ]
+    },
+    "GeoCardType": {
+      "type": "string",
+      "enum": [
+        "data",
+        "operator",
+        "model",
+        "agent",
+        "skill",
+        "workflow",
+        "knowledge"
+      ]
+    },
+    "CardSource": {
+      "type": "string",
+      "enum": [
+        "public",
+        "third_party",
+        "local"
+      ],
+      "description": "public = reviewed platform product; third_party = adapted external resource; local = personal resource"
+    },
+    "CardStatus": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "prerelease",
+        "review",
+        "public",
+        "deprecated"
+      ]
+    },
+    "Discoverable": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "summary": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "topics": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "concepts": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "coverage": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "bbox": {
+              "$ref": "#/$defs/Bbox"
+            },
+            "description": {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            "temporal": {
+              "$ref": "#/$defs/TimeRange"
+            }
+          }
+        },
+        "provider": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        "license": {
+          "type": "string"
+        },
+        "keywords": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "summary",
+        "provider"
+      ]
+    },
+    "LocalizedText": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Text keyed by BCP-47 language tag, e.g. {\"en\": \"...\", \"zh-CN\": \"...\"}"
+    },
+    "Bbox": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "items": false,
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "[west, south, east, north] in EPSG:4326 degrees"
+    },
+    "TimeRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        }
+      },
+      "description": "ISO 8601 dates; an open end means \"until now\""
+    },
+    "Invocable": {
+      "type": "object",
+      "properties": {
+        "binding": {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "geomcp",
+                "http",
+                "local",
+                "catalog"
+              ]
+            },
+            "uri": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "protocol",
+            "uri"
+          ]
+        },
+        "auth": {
+          "type": "string",
+          "enum": [
+            "public",
+            "project",
+            "request"
+          ]
+        },
+        "inputs": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Port"
+          }
+        },
+        "outputs": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Port"
+          }
+        },
+        "params": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Param"
+          }
+        }
+      },
+      "required": [
+        "binding",
+        "auth",
+        "outputs"
+      ]
+    },
+    "Port": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/DataKind"
+        },
+        "geometry": {
+          "$ref": "#/$defs/GeometryType"
+        },
+        "crs": {
+          "type": "string"
+        },
+        "semantic": {
+          "type": "string"
+        },
+        "valueKind": {
+          "$ref": "#/$defs/ValueKind"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "number"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "value",
+            "unit"
+          ]
+        },
+        "temporal": {
+          "$ref": "#/$defs/TimeRange"
+        },
+        "required": {
+          "default": true,
+          "type": "boolean"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "inherit": {
+          "type": "object",
+          "properties": {
+            "semantic": {
+              "type": "string"
+            },
+            "valueKind": {
+              "type": "string"
+            },
+            "crs": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            },
+            "geometry": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
+    "DataKind": {
+      "type": "string",
+      "enum": [
+        "raster",
+        "vector",
+        "table",
+        "scalar",
+        "text",
+        "graph",
+        "document"
+      ]
+    },
+    "GeometryType": {
+      "type": "string",
+      "enum": [
+        "point",
+        "line",
+        "polygon",
+        "any"
+      ]
+    },
+    "ValueKind": {
+      "type": "string",
+      "enum": [
+        "count",
+        "density",
+        "ratio",
+        "continuous",
+        "categorical",
+        "boolean",
+        "none"
+      ]
+    },
+    "Param": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "int",
+            "number",
+            "string",
+            "boolean",
+            "enum"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "default": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "enum": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        },
+        "description": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ]
+    },
+    "Composable": {
+      "type": "object",
+      "properties": {
+        "outputSemantics": {
+          "type": "string"
+        },
+        "preconditions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "postconditions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "crsBehavior": {
+          "default": "preserve",
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "preserve"
+            },
+            {
+              "type": "string",
+              "pattern": "^EPSG:\\d+$"
+            }
+          ]
+        },
+        "aggregation": {
+          "type": "string",
+          "enum": [
+            "sum",
+            "mean",
+            "area_weighted_sum",
+            "max",
+            "min",
+            "none"
+          ]
+        }
+      },
+      "required": [
+        "outputSemantics"
+      ]
+    },
+    "Condition": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "type": "string"
+        },
+        "text": {
+          "$ref": "#/$defs/LocalizedText"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "Verifiable": {
+      "type": "object",
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "qualityCriteria": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        },
+        "validationMethod": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "referenceCases": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "$ref": "#/$defs/LocalizedText"
+              },
+              "expected": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            },
+            "required": [
+              "id",
+              "description"
+            ]
+          }
+        },
+        "reports": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "uri": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "uri"
+            ]
+          }
+        }
+      },
+      "required": [
+        "applicability"
+      ]
+    },
+    "Evaluation": {
+      "type": "object",
+      "properties": {
+        "platformScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "communityRating": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "ratings": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "runs": {
+          "default": 0,
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "successRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "WorkflowBody": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "cardId": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "inputs": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "params": {
+                "default": {},
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "cardId",
+              "inputs"
+            ]
+          }
+        },
+        "acceptance": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "$ref": "#/$defs/LocalizedText"
+              },
+              "check": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "text"
+            ]
+          }
+        },
+        "slots": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "steps"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/GeoCard.schema.json"
+}

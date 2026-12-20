@@ -1,0 +1,23 @@
+node_modules
+dist
+data/store.json
+.env
+.venv
+data/cache
+data/runs
+data/registry.json*
+__pycache__
+# Runtime data: the store and its backups (accounts, sessions), people's workspaces and uploads, results
+data/store*.json
+data/workspaces
+data/uploads
+data/merges
+data/published
+data/scenarios
+data/bench
+data/geo-links.json
+
+# Runtime data written by tests and local runs
+data/autogis
+data/sources/autogis
+rust/crates/gh-api/data/

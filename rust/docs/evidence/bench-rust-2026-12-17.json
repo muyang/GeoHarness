@@ -1,0 +1,434 @@
+{
+  "summary": {
+    "at": "2026-12-17T07:56:55.464Z",
+    "base": "http://127.0.0.1:8788",
+    "run": false,
+    "discovery": "15/30",
+    "composability": "27/30",
+    "execution": "—",
+    "acceptance": "—"
+  },
+  "rows": [
+    {
+      "id": "gdp-sea",
+      "discovery": true,
+      "composability": true,
+      "ms": 3177,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wb-gdp-per-capita",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "yunnan-elev",
+      "discovery": false,
+      "composability": true,
+      "ms": 11238,
+      "note": "missing ggpg.cop-dem-90, zonal-mean; ",
+      "plans": [
+        [
+          "data/oge.aster-gdem-dem30",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "kenya-compound",
+      "discovery": true,
+      "composability": true,
+      "ms": 536,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.chirps-monthly",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ],
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "japan-quakes",
+      "discovery": true,
+      "composability": true,
+      "ms": 9603,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.usgs-earthquakes",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "china-maize",
+      "discovery": true,
+      "composability": true,
+      "ms": 3144,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.fao-maize",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "spain-temp",
+      "discovery": true,
+      "composability": true,
+      "ms": 9128,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.power-temperature",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "india-solar",
+      "discovery": true,
+      "composability": true,
+      "ms": 7806,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.power-solar",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "vietnam-plants",
+      "discovery": true,
+      "composability": true,
+      "ms": 11329,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wri-power-plants",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "selangor-forest",
+      "discovery": true,
+      "composability": true,
+      "ms": 9404,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.gfc-loss",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "sa-logistics",
+      "discovery": true,
+      "composability": true,
+      "ms": 7818,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wb-lpi",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "nairobi-hosp",
+      "discovery": true,
+      "composability": true,
+      "ms": 6822,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.osm-hospitals",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "wuhan-followup",
+      "discovery": true,
+      "composability": true,
+      "ms": 14711,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "rwanda-sweep",
+      "discovery": true,
+      "composability": true,
+      "ms": 12115,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.chirps-monthly",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-wuhan-transit",
+      "discovery": false,
+      "composability": true,
+      "ms": 9580,
+      "note": "goal accessibility.transit_coverage; missing zone-score, zone-select, zonal-density; ",
+      "plans": [
+        [
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/choropleth"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-wuhan-transit-zh",
+      "discovery": false,
+      "composability": true,
+      "ms": 16602,
+      "note": "goal accessibility.transit_coverage; missing zone-score; ",
+      "plans": [
+        [
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/choropleth"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-africa-health",
+      "discovery": false,
+      "composability": true,
+      "ms": 17468,
+      "note": "goal indicator.gdp_per_capita; missing zone-score, ggpg.wb-life-expectancy; ",
+      "plans": [
+        [
+          "data/ggpg.wb-gdp-per-capita",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "rate-hospitals-wuhan",
+      "discovery": false,
+      "composability": true,
+      "ms": 6678,
+      "note": "goal indicator.population; missing zone-ratio, point-count; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "open-unemployment-europe",
+      "discovery": true,
+      "composability": true,
+      "ms": 21253,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wb-unemployment",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "open-internet-zh",
+      "discovery": true,
+      "composability": true,
+      "ms": 8512,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wb-internet",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "tiled-kenya-hospitals",
+      "discovery": false,
+      "composability": true,
+      "ms": 8838,
+      "note": "goal indicator.population; missing zone-ratio, ggpg.osm-hospitals; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "change-kenya-pop",
+      "discovery": false,
+      "composability": true,
+      "ms": 8599,
+      "note": "goal indicator.population; missing zone-change, worldpop-1km-2020@2010, worldpop-1km-2020@2020; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "mcda-growth-transit",
+      "discovery": false,
+      "composability": true,
+      "ms": 17285,
+      "note": "goal accessibility.transit_coverage; missing zone-change, zone-score; ",
+      "plans": [
+        [
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/choropleth"
+        ]
+      ]
+    },
+    {
+      "id": "change-africa-forest",
+      "discovery": false,
+      "composability": false,
+      "ms": 28781,
+      "note": "goal indicator.landcover; missing ggpg.wb-forest-area@2000, ggpg.wb-forest-area@latest; MISSING_INPUT; ",
+      "plans": [
+        [
+          "operator/class-share",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "change-zh-wuhan",
+      "discovery": false,
+      "composability": true,
+      "ms": 4290,
+      "note": "goal indicator.population; missing zone-change; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "gdp-year-2015",
+      "discovery": true,
+      "composability": true,
+      "ms": 13978,
+      "note": "",
+      "plans": [
+        [
+          "data/ggpg.wb-gdp-per-capita",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "world-default-zh",
+      "discovery": false,
+      "composability": false,
+      "ms": 33636,
+      "note": "goal indicator.landcover; missing zone-score, ggpg.wb-forest-area, ggpg.wb-co2-per-capita; needs_input; ",
+      "plans": [
+        []
+      ]
+    },
+    {
+      "id": "gap-tanzania-drc-hospitals",
+      "discovery": false,
+      "composability": false,
+      "ms": 22225,
+      "note": "goal indicator.population; expected gap facility.hospital; got planned; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "trend-kenya-pop",
+      "discovery": false,
+      "composability": true,
+      "ms": 19111,
+      "note": "no loop of 21+ values; goal indicator.population; missing zone-trend, worldpop-1km-2020@2000, worldpop-1km-2020@2010, worldpop-1km-2020@2020; 1 parts; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "trend-zh-kenya",
+      "discovery": false,
+      "composability": true,
+      "ms": 9408,
+      "note": "no loop of 5+ values; goal indicator.population; missing zone-trend, worldpop-1km-2020@2005; 1 parts; ",
+      "plans": [
+        [
+          "data/ggpg.worldpop-1km-2020",
+          "operator/choropleth",
+          "skill/uncertainty-note"
+        ]
+      ]
+    },
+    {
+      "id": "fallback-wuhan",
+      "discovery": false,
+      "composability": true,
+      "ms": 9546,
+      "note": "no fallback; goal accessibility.transit_coverage; missing zone-score, worldpop-1km-2020; 1 parts; ",
+      "plans": [
+        [
+          "operator/walk-service-area",
+          "operator/coverage-ratio",
+          "operator/choropleth"
+        ]
+      ]
+    }
+  ]
+}

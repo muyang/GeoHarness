@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/gh-core", "crates/gh-store", "crates/gh-api", "crates/gh-server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+scrypt = "0.11"
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+# The goal matchers are the TypeScript regexes verbatim; a few use lookarounds,
+# which the `regex` crate does not support.
+fancy-regex = "0.14"
+# The model providers are HTTPS endpoints, and the SDK's transport deliberately
+# ships no TLS. rustls keeps the build free of a system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "blocking"] }
+# The GeoNexus Rust SDK: GeoCard validation, the GeoMCP envelope and the
+# protocol's method/error tables. Pinned to the v1.2.0 commit so a build is
+# reproducible; the crate has no dependencies of its own.
+geonexus-core = { path = "vendor/geonexus-core" }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+
+# scrypt is memory-hard: in an unoptimised build a single hash takes seconds,
+# which turns every sign-in into a timeout. Optimise just the hashing crates.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
