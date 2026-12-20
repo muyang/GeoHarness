@@ -1,0 +1,28 @@
+{
+  "area": "nino",
+  "name": {
+    "en": "ENSO crop-risk study regions",
+    "zh-CN": "ENSO 作物风险研究区"
+  },
+  "bbox": [
+    -180,
+    -45,
+    180,
+    50
+  ],
+  "layers": {
+    "regions": {
+      "source": "revision/code/f2_step2_exposure.py (REGIONS) in the nino case package",
+      "source_sha256": "7d1068889231832561ec65771c5bd27fe3688e759feefc2ffdb307d11e68b883",
+      "method": "Region boxes as the study defines them (lat_min, lat_max, lon_min, lon_max; 0–360 converted to -180–180). Boxes overlap; the study assigns each cell to the first matching region.",
+      "count": 18,
+      "fetched_at": "2026-12-04T03:04:52+00:00"
+    }
+  },
+  "files": {
+    "regions.geojson": {
+      "bytes": 4488,
+      "sha256": "983b51208f2c732ca26a3869b5d36518b2f59a6a562458c757687c474ce3a0ea"
+    }
+  }
+}

@@ -1,0 +1,1182 @@
+{
+  "scenario": "collab-health-access",
+  "api": "http://127.0.0.1:8797",
+  "startedAt": "2026-12-09T20:32:09.460Z",
+  "stages": [
+    {
+      "name": "1 · People and project",
+      "at": "2026-12-09T20:32:09.460Z"
+    },
+    {
+      "name": "2 · A member's own data on their own computer (local workspace node)",
+      "at": "2026-12-09T20:32:09.643Z"
+    },
+    {
+      "name": "3 · Decomposition",
+      "at": "2026-12-09T20:32:14.141Z"
+    },
+    {
+      "name": "4 · Coordination: who does what, on which nodes",
+      "at": "2026-12-09T20:32:20.351Z"
+    },
+    {
+      "name": "5 · Two people edit one plan (versions, three-way merge)",
+      "at": "2026-12-09T20:32:20.360Z"
+    },
+    {
+      "name": "6 · Running: each person their parts, on the nodes that hold the data and the operators",
+      "at": "2026-12-09T20:32:20.364Z"
+    },
+    {
+      "name": "7 · Acceptance, the dependency, and the dependent task",
+      "at": "2026-12-09T20:32:22.988Z"
+    },
+    {
+      "name": "8 · Merge and report",
+      "at": "2026-12-09T20:32:23.015Z"
+    },
+    {
+      "name": "9 · Persistence",
+      "at": "2026-12-09T20:32:23.039Z"
+    }
+  ],
+  "checks": [
+    {
+      "name": "three members in one project",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "someone outside the project cannot read its board",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "facility file prepared from a real run",
+      "ok": true,
+      "detail": "154 features"
+    },
+    {
+      "name": "local workspace node is online",
+      "ok": true,
+      "detail": "local-7cbdcf84"
+    },
+    {
+      "name": "the file is a private data card of its owner",
+      "ok": true,
+      "detail": "gc:data/ws.7cbdcf84.kigali-facilities-9ae353"
+    },
+    {
+      "name": "…and nobody else sees it, not even the project owner",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "…nor its node",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the Wuhan plan takes its districts from the regional node",
+      "ok": true,
+      "detail": "card:gc:data/admin-districts"
+    },
+    {
+      "name": "data and operators of every part are on different nodes",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the Wuhan part reads the regional data node",
+      "ok": true,
+      "detail": "gh-compute-01, ggpg, gh-data-01"
+    },
+    {
+      "name": "the other parts read the global public-goods node",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the dependent task is blocked",
+      "ok": true,
+      "detail": "blocked"
+    },
+    {
+      "name": "…and its operator is on another node than the one that maps it",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "a task splits by a parameter value into parts",
+      "ok": true,
+      "detail": "allowed"
+    },
+    {
+      "name": "a part already taken cannot be claimed by someone else",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "an editor cannot assign other people",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "nobody runs a part claimed by someone else",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "a blocked task does not run",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "someone else cannot put a member's computer to work",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "a part is held to its workers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "both edits are in the head version, no conflict",
+      "ok": true,
+      "detail": "v2 then v3; conflicts: 0"
+    },
+    {
+      "name": "the same step changed twice is reported as a conflict, the head is kept",
+      "ok": true,
+      "detail": "s4"
+    },
+    {
+      "name": "the analyst's two parts run as one job",
+      "ok": true,
+      "detail": "2 items"
+    },
+    {
+      "name": "Nairobi ran",
+      "ok": true,
+      "detail": "5/5 steps on gh-compute-01"
+    },
+    {
+      "name": "Kampala ran",
+      "ok": true,
+      "detail": "5/5 steps on gh-compute-01"
+    },
+    {
+      "name": "Kigali ran",
+      "ok": true,
+      "detail": "5/5 steps on gh-compute-01"
+    },
+    {
+      "name": "Wuhan ran",
+      "ok": true,
+      "detail": "5/6 steps on gh-compute-01, —"
+    },
+    {
+      "name": "Kigali read the member's file from their own node",
+      "ok": true,
+      "detail": "154 of 154 features of kigali-facilities.geojson meet the request area (bbox gated) — served by local-7cbdcf84, your local workspace (private), sha256 eeafac768913…"
+    },
+    {
+      "name": "Wuhan computed on gh-compute-01 from data on gh-data-01 and ggpg",
+      "ok": true,
+      "detail": "reads from ggpg, gh-data-01"
+    },
+    {
+      "name": "the dependent task opened when Nairobi was accepted",
+      "ok": true,
+      "detail": "open"
+    },
+    {
+      "name": "slope: operator on ggpg, zonal mean and maps on gh-compute-01",
+      "ok": true,
+      "detail": "s1@ggpg:ok s2@gh-compute-01:ok s3@gh-compute-01:ok s4@gh-compute-01:ok s5@gh-compute-01:ok"
+    },
+    {
+      "name": "the two sweep parts ran as one job",
+      "ok": true,
+      "detail": "succeeded, succeeded"
+    },
+    {
+      "name": "four parts merged into one result",
+      "ok": true,
+      "detail": "v1: 30 zones from Nairobi, Kampala, Kigali, Wuhan (union); conflicts 0"
+    },
+    {
+      "name": "the merged result and its report can be read back",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the sweep merges as a series",
+      "ok": true,
+      "detail": "allowed"
+    },
+    {
+      "name": "the task reports 100 % with 4/4 parts done",
+      "ok": true,
+      "detail": "4/4"
+    },
+    {
+      "name": "the thread tells the whole story",
+      "ok": true,
+      "detail": "30 events"
+    },
+    {
+      "name": "the API came back after a restart",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "board, parts, plan versions, merges, thread and runs are the same after the restart",
+      "ok": true,
+      "detail": "3 tasks, 30 events"
+    },
+    {
+      "name": "the merged result is still readable",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the member's folder holds the records of their own run",
+      "ok": true,
+      "detail": "5 files under tasks/ and reports/"
+    }
+  ],
+  "runs": [
+    {
+      "part": "Nairobi",
+      "by": "lead-261209203209",
+      "run": "run_0f0d932f",
+      "status": "succeeded",
+      "nodes": [
+        "gh-compute-01",
+        "ggpg"
+      ],
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.osm-hospitals@ggpg",
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.worldpop-1km-2020@ggpg",
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": []
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": []
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        }
+      ],
+      "checks": "37/37"
+    },
+    {
+      "part": "Kampala",
+      "by": "analyst-261209203209",
+      "run": "run_119ff440",
+      "status": "succeeded",
+      "nodes": [
+        "gh-compute-01",
+        "ggpg"
+      ],
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.osm-hospitals@ggpg"
+          ]
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": [
+            "gc:data/ggpg.worldpop-1km-2020@ggpg",
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        }
+      ],
+      "checks": "35/35"
+    },
+    {
+      "part": "Kigali",
+      "by": "field-261209203209",
+      "run": "run_af843440",
+      "status": "succeeded",
+      "nodes": [
+        "gh-compute-01",
+        "local-7cbdcf84",
+        "ggpg"
+      ],
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 151,
+          "reads": [
+            "gc:data/ws.7cbdcf84.kigali-facilities-9ae353@local-7cbdcf84",
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.worldpop-1km-2020@ggpg",
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 17,
+          "reads": []
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 12,
+          "reads": []
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 10,
+          "reads": []
+        }
+      ],
+      "checks": "33/33"
+    },
+    {
+      "part": "Wuhan",
+      "by": "analyst-261209203209",
+      "run": "run_9a631462",
+      "status": "succeeded",
+      "nodes": [
+        "gh-compute-01",
+        "ggpg",
+        "gh-data-01"
+      ],
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.osm-hospitals@ggpg"
+          ]
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": [
+            "gc:data/worldpop-2020@gh-data-01",
+            "gc:data/admin-districts@gh-data-01"
+          ]
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": []
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 14,
+          "reads": []
+        },
+        {
+          "step": "s6",
+          "card": "gc:operator/zonal-stats",
+          "node": "—",
+          "status": "skipped",
+          "ms": 0,
+          "reads": []
+        }
+      ],
+      "checks": "34/34"
+    },
+    {
+      "part": "Slope (Nairobi)",
+      "by": "lead-261209203209",
+      "run": "run_43ff9a12",
+      "status": "succeeded",
+      "nodes": [
+        "ggpg",
+        "gh-compute-01"
+      ],
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/wbt.slope",
+          "node": "ggpg",
+          "status": "ok",
+          "ms": 1,
+          "reads": [
+            "gc:data/ggpg.cop-dem-90@ggpg"
+          ]
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-mean",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": [
+            "gc:data/ggpg.gb-adm2@ggpg"
+          ]
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 0,
+          "reads": []
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/raster-map",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": []
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "ms": 1,
+          "reads": []
+        }
+      ],
+      "checks": "33/33"
+    }
+  ],
+  "progress": [
+    {
+      "at": "2026-12-09T20:32:20.351Z",
+      "label": "after decomposition",
+      "rows": [
+        {
+          "task": "Population density by district in Nairobi — classes",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "4",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "6",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Mean slope by district in Nairobi (after the Nairobi part)",
+          "status": "blocked",
+          "fraction": 0,
+          "parts": []
+        },
+        {
+          "task": "Hospitals per 100,000 people by district — four cities",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "Nairobi",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kampala",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kigali",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Wuhan",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg",
+                "gh-data-01"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": "2026-12-09T20:32:20.381Z",
+      "label": "while running",
+      "rows": [
+        {
+          "task": "Hospitals per 100,000 people by district — four cities",
+          "status": "open",
+          "fraction": 0.22,
+          "parts": [
+            {
+              "part": "Nairobi",
+              "status": "review",
+              "by": "lead-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kampala",
+              "status": "review",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kigali",
+              "status": "running",
+              "by": "field-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "local-7cbdcf84",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Wuhan",
+              "status": "running",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg",
+                "gh-data-01"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Population density by district in Nairobi — classes",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "4",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "6",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Mean slope by district in Nairobi (after the Nairobi part)",
+          "status": "blocked",
+          "fraction": 0,
+          "parts": []
+        }
+      ]
+    },
+    {
+      "at": "2026-12-09T20:32:22.948Z",
+      "label": "after the runs",
+      "rows": [
+        {
+          "task": "Hospitals per 100,000 people by district — four cities",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "Nairobi",
+              "status": "review",
+              "by": "lead-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kampala",
+              "status": "review",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kigali",
+              "status": "review",
+              "by": "field-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "local-7cbdcf84",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Wuhan",
+              "status": "review",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg",
+                "gh-data-01"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Population density by district in Nairobi — classes",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "4",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "6",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Mean slope by district in Nairobi (after the Nairobi part)",
+          "status": "blocked",
+          "fraction": 0,
+          "parts": []
+        }
+      ]
+    },
+    {
+      "at": "2026-12-09T20:32:22.992Z",
+      "label": "after acceptance",
+      "rows": [
+        {
+          "task": "Hospitals per 100,000 people by district — four cities",
+          "status": "open",
+          "fraction": 1,
+          "parts": [
+            {
+              "part": "Nairobi",
+              "status": "done",
+              "by": "lead-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kampala",
+              "status": "done",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kigali",
+              "status": "done",
+              "by": "field-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "local-7cbdcf84",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Wuhan",
+              "status": "done",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg",
+                "gh-data-01"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Population density by district in Nairobi — classes",
+          "status": "open",
+          "fraction": 0,
+          "parts": [
+            {
+              "part": "4",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "6",
+              "status": "open",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Mean slope by district in Nairobi (after the Nairobi part)",
+          "status": "open",
+          "fraction": 0,
+          "parts": []
+        }
+      ]
+    },
+    {
+      "at": "2026-12-09T20:32:23.038Z",
+      "label": "final",
+      "rows": [
+        {
+          "task": "Population density by district in Nairobi — classes",
+          "status": "done",
+          "fraction": 1,
+          "parts": [
+            {
+              "part": "4",
+              "status": "done",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "6",
+              "status": "done",
+              "by": "—",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Hospitals per 100,000 people by district — four cities",
+          "status": "done",
+          "fraction": 1,
+          "parts": [
+            {
+              "part": "Nairobi",
+              "status": "done",
+              "by": "lead-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kampala",
+              "status": "done",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Kigali",
+              "status": "done",
+              "by": "field-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "local-7cbdcf84",
+                "ggpg"
+              ]
+            },
+            {
+              "part": "Wuhan",
+              "status": "done",
+              "by": "analyst-261209203209",
+              "nodes": [
+                "gh-compute-01",
+                "ggpg",
+                "gh-data-01"
+              ]
+            }
+          ]
+        },
+        {
+          "task": "Mean slope by district in Nairobi (after the Nairobi part)",
+          "status": "done",
+          "fraction": 1,
+          "parts": []
+        }
+      ]
+    }
+  ],
+  "project": {
+    "id": "p_0f0be40f",
+    "people": {
+      "lead": "lead-261209203209",
+      "analyst": "analyst-261209203209",
+      "field": "field-261209203209"
+    }
+  },
+  "local": {
+    "workspace": "ws_7cbdcf84",
+    "node": "local-7cbdcf84",
+    "card": "gc:data/ws.7cbdcf84.kigali-facilities-9ae353",
+    "folder": "/private/tmp/claude-502/s/400062847596/scratchpad/scen/ws-261209203209",
+    "files": [
+      "tasks/task_084ea0a9/plan.json",
+      "tasks/task_084ea0a9/runs/run_dcf383f7/manifest.json",
+      "tasks/task_084ea0a9/runs/run_dcf383f7/report.md",
+      "tasks/task_084ea0a9/runs/run_dcf383f7/result.geojson",
+      "tasks/task_084ea0a9/task.json"
+    ]
+  },
+  "kigaliRunAsLead": 200,
+  "thread": [
+    {
+      "at": "2026-12-09T20:32:14.142Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "created the task \"Hospitals per 100,000 people by district — four cities\""
+    },
+    {
+      "at": "2026-12-09T20:32:15.177Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "added the part \"Nairobi\""
+    },
+    {
+      "at": "2026-12-09T20:32:16.171Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "added the part \"Kampala\""
+    },
+    {
+      "at": "2026-12-09T20:32:17.162Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "added the part \"Kigali\""
+    },
+    {
+      "at": "2026-12-09T20:32:18.158Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "added the part \"Wuhan\""
+    },
+    {
+      "at": "2026-12-09T20:32:20.352Z",
+      "by": "lead-261209203209",
+      "kind": "claim",
+      "text": "claimed \"Nairobi\""
+    },
+    {
+      "at": "2026-12-09T20:32:20.352Z",
+      "by": "lead-261209203209",
+      "kind": "claim",
+      "text": "assigned \"Kampala\" to analyst-261209203209"
+    },
+    {
+      "at": "2026-12-09T20:32:20.353Z",
+      "by": "analyst-261209203209",
+      "kind": "claim",
+      "text": "claimed \"Wuhan\""
+    },
+    {
+      "at": "2026-12-09T20:32:20.353Z",
+      "by": "field-261209203209",
+      "kind": "claim",
+      "text": "claimed \"Kigali\""
+    },
+    {
+      "at": "2026-12-09T20:32:20.356Z",
+      "by": "lead-261209203209",
+      "kind": "node",
+      "text": "coordinator: geoharness; workers of \"Hospitals per 100,000 people by district — four cities\": ggpg, gh-compute-01"
+    },
+    {
+      "at": "2026-12-09T20:32:20.357Z",
+      "by": "lead-261209203209",
+      "kind": "node",
+      "text": "workers of \"Wuhan\": gh-data-01, ggpg, gh-compute-01"
+    },
+    {
+      "at": "2026-12-09T20:32:20.358Z",
+      "by": "field-261209203209",
+      "kind": "node",
+      "text": "workers of \"Kigali\": local-7cbdcf84, ggpg, gh-compute-01"
+    },
+    {
+      "at": "2026-12-09T20:32:20.359Z",
+      "by": "analyst-261209203209",
+      "kind": "node",
+      "text": "workers of \"Wuhan\": gh-compute-01"
+    },
+    {
+      "at": "2026-12-09T20:32:20.360Z",
+      "by": "analyst-261209203209",
+      "kind": "node",
+      "text": "workers of \"Wuhan\": gh-data-01, ggpg, gh-compute-01"
+    },
+    {
+      "at": "2026-12-09T20:32:20.360Z",
+      "by": "lead-261209203209",
+      "kind": "note",
+      "text": "Parts assigned. Kigali uses the field list; please save it as a new plan version before running."
+    },
+    {
+      "at": "2026-12-09T20:32:20.361Z",
+      "by": "lead-261209203209",
+      "kind": "version",
+      "text": "saved plan v2 of \"Kigali\" (six classes on the map)"
+    },
+    {
+      "at": "2026-12-09T20:32:20.362Z",
+      "by": "field-261209203209",
+      "kind": "version",
+      "text": "saved plan v3 of \"Kigali\" (hospitals from my own facility list; merged from v1 into v2: 1 step taken)"
+    },
+    {
+      "at": "2026-12-09T20:32:20.363Z",
+      "by": "analyst-261209203209",
+      "kind": "version",
+      "text": "saved plan v4 of \"Kigali\" (three classes; merged from v1 into v3: 0 steps taken, 1 conflict (s4: v3 kept))"
+    },
+    {
+      "at": "2026-12-09T20:32:20.366Z",
+      "by": "lead-261209203209",
+      "kind": "run",
+      "text": "started \"Nairobi\" (job job_4af34493)"
+    },
+    {
+      "at": "2026-12-09T20:32:20.372Z",
+      "by": "GeoHarness",
+      "kind": "run",
+      "text": "\"Nairobi\" finished: 5/5 steps ok on gh-compute-01 (run run_0f0d932f) — accept it to merge"
+    },
+    {
+      "at": "2026-12-09T20:32:20.374Z",
+      "by": "analyst-261209203209",
+      "kind": "run",
+      "text": "started 2 parts as job job_322a2878"
+    },
+    {
+      "at": "2026-12-09T20:32:20.378Z",
+      "by": "GeoHarness",
+      "kind": "run",
+      "text": "\"Kampala\" finished: 5/5 steps ok on gh-compute-01 (run run_119ff440) — accept it to merge"
+    },
+    {
+      "at": "2026-12-09T20:32:20.379Z",
+      "by": "field-261209203209",
+      "kind": "run",
+      "text": "started \"Kigali\" (job job_0ada11cc)"
+    },
+    {
+      "at": "2026-12-09T20:32:20.391Z",
+      "by": "GeoHarness",
+      "kind": "run",
+      "text": "\"Wuhan\" finished: 5/6 steps ok on gh-compute-01, — (run run_9a631462) — accept it to merge"
+    },
+    {
+      "at": "2026-12-09T20:32:20.565Z",
+      "by": "GeoHarness",
+      "kind": "run",
+      "text": "\"Kigali\" finished: 5/5 steps ok on gh-compute-01 (run run_af843440) — accept it to merge"
+    },
+    {
+      "at": "2026-12-09T20:32:22.989Z",
+      "by": "lead-261209203209",
+      "kind": "status",
+      "text": "accepted run run_0f0d932f for \"Nairobi\""
+    },
+    {
+      "at": "2026-12-09T20:32:22.989Z",
+      "by": "analyst-261209203209",
+      "kind": "status",
+      "text": "accepted run run_119ff440 for \"Kampala\""
+    },
+    {
+      "at": "2026-12-09T20:32:22.990Z",
+      "by": "field-261209203209",
+      "kind": "status",
+      "text": "accepted run run_af843440 for \"Kigali\""
+    },
+    {
+      "at": "2026-12-09T20:32:22.990Z",
+      "by": "analyst-261209203209",
+      "kind": "status",
+      "text": "accepted run run_9a631462 for \"Wuhan\""
+    },
+    {
+      "at": "2026-12-09T20:32:23.016Z",
+      "by": "lead-261209203209",
+      "kind": "merge",
+      "text": "merged v1: 30 zones from 4 parts"
+    }
+  ],
+  "ids": {
+    "root": "bt_40c3e479",
+    "slope": "bt_aa93f7cd",
+    "sweep": "bt_74ddea7d",
+    "parts": {
+      "Nairobi": "bt_fd9328b1",
+      "Kampala": "bt_c120b437",
+      "Kigali": "bt_f122108e",
+      "Wuhan": "bt_781412b9"
+    }
+  },
+  "finishedAt": "2026-12-09T20:32:31.621Z",
+  "passed": 41,
+  "failed": 0
+}

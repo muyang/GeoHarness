@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — Manual canvas</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.45}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.btn:disabled{background:#EEF0ED;color:#5F6B65;border-color:#DCE1DC;cursor:not-allowed}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#56625C}
+.node{position:absolute;width:190px;height:110px;box-sizing:border-box;background:#FFFFFF;border:1px solid #C9D1CB;border-radius:10px;overflow:hidden;box-shadow:0 1px 4px rgba(22,32,27,.08)}
+.nh{font-size:11px;font-weight:700;letter-spacing:.06em;padding:5px 10px}
+.nb{padding:6px 10px;display:flex;flex-direction:column;gap:3px}
+.nb strong{font-size:13px;line-height:1.3}
+.pt{font-size:11px;color:#56625C;font-family:'IBM Plex Mono',monospace}
+.pal{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid #DCE1DC;border-radius:8px;background:#FFFFFF;font-size:13px;cursor:grab;width:100%;text-align:left;font-family:Inter,sans-serif;color:#16201B}
+.pal:hover{border-color:#0E6E63}
+.sw{width:10px;height:10px;border-radius:3px;flex:none}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1000px; width: 100%">
+
+<nav aria-label="Main" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">BUILD</div>
+    <a class="on" href="Main.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Workbench</a>
+    <a href="Marketplace.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Marketplace</a>
+    <a href="Register.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Register &amp; pre-release</a>
+    <a href="Acceptance.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>Acceptance &amp; publish</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">NETWORK</div>
+    <a href="Network.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNodes &amp; settings</a>
+  </div>
+  <div class="lang" role="group" aria-label="Language" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Canvas.dc.html" aria-current="true">English</a><a href="Canvas_zh.dc.html" lang="zh-CN" hreflang="zh-CN">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>Local GeoNode online · 3 peers
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column">
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 16px 24px; border-bottom: 1px solid #DCE1DC; background: #FFFFFF">
+    <div style="flex: 1 1 320px; min-width: 0">
+      <div style="font-size: 13px; color: #56625C">Riverside flood 2026 / Task #14</div>
+      <h1 style="font-size: 22px">Flood-exposed population assessment</h1>
+    </div>
+    <div role="group" aria-label="Orchestration mode" style="display: flex; border: 1px solid #C9D1CB; border-radius: 8px; overflow: hidden">
+      <a class="btn" href="Main.dc.html" style="border: 0; border-radius: 0">Natural language</a>
+      <span class="btn" aria-current="true" style="border: 0; border-radius: 0; background: #16201B; color: #FFFFFF">Manual canvas</span>
+    </div>
+    <button class="btn">Ask AI to fill gaps</button>
+    <button class="btn">Validate graph</button>
+    <button class="btn pri" disabled title="Resolve incompatible connections first">Run on GeoNode</button>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px 24px">
+
+    <aside aria-label="GeoCard palette" class="card" style="flex: 1 1 220px; max-width: 100%; padding: 14px; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box">
+      <label for="ps" class="lbl">GeoCard palette</label>
+      <input id="ps" type="search" placeholder="Search or drag onto canvas" style="min-height: 40px; border: 1px solid #C9D1CB; border-radius: 8px; padding: 0 10px; font: 13px Inter, sans-serif">
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <div class="lbl" style="font-size: 11px">Data</div>
+        <button class="pal" type="button"><span class="sw" style="background: #1D4F96"></span>Sentinel-1 water mask</button>
+        <button class="pal" type="button"><span class="sw" style="background: #1D4F96"></span>WorldPop counts 100 m</button>
+        <button class="pal" type="button"><span class="sw" style="background: #1D4F96"></span>Admin boundaries L2</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <div class="lbl" style="font-size: 11px">Operators &amp; skills</div>
+        <button class="pal" type="button"><span class="sw" style="background: #0E6E63"></span>Zonal statistics</button>
+        <button class="pal" type="button"><span class="sw" style="background: #9B1D4D"></span>CRS &amp; resolution harmonizer</button>
+        <button class="pal" type="button"><span class="sw" style="background: #0E6E63"></span>Map + uncertainty report</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <div class="lbl" style="font-size: 11px">Models &amp; workflows</div>
+        <button class="pal" type="button"><span class="sw" style="background: #5B2D9C"></span>HAND inundation model</button>
+        <button class="pal" type="button"><span class="sw" style="background: #16201B"></span>Flood exposure workflow</button>
+      </div>
+      <a href="Marketplace.dc.html" style="font-size: 13px">Browse the full marketplace →</a>
+    </aside>
+
+    <section aria-label="Orchestration graph" style="flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+      <div class="card" style="overflow: auto; background-color: #FBFCFA; background-image: radial-gradient(#D4DAD5 1px, transparent 1px); background-size: 20px 20px">
+        <div style="position: relative; width: 940px; height: 560px">
+          <svg width="940" height="560" viewBox="0 0 940 560" style="position: absolute; inset: 0" role="img" aria-label="Graph connections: water mask and WorldPop feed the harmonizer, which feeds zonal statistics together with admin boundaries; zonal statistics feeds the map report. A candidate density layer has an incompatible connection into zonal statistics.">
+            <g fill="none" stroke-width="2.5">
+              <path d="M210 100 C250 100 230 166 270 166" stroke="#C2410C"/>
+              <path d="M210 290 C250 290 230 194 270 194" stroke="#0E6E63"/>
+              <path d="M460 180 C480 180 480 256 500 256" stroke="#0E6E63"/>
+              <path d="M460 470 C490 470 470 284 500 284" stroke="#0E6E63"/>
+              <path d="M690 270 L720 270" stroke="#0E6E63"/>
+              <path d="M210 490 C360 490 350 256 500 256" stroke="#B42318" stroke-dasharray="7 5"/>
+            </g>
+            <g stroke="#FFFFFF" stroke-width="2">
+              <circle cx="210" cy="100" r="6" fill="#C2410C"/><circle cx="270" cy="166" r="6" fill="#C2410C"/>
+              <circle cx="210" cy="290" r="6" fill="#0E6E63"/><circle cx="270" cy="194" r="6" fill="#0E6E63"/>
+              <circle cx="460" cy="180" r="6" fill="#0E6E63"/><circle cx="500" cy="256" r="6" fill="#0E6E63"/>
+              <circle cx="460" cy="470" r="6" fill="#0E6E63"/><circle cx="500" cy="284" r="6" fill="#0E6E63"/>
+              <circle cx="690" cy="270" r="6" fill="#0E6E63"/><circle cx="720" cy="270" r="6" fill="#0E6E63"/>
+              <circle cx="210" cy="490" r="6" fill="#B42318"/>
+            </g>
+          </svg>
+
+          <div class="node" style="left: 20px; top: 30px"><div class="nh" style="background: #E8F0FB; color: #1D4F96">DATA</div><div class="nb"><strong>Sentinel-1 water mask</strong><span class="pt">out · raster · flooded=1</span><span class="pt">10 m · flood week</span></div></div>
+          <div class="node" style="left: 20px; top: 220px"><div class="nh" style="background: #E8F0FB; color: #1D4F96">DATA</div><div class="nb"><strong>WorldPop 2020 counts</strong><span class="pt">out · raster · persons</span><span class="pt">100 m · 2020</span></div></div>
+          <div class="node" style="left: 20px; top: 420px; border: 2px dashed #B42318"><div class="nh" style="background: #FDECEA; color: #B42318">DATA · CANDIDATE</div><div class="nb"><strong>Population density 1 km</strong><span class="pt">out · raster · persons/km²</span><span class="pt">1 km · 2020</span></div></div>
+          <div class="node" style="left: 270px; top: 110px"><div class="nh" style="background: #FCEAF1; color: #9B1D4D">SKILL</div><div class="nb"><strong>CRS &amp; resolution harmonizer</strong><span class="pt" style="color: #9A3A0A">in a · 10 m ⚠ rule?</span><span class="pt">in b · 100 m → equal-area</span></div></div>
+          <div class="node" style="left: 270px; top: 400px"><div class="nh" style="background: #E8F0FB; color: #1D4F96">DATA</div><div class="nb"><strong>Admin boundaries L2</strong><span class="pt">out · polygons</span><span class="pt">EPSG:4326</span></div></div>
+          <div class="node" style="left: 500px; top: 200px; border: 2px solid #0E6E63; box-shadow: 0 0 0 4px #D3ECE7"><div class="nh" style="background: #E3F1EE; color: #0A5249">OPERATOR · SELECTED</div><div class="nb"><strong>Zonal statistics</strong><span class="pt">in raster · in zones</span><span class="pt">out · table · persons</span></div></div>
+          <div class="node" style="left: 720px; top: 200px"><div class="nh" style="background: #E3F1EE; color: #0A5249">OPERATOR</div><div class="nb"><strong>Map + uncertainty report</strong><span class="pt">in table + layers</span><span class="pt">out · map, statement</span></div></div>
+
+          <div style="position: absolute; left: 286px; top: 300px; max-width: 200px; background: #FDECEA; border: 1px solid #F0B4AE; color: #8F1C13; font-size: 12px; font-weight: 600; padding: 6px 8px; border-radius: 8px">Incompatible: sum needs counts, this layer is density</div>
+          <div style="position: absolute; left: 20px; top: 2px; font-size: 12px; color: #56625C">Drag GeoCards from the palette · connect output → input ports</div>
+          <div class="card" style="position: absolute; right: 12px; bottom: 12px; padding: 8px 12px; display: flex; gap: 14px; font-size: 12px">
+            <span style="display: flex; align-items: center; gap: 6px"><span style="width: 18px; border-top: 3px solid #0E6E63"></span>Valid</span>
+            <span style="display: flex; align-items: center; gap: 6px"><span style="width: 18px; border-top: 3px solid #C2410C"></span>Needs a rule</span>
+            <span style="display: flex; align-items: center; gap: 6px"><span style="width: 18px; border-top: 3px dashed #B42318"></span>Incompatible</span>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start">
+        <section aria-label="Inspector" class="card" style="flex: 1 1 320px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+          <div style="display: flex; justify-content: space-between; align-items: center"><h2 style="font-size: 15px">Zonal statistics</h2><a href="GeoCard.dc.html" style="font-size: 13px">Open GeoCard</a></div>
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="st" style="font-weight: 600; font-size: 13px">Statistic</label><select id="st" style="min-height: 40px; border: 1px solid #C9D1CB; border-radius: 8px; padding: 0 10px; font: 14px Inter, sans-serif"><option>area_weighted_sum</option><option>sum</option><option>mean</option></select></div>
+            <div style="display: flex; flex-direction: column; gap: 6px"><label for="nd" style="font-weight: 600; font-size: 13px">NoData</label><select id="nd" style="min-height: 40px; border: 1px solid #C9D1CB; border-radius: 8px; padding: 0 10px; font: 14px Inter, sans-serif"><option>Exclude, report share</option><option>Treat as zero</option></select></div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+            <div style="display: flex; gap: 8px"><span class="tag" style="background: #E3F1EE; color: #0A5249">Pass</span>zones ← Admin boundaries L2</div>
+            <div style="display: flex; gap: 8px"><span class="tag" style="background: #E3F1EE; color: #0A5249">Pass</span>raster ← harmonizer (persons, equal-area)</div>
+            <div style="display: flex; gap: 8px"><span class="tag" style="background: #FDECEA; color: #B42318">Fail</span>raster ← density 1 km: remove or switch to mean</div>
+          </div>
+        </section>
+        <section aria-label="Validation" class="card" style="flex: 1 1 320px; min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+          <div style="display: flex; justify-content: space-between; align-items: center"><h2 style="font-size: 15px">Validation</h2><span class="tag" style="background: #FDECEA; color: #B42318">1 fail · 1 warning</span></div>
+          <ul style="margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px">
+            <li><strong>Contract incompatible:</strong> two layers bound to one raster input; the density layer cannot be summed.</li>
+            <li><strong>Needs a rule:</strong> 10 m mask onto a 100 m grid — choose the flooded-fraction or majority rule.</li>
+            <li>Graph and TaskSpec stay in sync: switching to natural language keeps this graph.</li>
+          </ul>
+        </section>
+      </div>
+    </section>
+  </div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

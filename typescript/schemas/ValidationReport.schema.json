@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/ValidationReport",
+  "$defs": {
+    "ValidationReport": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Issue"
+          }
+        },
+        "edges": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/EdgeState"
+          }
+        },
+        "passed": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "ok",
+        "issues",
+        "edges",
+        "passed"
+      ]
+    },
+    "Issue": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ]
+        },
+        "code": {
+          "$ref": "#/$defs/IssueCode"
+        },
+        "stepId": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        },
+        "params": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "insert_step",
+                "replace_card",
+                "set_param",
+                "ask_user"
+              ]
+            },
+            "cardId": {
+              "type": "string"
+            },
+            "detail": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "message"
+      ]
+    },
+    "IssueCode": {
+      "type": "string",
+      "enum": [
+        "UNKNOWN_CARD",
+        "NOT_INVOCABLE",
+        "NOT_COMPOSABLE",
+        "UNKNOWN_STEP",
+        "UNKNOWN_PORT",
+        "MISSING_INPUT",
+        "CYCLE",
+        "KIND_MISMATCH",
+        "GEOMETRY_MISMATCH",
+        "CRS_MISMATCH",
+        "UNIT_MISMATCH",
+        "SEMANTIC_MISMATCH",
+        "AGGREGATION_INVALID",
+        "RESOLUTION_MISMATCH",
+        "TEMPORAL_MISMATCH",
+        "PLAN_TOO_LARGE",
+        "AREA_TOO_LARGE",
+        "OUT_OF_COVERAGE",
+        "PARTIAL_COVERAGE",
+        "VALUE_NOT_NUMERIC",
+        "ZONES_DIFFER",
+        "PARAM_INVALID",
+        "PARAM_MISSING",
+        "CARD_UNAVAILABLE",
+        "PERMISSION_REQUIRED",
+        "OUTPUT_NOT_PRODUCED",
+        "TASK_GAP",
+        "GROUP_INVALID",
+        "FALLBACK_INVALID",
+        "WORKFLOW_INVALID"
+      ]
+    },
+    "EdgeState": {
+      "type": "string",
+      "enum": [
+        "valid",
+        "needs_rule",
+        "incompatible"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/ValidationReport.schema.json"
+}

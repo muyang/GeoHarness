@@ -1,0 +1,467 @@
+{
+  "scenario": "movement-control",
+  "api": "http://127.0.0.1:8797",
+  "startedAt": "2026-12-10T06:15:00.189Z",
+  "checks": [
+    {
+      "name": "the node is connected, without operators (--no-compute)",
+      "ok": true,
+      "detail": "local-ec841c8a"
+    },
+    {
+      "name": "the file was described on the node (100 points), not read out",
+      "ok": true,
+      "detail": "{\"features\":100,\"geometry\":\"point\",\"policy\":\"stay\"}"
+    },
+    {
+      "name": "a new file stays on its computer by default",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the file is a private data card",
+      "ok": true,
+      "detail": "gc:data/ws.ec841c8a.my-clinics-40d38d"
+    },
+    {
+      "name": "the check says the run is blocked, before anything starts",
+      "ok": true,
+      "detail": "blocked: local-ec841c8a → gh-compute-01 (local-ec841c8a cannot run point-count (restart its connector with the operators, or it is offline))"
+    },
+    {
+      "name": "the run is refused with the reason",
+      "ok": true,
+      "detail": "nothing was moved and nothing ran: my-clinics (my workspace) stays on local-ec841c8a and step s1 cannot run there (local-ec841c8a cannot run point-count (restart its connector with the operators, or it is offline))"
+    },
+    {
+      "name": "…and the file was not read",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "an approval cannot override \"stays\"",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the check names the move and who may approve it",
+      "ok": true,
+      "detail": "local-ec841c8a → gh-compute-01"
+    },
+    {
+      "name": "without the approval the run is refused",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the owner approves this run only",
+      "ok": true,
+      "detail": "grant_51dc385d"
+    },
+    {
+      "name": "the check is clear now",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the run works on the usual compute node",
+      "ok": true,
+      "detail": "s1@gh-compute-01:ok s2@gh-compute-01:ok s3@gh-compute-01:ok s4@gh-compute-01:ok s5@gh-compute-01:ok"
+    },
+    {
+      "name": "…and the evidence names the approval",
+      "ok": true,
+      "detail": "my-clinics (my workspace): local-ec841c8a → gh-compute-01, approved by mover-261210061500 on 2026-12-10 (grant_51dc385d, once)"
+    },
+    {
+      "name": "the approval is spent after one run",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the node is back with the operators",
+      "ok": true,
+      "detail": "inventory r1: 1 files from data/, 27 operators"
+    },
+    {
+      "name": "the check places the count on the node that holds the file",
+      "ok": true,
+      "detail": "s1: gh-compute-01 → local-ec841c8a"
+    },
+    {
+      "name": "…and the file is in no move at all",
+      "ok": true,
+      "detail": "Second-level admin units (geoBoundaries, COD-AB): ggpg → local-ec841c8a"
+    },
+    {
+      "name": "the run succeeded, with no fallback to other data",
+      "ok": true,
+      "detail": "s1@local-ec841c8a:ok s2@gh-compute-01:ok s3@gh-compute-01:ok s4@gh-compute-01:ok s5@gh-compute-01:ok"
+    },
+    {
+      "name": "the count ran on the person's computer",
+      "ok": true,
+      "detail": "ran on local-ec841c8a instead of gh-compute-01: my-clinics (my workspace) does not leave its node, so the operator came to the data"
+    },
+    {
+      "name": "the file was read in place and did not leave",
+      "ok": true,
+      "detail": "100 of 100 features of my-clinics.geojson meet the request area, read in place on local-ec841c8a; the file did not leave this computer (sha256 9cccee2545d1…)"
+    },
+    {
+      "name": "only the counts per district came back, and the rest ran on the platform",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the report lists each move with its policy and reason",
+      "ok": true,
+      "detail": "ggpg → local-ec841c8a [open]; ggpg → gh-compute-01 [open]; local-ec841c8a → gh-compute-01 [summary]"
+    },
+    {
+      "name": "…the counts as a summary of data that stayed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "…and what did not move",
+      "ok": true,
+      "detail": "- **Did not move** — my-clinics (my workspace): read where it is, on local-ec841c8a; the operator ran there instead of on gh-compute-01 (steps s1)."
+    },
+    {
+      "name": "the check says the result will stay",
+      "ok": true,
+      "detail": "result/blocked"
+    },
+    {
+      "name": "the run works, and the output is kept on the node: no map, no file",
+      "ok": true,
+      "detail": "100 features (Point) in the area, 100 with a name — kept on local-ec841c8a"
+    },
+    {
+      "name": "with \"ask me first\" the owner may bring it back",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "approved once: the result is shown",
+      "ok": true,
+      "detail": "100 features (Point) in the area, 100 with a name"
+    },
+    {
+      "name": "every approval is listed for its owner, both spent",
+      "ok": true,
+      "detail": "GeoHarness (results shown here): once, used 1; gh-compute-01: once, used 1"
+    },
+    {
+      "name": "the node refuses a raw read of a file that stays, whoever asks",
+      "ok": true,
+      "detail": "data.my-clinics.8eb740d38d stays on this computer: it is not sent out. Run the operator here instead (compute comes to the data), or let its owner change the file's movement policy in GeoHarness."
+    },
+    {
+      "name": "…and keeps the file in another shape, even when asked to release it",
+      "ok": true,
+      "detail": "held true; artifact → HTTP 403"
+    }
+  ],
+  "runs": [
+    {
+      "label": "stay, no compute",
+      "run": "run_f2f47902",
+      "status": "failed",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "geoharness",
+          "status": "failed",
+          "movement": {
+            "needs": [
+              {
+                "step": "s1",
+                "cardId": "gc:data/ws.ec841c8a.my-clinics-40d38d",
+                "label": "my-clinics (my workspace)",
+                "from": "local-ec841c8a",
+                "to": "gh-compute-01",
+                "policy": "stay",
+                "status": "blocked",
+                "kind": "data",
+                "owner": "u_d6df828e",
+                "why": "local-ec841c8a cannot run point-count (restart its connector with the operators, or it is offline)"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "ask, not approved",
+      "run": "run_2bce1f3b",
+      "status": "failed",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "geoharness",
+          "status": "failed",
+          "movement": {
+            "needs": [
+              {
+                "step": "s1",
+                "cardId": "gc:data/ws.ec841c8a.my-clinics-40d38d",
+                "label": "my-clinics (my workspace)",
+                "from": "local-ec841c8a",
+                "to": "gh-compute-01",
+                "policy": "ask",
+                "status": "ask",
+                "kind": "data",
+                "owner": "u_d6df828e",
+                "why": "local-ec841c8a cannot run point-count (restart its connector with the operators, or it is offline)"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "label": "ask, approved once",
+      "run": "run_8eb42182",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ws.ec841c8a.my-clinics-40d38d",
+                "label": "my-clinics (my workspace)",
+                "cardId": "gc:data/ws.ec841c8a.my-clinics-40d38d",
+                "from": "local-ec841c8a",
+                "to": "gh-compute-01",
+                "policy": "ask",
+                "basis": "grant",
+                "grant": "grant_51dc385d"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/ggpg.worldpop-1km-2020",
+                "label": "WorldPop population counts 2000–2020 (1 km, global)",
+                "cardId": "gc:data/ggpg.worldpop-1km-2020",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        }
+      ]
+    },
+    {
+      "label": "stay, compute on the node",
+      "run": "run_31ea0153",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/point-count",
+          "node": "local-ec841c8a",
+          "status": "ok",
+          "movement": {
+            "planned": "gh-compute-01",
+            "moves": [
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "local-ec841c8a",
+                "policy": "open",
+                "basis": "open"
+              }
+            ],
+            "inPlace": [
+              "gc:data/ws.ec841c8a.my-clinics-40d38d"
+            ]
+          }
+        },
+        {
+          "step": "s2",
+          "card": "gc:operator/zonal-stats",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "gc:data/ggpg.worldpop-1km-2020",
+                "label": "WorldPop population counts 2000–2020 (1 km, global)",
+                "cardId": "gc:data/ggpg.worldpop-1km-2020",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              },
+              {
+                "what": "gc:data/ggpg.gb-adm2",
+                "label": "Second-level admin units (geoBoundaries, COD-AB)",
+                "cardId": "gc:data/ggpg.gb-adm2",
+                "from": "ggpg",
+                "to": "gh-compute-01",
+                "policy": "open",
+                "basis": "open"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s3",
+          "card": "gc:operator/zone-ratio",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": [
+              {
+                "what": "s1.table",
+                "label": "s1.table",
+                "from": "local-ec841c8a",
+                "to": "gh-compute-01",
+                "policy": "stay",
+                "basis": "summary"
+              }
+            ]
+          }
+        },
+        {
+          "step": "s4",
+          "card": "gc:operator/choropleth",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        },
+        {
+          "step": "s5",
+          "card": "gc:skill/uncertainty-note",
+          "node": "gh-compute-01",
+          "status": "ok",
+          "movement": {
+            "moves": []
+          }
+        }
+      ]
+    },
+    {
+      "label": "the file as result, stays",
+      "run": "run_e9d4e98a",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/feature-map",
+          "node": "local-ec841c8a",
+          "status": "ok",
+          "movement": {
+            "planned": "gh-compute-01",
+            "moves": [],
+            "inPlace": [
+              "gc:data/ws.ec841c8a.my-clinics-40d38d"
+            ],
+            "kept": true
+          }
+        }
+      ]
+    },
+    {
+      "label": "the file as result, brought back once",
+      "run": "run_122f8186",
+      "status": "succeeded",
+      "steps": [
+        {
+          "step": "s1",
+          "card": "gc:operator/feature-map",
+          "node": "local-ec841c8a",
+          "status": "ok",
+          "movement": {
+            "planned": "gh-compute-01",
+            "moves": [
+              {
+                "what": "s1 (result)",
+                "label": "my-clinics (my workspace)",
+                "cardId": "gc:data/ws.ec841c8a.my-clinics-40d38d",
+                "from": "local-ec841c8a",
+                "to": "geoharness",
+                "policy": "ask",
+                "basis": "grant",
+                "grant": "grant_effb46ac"
+              }
+            ],
+            "inPlace": [
+              "gc:data/ws.ec841c8a.my-clinics-40d38d"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "finishedAt": "2026-12-10T06:16:43.409Z",
+  "passed": 32,
+  "failed": 0
+}

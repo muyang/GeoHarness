@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Plan",
+  "$defs": {
+    "Plan": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "llm",
+            "template",
+            "manual"
+          ]
+        },
+        "attempt": {
+          "default": 1,
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanStep"
+          }
+        },
+        "assumptions": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanGroup"
+          }
+        },
+        "fallbacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanFallback"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "origin",
+        "steps"
+      ]
+    },
+    "PlanStep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "cardId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "inputs": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/InputRef"
+          }
+        },
+        "params": {
+          "default": {},
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ]
+          }
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "position": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "cardId"
+      ]
+    },
+    "InputRef": {
+      "type": "string",
+      "pattern": "^(step:[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+(\\[(-?\\d+)?\\])?|card:gc:[a-z]+\\/[a-z0-9._-]+(@(\\d{4}|latest|each|\\d{4}-\\d{2}-\\d{2}\\/\\d{4}-\\d{2}-\\d{2}))?|task:[a-z_]+)$"
+    },
+    "PlanGroup": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "steps": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "over": {
+          "default": "period",
+          "type": "string",
+          "enum": [
+            "period",
+            "param"
+          ]
+        },
+        "values": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "steps",
+        "values"
+      ]
+    },
+    "PlanFallback": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string"
+        },
+        "use": {
+          "type": "string"
+        },
+        "when": {
+          "default": [
+            "failed"
+          ],
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(failed|check:[A-Za-z0-9_.:-]+)$"
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "use"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/Plan.schema.json"
+}

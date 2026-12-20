@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoHarness — prototype overview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,'Noto Sans SC',system-ui,sans-serif;font-size:15px;line-height:1.5}
+h1,h2,h3{font-family:'Space Grotesk','Noto Sans SC',Inter,sans-serif;margin:0}
+a{color:#0E6E63}
+.wrap{max-width:1180px;margin:0 auto;padding:48px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hero{background:#13201B;color:#E7ECE9;border-radius:16px;padding:32px;display:flex;flex-direction:column;gap:12px}
+.hero h1{color:#FFFFFF;font-size:36px}
+.loop{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+.loop span{background:#1F3A32;color:#E7ECE9;padding:6px 10px;border-radius:8px}
+.loop b{color:#5FD3BF}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.num{font-family:'Space Grotesk',sans-serif;font-size:13px;font-weight:700;color:#0E6E63}
+.links{display:flex;gap:8px;margin-top:auto;flex-wrap:wrap}
+.links a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid #C9D1CB;text-decoration:none;color:#16201B;font-weight:600;font-size:14px}
+.links a.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.muted{color:#56625C;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="hero">
+    <div style="font-size:13px;color:#9FB0A8">Clickable prototype · Geonexus-SDK 1.1.4</div>
+    <h1>GeoHarness</h1>
+    <p style="max-width:760px;color:#C9D4CF">A decentralized data and model collaboration platform for geospatial work. Tasks come in through natural language or a manual canvas, capabilities are described as GeoCards, and every plan is checked against contracts and evidence before results are accepted.</p>
+    <div class="loop" aria-label="Core loop">
+      <span>Natural language + map + context</span><b>→</b><span>TaskSpec</span><b>→</b><span>LLM plan π</span><b>→</b><span>Contract &amp; geo-semantic checks</span><b>→</b><span>GeoNode execution</span><b>→</b><span>Evidence &amp; acceptance</span><b>→</b><span>Publish Workflow</span>
+    </div>
+  </section>
+
+  <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px">
+    <h2 style="font-size:22px">Screens · 界面</h2>
+    <p class="muted">Each screen has an English / 中文 switch in its sidebar. Sample data only.</p>
+  </div>
+
+  <div class="grid">
+    <article class="card"><div class="num">01</div><h3>Workbench · 工作台</h3><p class="muted">Chat-driven orchestration, map preview, TaskSpec with explicit / assumed / missing fields, and the candidate plan with per-step checks.</p><div class="links"><a class="pri" href="Main.dc.html">English</a><a href="Main_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">01b</div><h3>Manual canvas · 手动画布</h3><p class="muted">Hand-built graph of GeoCards. Connections show valid, needs-a-rule and incompatible states; inspector and validation panel.</p><div class="links"><a class="pri" href="Canvas.dc.html">English</a><a href="Canvas_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">02</div><h3>Marketplace · 产品市场</h3><p class="muted">GeoCards across seven types with type filters (clickable), source and description-level filters, GeoKG related concepts.</p><div class="links"><a class="pri" href="Marketplace.dc.html">English</a><a href="Marketplace_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">03</div><h3>GeoCard detail · GeoCard 详情</h3><p class="muted">Zonal statistics described at four levels — discoverable, invocable, composable, verifiable — plus live state and evaluation.</p><div class="links"><a class="pri" href="GeoCard.dc.html">English</a><a href="GeoCard_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">04</div><h3>Register &amp; pre-release · 注册与预发布</h3><p class="muted">Progressive contract form with bilingual metadata, contract validator, domain extension and sandbox pre-release.</p><div class="links"><a class="pri" href="Register.dc.html">English</a><a href="Register_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">05</div><h3>Acceptance &amp; publish · 验收与发布</h3><p class="muted">Evidence chain per step, acceptance criteria, failure classification, and publishing the reusable method as a Workflow.</p><div class="links"><a class="pri" href="Acceptance.dc.html">English</a><a href="Acceptance_zh.dc.html" lang="zh-CN">中文</a></div></article>
+    <article class="card"><div class="num">06</div><h3>GeoNodes &amp; settings · GeoNode 与设置</h3><p class="muted">Node network, LLM settings, GeoMCP map service, language &amp; region, and public data sources.</p><div class="links"><a class="pri" href="Network.dc.html">English</a><a href="Network_zh.dc.html" lang="zh-CN">中文</a></div></article>
+  </div>
+</div>
+</body>
+</html>

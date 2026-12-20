@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GeoHarness — Register &amp; pre-release</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@500;600;700&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F6F3;color:#16201B;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.45}
+a{color:#0E6E63}a:hover{color:#0A5249}
+h1,h2,h3,h4{font-family:'Space Grotesk',Inter,sans-serif;margin:0;font-weight:600}
+p{margin:0}
+.mono{font-family:'IBM Plex Mono',ui-monospace,monospace}
+.nav a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:#C9D4CF;text-decoration:none;font-weight:500}
+.nav a:hover{background:#1F3A32;color:#FFFFFF}
+.nav a.on{background:#24453B;color:#FFFFFF}
+.lang a{flex:1;display:flex;justify-content:center;align-items:center;min-height:36px;border-radius:7px;color:#C9D4CF;text-decoration:none;font-weight:600;font-size:13px}
+.lang a:hover{color:#FFFFFF}
+.lang a[aria-current="true"]{background:#FFFFFF;color:#13201B}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;border:1px solid #C9D1CB;background:#FFFFFF;color:#16201B;font:600 14px Inter,sans-serif;cursor:pointer;text-decoration:none}
+.btn.pri{background:#0E6E63;border-color:#0E6E63;color:#FFFFFF}
+.tag{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap}
+.card{background:#FFFFFF;border:1px solid #DCE1DC;border-radius:12px}
+.lbl{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#56625C}
+.fld{display:flex;flex-direction:column;gap:6px}
+.fld label{font-weight:600;font-size:13px}
+.fld input,.fld select,.fld textarea{min-height:40px;border:1px solid #C9D1CB;border-radius:8px;padding:8px 12px;font:14px Inter,sans-serif;background:#FFFFFF;color:#16201B;box-sizing:border-box;width:100%}
+.hint{font-size:12px;color:#56625C}
+.step{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#56625C}
+.step .n{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:12px;border:1.5px solid #8A958F}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 1120px; width: 100%">
+
+<nav aria-label="Main" style="flex: 1 1 232px; background: #13201B; color: #E7ECE9; padding: 20px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+  <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5FD3BF" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
+    <div>
+      <div style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #FFFFFF">GeoHarness</div>
+      <div class="mono" style="font-size: 11px; color: #9FB0A8">Geonexus-SDK 1.1.4</div>
+    </div>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">BUILD</div>
+    <a href="Main.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Workbench</a>
+    <a href="Marketplace.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Marketplace</a>
+    <a class="on" href="Register.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Register &amp; pre-release</a>
+    <a href="Acceptance.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"/></svg>Acceptance &amp; publish</a>
+  </div>
+  <div class="nav" style="display: flex; flex-direction: column; gap: 2px">
+    <div style="font-size: 11px; font-weight: 600; letter-spacing: .06em; color: #9FB0A8; padding: 0 12px 6px">NETWORK</div>
+    <a href="Network.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8 7.5l3 8M16 7.5l-3 8M8.5 6h7"/></svg>GeoNodes &amp; settings</a>
+  </div>
+  <div class="lang" role="group" aria-label="Language" style="margin-top: auto; display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: #1B2D27"><a href="Register.dc.html" aria-current="true">English</a><a href="Register_zh.dc.html" lang="zh-CN" hreflang="zh-CN">中文</a></div>
+  <div style="padding: 12px; border-radius: 10px; background: #1B2D27; font-size: 13px; color: #C9D4CF; display: flex; align-items: center; gap: 8px">
+    <span style="width: 8px; height: 8px; border-radius: 50%; background: #5FD3BF"></span>Local GeoNode online · 3 peers
+  </div>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; padding: 24px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+  <div>
+    <h1 style="font-size: 28px">Register a resource</h1>
+    <p style="color: #56625C; margin-top: 4px">Describe it once as a GeoCard. Each description level you complete unlocks more: search, execution, automatic orchestration, then verified results.</p>
+  </div>
+
+  <ol aria-label="Progress" style="list-style: none; margin: 0; padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 10px 24px" class="card">
+    <li class="step" style="color: #0A5249"><span class="n" style="background: #0E6E63; border-color: #0E6E63; color: #FFFFFF">✓</span>Source</li>
+    <li class="step" style="color: #0A5249"><span class="n" style="background: #0E6E63; border-color: #0E6E63; color: #FFFFFF">✓</span>Type</li>
+    <li class="step" style="color: #16201B" aria-current="step"><span class="n" style="border-color: #16201B; color: #16201B">3</span>Describe contract</li>
+    <li class="step"><span class="n">4</span>Validate</li>
+    <li class="step"><span class="n">5</span>Pre-release test</li>
+    <li class="step"><span class="n">6</span>Review &amp; publish</li>
+  </ol>
+
+  <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+    <form class="card" style="flex: 2 1 520px; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 20px">
+      <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center">
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+          <span class="tag" style="background: #E3F1EE; color: #0A5249">Operator</span>
+          <span class="tag" style="background: #EEF0ED; color: #3D4843">Local · personal</span>
+          <span class="mono" style="font-size: 12px; color: #56625C">walk_service_area.py</span>
+        </div>
+        <span style="font-size: 13px; color: #56625C">Currently: Level 2 · Invocable</span>
+      </div>
+
+      <fieldset style="border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+        <legend class="lbl" style="margin-bottom: 10px">1 · Discoverable</legend>
+        <div class="fld"><label for="nm">Name · English</label><input id="nm" value="10-minute walking service area of stops"></div>
+        <div class="fld"><label for="nmz">Name · 中文</label><input id="nmz" lang="zh-CN" value="站点10分钟步行服务区"></div>
+        <div class="fld"><label for="tp">Topic</label><input id="tp" value="Transport accessibility"></div>
+        <div class="fld"><label for="cv">Spatiotemporal coverage</label><input id="cv" value="Any city with an OSM walking network"></div>
+        <div class="fld"><label for="pv">Provider</label><input id="pv" value="[YOUR NAME / TEAM]"></div>
+        <div class="fld"><span style="font-weight: 600; font-size: 13px">Metadata languages</span><div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 40px"><span class="tag" style="background: #E3F1EE; color: #0A5249">English ✓</span><span class="tag" style="background: #E3F1EE; color: #0A5249">中文 ✓</span><button type="button" class="btn" style="min-height: 32px; font-size: 13px">+ Add</button></div></div>
+      </fieldset>
+
+      <fieldset style="border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+        <legend class="lbl" style="margin-bottom: 10px">2 · Invocable</legend>
+        <div class="fld"><label for="bd">Interface binding</label><input id="bd" class="mono" value="geomcp://local/walk-sa@0.2.0"></div>
+        <div class="fld"><label for="au">Authorization</label><select id="au"><option>Public</option><option>Project members</option><option>Request access</option></select></div>
+        <div class="fld" style="grid-column: 1 / -1"><label for="io">Inputs and outputs</label><textarea id="io" rows="3" class="mono" style="font-family: 'IBM Plex Mono', monospace; font-size: 13px">stops: Point FeatureCollection · network: OSM walk graph · minutes: int
+→ service_area: Polygon FeatureCollection</textarea></div>
+      </fieldset>
+
+      <fieldset style="border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+        <legend class="lbl" style="margin-bottom: 10px">3 · Composable — needed for automatic orchestration</legend>
+        <div class="fld"><label for="ps">Output semantics</label><select id="ps" style="border-color: #C2410C; border-width: 2px"><option>Choose…</option><option>Network walking distance at a stated speed</option><option>Straight-line buffer</option></select><span class="hint" style="color: #9A3A0A">Required: orchestration cannot swap a buffer for a walk</span></div>
+        <div class="fld"><label for="sp">Walking speed &amp; unit</label><input id="sp" value="4.8 km/h"></div>
+        <div class="fld"><label for="cr">Coordinate system</label><input id="cr" class="mono" value="Input any · output EPSG:4326"></div>
+        <div class="fld"><label for="pc">Preconditions</label><input id="pc" value="Network covers all stops; graph is connected"></div>
+      </fieldset>
+
+      <fieldset style="border: 1px dashed #C9D1CB; border-radius: 10px; margin: 0; padding: 14px; display: flex; flex-direction: column; gap: 8px">
+        <legend class="lbl" style="padding: 0 6px">4 · Verifiable — optional now, needed for a top grade</legend>
+        <p style="font-size: 13px; color: #56625C">Scope of applicability, quality standards, validation method and reference cases. Large model cards or validation reports can be linked as external files.</p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap"><button type="button" class="btn">Add reference case</button><button type="button" class="btn">Link validation report</button></div>
+      </fieldset>
+
+      <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid #EEF0ED; padding-top: 16px">
+        <button type="button" class="btn">Back</button>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap"><button type="button" class="btn">Save draft</button><button type="submit" class="btn pri">Validate contract</button></div>
+      </div>
+    </form>
+
+    <aside style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
+        <h2 style="font-size: 15px">Contract validator</h2>
+        <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 13px">
+          <li style="display: flex; gap: 10px"><span class="tag" style="background: #E3F1EE; color: #0A5249">Pass</span>Schema matches MCP tool description</li>
+          <li style="display: flex; gap: 10px"><span class="tag" style="background: #E3F1EE; color: #0A5249">Pass</span>Inputs resolve to existing GeoCard types</li>
+          <li style="display: flex; gap: 10px"><span class="tag" style="background: #FDF0E6; color: #9A3A0A">Warn</span>Output semantics not stated</li>
+          <li style="display: flex; gap: 10px"><span class="tag" style="background: #FDF0E6; color: #9A3A0A">Warn</span>Unit for <span class="mono">minutes</span> parameter implicit</li>
+          <li style="display: flex; gap: 10px"><span class="tag" style="background: #FDECEA; color: #B42318">Fail</span>No license declared for bundled network data</li>
+        </ul>
+      </section>
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px">
+        <h2 style="font-size: 15px">Domain extension</h2>
+        <p style="font-size: 13px; color: #56625C">Transport-spec v0.3 adds fields for travel mode, speed and network source. The common contract stays light.</p>
+        <label style="display: flex; gap: 8px; align-items: center; font-size: 13px"><input type="checkbox" checked="checked">Apply transport extension</label>
+      </section>
+      <section class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 10px">
+        <h2 style="font-size: 15px">Pre-release</h2>
+        <p style="font-size: 13px; color: #56625C">Runs the GeoCard in a sandbox on your local GeoNode against its reference cases, then sends it for review. After review it becomes a public product.</p>
+        <div style="display: flex; gap: 8px; align-items: center; font-size: 13px"><span class="tag" style="background: #EEF0ED; color: #3D4843">Locked</span>Resolve 1 fail to continue</div>
+      </section>
+    </aside>
+  </div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/GeoNode",
+  "$defs": {
+    "GeoNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "peer"
+          ]
+        },
+        "org": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "busy",
+            "pending",
+            "offline"
+          ]
+        },
+        "compute": {
+          "default": [
+            "cpu"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "cpu",
+              "gpu"
+            ]
+          }
+        },
+        "broadcast": {
+          "type": "string",
+          "enum": [
+            "private",
+            "public"
+          ]
+        },
+        "hosted": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "catalog": {
+          "type": "object",
+          "properties": {
+            "cards": {
+              "type": "number"
+            },
+            "live": {
+              "type": "boolean"
+            },
+            "rejected": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cards",
+            "live",
+            "rejected"
+          ]
+        },
+        "keyed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "endpoint",
+        "status",
+        "broadcast"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/GeoNode.schema.json"
+}

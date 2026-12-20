@@ -1,0 +1,721 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/TaskSpec",
+  "$defs": {
+    "TaskSpec": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "lang": {
+          "default": "en",
+          "type": "string"
+        },
+        "utterance": {
+          "type": "string"
+        },
+        "goal": {
+          "$ref": "#/$defs/GoalField"
+        },
+        "area": {
+          "$ref": "#/$defs/AreaField"
+        },
+        "time": {
+          "$ref": "#/$defs/TimeField"
+        },
+        "outputs": {
+          "$ref": "#/$defs/OutputsField"
+        },
+        "data": {
+          "$ref": "#/$defs/DataField"
+        },
+        "params": {
+          "$ref": "#/$defs/ParamsField"
+        },
+        "acceptance": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AcceptanceCriterion"
+          }
+        },
+        "composite": {
+          "$ref": "#/$defs/CompositeField"
+        },
+        "select": {
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string",
+              "enum": [
+                "top_n",
+                "bottom_n"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "rule",
+            "value"
+          ]
+        },
+        "assets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expertise": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interpretation": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "enum": [
+                "llm",
+                "rules"
+              ]
+            },
+            "canonical": {
+              "type": "string"
+            },
+            "assumptions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checks": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "by"
+          ]
+        },
+        "intent": {
+          "type": "object",
+          "properties": {
+            "ask": {
+              "type": "string",
+              "enum": [
+                "show",
+                "measure",
+                "rank",
+                "compare",
+                "change",
+                "relate",
+                "find"
+              ]
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "explore",
+                "defined"
+              ]
+            }
+          },
+          "required": [
+            "ask",
+            "phase"
+          ]
+        },
+        "relation": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "new",
+                "follow_up",
+                "supplement",
+                "part"
+              ]
+            },
+            "of": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "level": {
+              "type": "string",
+              "enum": [
+                "chat",
+                "work"
+              ]
+            },
+            "score": {
+              "type": "number"
+            },
+            "reasons": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LocalizedText"
+              }
+            },
+            "split": {
+              "type": "object",
+              "properties": {
+                "by": {
+                  "type": "string",
+                  "enum": [
+                    "year",
+                    "place",
+                    "manual"
+                  ]
+                },
+                "values": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "by"
+              ]
+            }
+          },
+          "required": [
+            "level",
+            "score"
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "utterance",
+        "goal",
+        "area",
+        "time",
+        "outputs",
+        "data",
+        "params",
+        "createdAt"
+      ]
+    },
+    "GoalField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "FieldStatus": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "assumption",
+        "missing"
+      ],
+      "description": "explicit = stated by the user or selected on the map; assumption = filled by the planner; missing = unknown"
+    },
+    "FieldSource": {
+      "type": "string",
+      "enum": [
+        "user",
+        "map",
+        "context",
+        "planner",
+        "default"
+      ]
+    },
+    "LocalizedText": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Text keyed by BCP-47 language tag, e.g. {\"en\": \"...\", \"zh-CN\": \"...\"}"
+    },
+    "AreaField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AreaValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "AreaValue": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "bbox": {
+          "$ref": "#/$defs/Bbox"
+        },
+        "geojson": {},
+        "place": {
+          "type": "string"
+        },
+        "countries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "iso3": {
+          "type": "string"
+        }
+      }
+    },
+    "Bbox": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "number"
+        }
+      ],
+      "items": false,
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "[west, south, east, north] in EPSG:4326 degrees"
+    },
+    "TimeField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "TimeRange": {
+      "type": "object",
+      "properties": {
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        }
+      },
+      "description": "ISO 8601 dates; an open end means \"until now\""
+    },
+    "OutputsField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OutputRequirement"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "OutputRequirement": {
+      "type": "object",
+      "properties": {
+        "semantic": {
+          "type": "string"
+        },
+        "form": {
+          "type": "string",
+          "enum": [
+            "map",
+            "table",
+            "raster",
+            "vector",
+            "report",
+            "number"
+          ]
+        },
+        "groupBy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "semantic",
+        "form"
+      ]
+    },
+    "DataField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "ParamsField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "AcceptanceCriterion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "check": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ]
+    },
+    "CompositeField": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Composite"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "source": {
+          "$ref": "#/$defs/FieldSource"
+        },
+        "note": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "blocking": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "status"
+      ]
+    },
+    "Composite": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": [
+            "weighted_sum",
+            "ratio",
+            "change"
+          ]
+        },
+        "criteria": {
+          "minItems": 1,
+          "maxItems": 6,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Criterion"
+          }
+        },
+        "normalize": {
+          "default": "minmax",
+          "type": "string",
+          "enum": [
+            "minmax",
+            "rank"
+          ]
+        },
+        "select": {
+          "type": "object",
+          "properties": {
+            "rule": {
+              "type": "string",
+              "enum": [
+                "top_n",
+                "top_share"
+              ]
+            },
+            "value": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "required": [
+            "rule",
+            "value"
+          ]
+        },
+        "scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "required": [
+        "method",
+        "criteria"
+      ]
+    },
+    "Criterion": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "semantic": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "high",
+            "low"
+          ]
+        },
+        "weight": {
+          "default": 1,
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "label": {
+          "$ref": "#/$defs/LocalizedText"
+        },
+        "status": {
+          "default": "explicit",
+          "$ref": "#/$defs/FieldStatus"
+        },
+        "change": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            },
+            "mode": {
+              "default": "percent",
+              "type": "string",
+              "enum": [
+                "percent",
+                "annual_percent",
+                "absolute",
+                "trend"
+              ]
+            },
+            "every": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 20
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "semantic",
+        "direction"
+      ]
+    }
+  },
+  "$id": "https://geoharness.dev/schemas/TaskSpec.schema.json"
+}
