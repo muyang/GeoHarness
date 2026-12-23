@@ -133,6 +133,35 @@ GH_SAT_SSO_TOKEN=...   # 或使用 bearerTokenFile
 如果同时要 ENSO 智能体，复制该节点并把 `id`、`upstreamAgent`
 （例如 `enso`）和 `capabilities`（例如 `["satellite.enso"]`）区分开。
 
+### 3.1 设置页配置（推荐日常使用）
+
+管理员可以在 **Settings → Network**（`http://127.0.0.1:8188/#/network`）的
+“地球卫星观测服务系统（240）”卡片中直接编辑：
+
+- 服务地址（240 的外部 Agent API 基址）；
+- `agentId`（默认 `satellite`；ENSO 可填 `enso`）；
+- `X-External-App-Key`；
+- 统一认证 SSO Bearer Token。
+
+保存后立即生效，无需重启。节点 id 固定为 `sat-240`，kind 为
+`satellite_external`；设置页配置保存在状态文件同目录的 `agent-slots.json`，
+应用密钥和 Token 写入 `~/.config/geoharness/agent-node-credentials.json`
+（目录取 `GH_SECRETS_DIR`，权限 0600）。API 只返回
+`apiKeyConfigured` / `bearerTokenConfigured`，不会返回密钥或 Token。
+
+同一张卡片只管理一个 `sat-240` 节点（一个 `agentId`）。如果同时要 `satellite`
+和 `enso` 两个独立节点，继续用 `GH_AGENT_NODES` 配置两个不同 id 的节点；设置页
+覆盖同 id 的环境变量节点，点击“移除设置页配置”会回退到环境变量节点（若存在）。
+凭证输入留空表示保留当前已配置的值，因此可以只改 URL 或 agentId 而不重新输入密钥。
+
+HTTP 接口：
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/agent/config/satellite` | signed-in user | URL、agentId、来源、凭证标志和 health |
+| PUT | `/api/agent/config/satellite` | admin | `{url, agentId?, apiKey?, bearerToken?}` |
+| DELETE | `/api/agent/config/satellite` | admin | 移除设置页覆盖与保存的凭证 |
+
 ## 4. 调用示例
 
 ### 4.1 同步聊天
@@ -225,7 +254,10 @@ cargo test -p gh-api --test agents \
 - `agentId`/`aoi`/`bbox`/`locale`/`context` 映射；
 - 同一 GeoHarness session 续接 240 conversation；
 - 240 recommendation/passes/toolCalls 到统一 cards/trace；
-- 卫星步骤与 SDG 步骤在异步任务中的依赖和答案传递。
+- 卫星步骤与 SDG 步骤在异步任务中的依赖和答案传递；
+- 设置页 `/api/agent/config/satellite` 的两个凭证写入、只返回配置标志、凭证
+  不进入主状态文件；
+- 从设置页读取卫星配置后，两个认证头实际出现在上游 mock 请求中。
 
 ## 7. 限制与下一步
 

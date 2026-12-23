@@ -7,6 +7,7 @@ import { useSession } from '../lib/session.ts';
 import { LlmConfig, type LlmSettings, type LlmView } from '../components/LlmConfig.tsx';
 import { OgeConfig } from '../components/OgeConfig.tsx';
 import { AutogisConfig } from '../components/AutogisConfig.tsx';
+import { AgentIntegrationConfig } from '../components/AgentIntegrationConfig.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { Spinner } from '../components/bits.tsx';
 import { invalidateCards } from '../lib/data.ts';
@@ -173,6 +174,16 @@ export function Network() {
       <section className="card pad-l stack">
         <h2>{t('autogis.title')}</h2>
         <AutogisConfig admin={admin} />
+      </section>
+
+      <section className="card pad-l stack">
+        <h2>{t('agentcfg.sdg.title')}</h2>
+        <AgentIntegrationConfig slot="sdg" admin={admin} />
+      </section>
+
+      <section className="card pad-l stack">
+        <h2>{t('agentcfg.sat.title')}</h2>
+        <AgentIntegrationConfig slot="satellite" admin={admin} />
       </section>
 
       {s && (

@@ -74,7 +74,7 @@ evidence 外置仍是 `MARCH_2027_DEPLOYMENT.md` 的 P0。本次没有把这项�
 
 ```text
 cargo test --workspace
-  398 passed; 0 failed
+  401 passed; 0 failed
 ```
 
 关键新增/回归测试：

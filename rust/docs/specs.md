@@ -170,6 +170,9 @@ have these routes. The full contract, security model and deployment instructions
 |---|---|---|
 | GET | `/api/agents` | Configured Agent nodes, capabilities, key presence and cached health |
 | POST | `/api/agents/:id/check` | Probe one Agent node and refresh its health |
+| GET | `/api/agent/config/:slot` | Settings-page view for the `sdg` or `satellite` integration (no secrets) |
+| PUT | `/api/agent/config/:slot` | Admin: save URL + write-only credentials; effective immediately |
+| DELETE | `/api/agent/config/:slot` | Admin: remove the settings override and stored credentials |
 | POST | `/api/agent/chat` | Unified Agent chat (user cookie or `X-GH-Integration-Key`); selects an Agent node and preserves the 138 `session_id` |
 | POST | `/api/agent/query` | Same contract, forcing the 239 simplified query route |
 | POST | `/api/agent/tasks` | Persisted multi-step Agent workflow (capabilities, dependencies, answer templates, final step, idempotent `request_id`) |
@@ -181,6 +184,12 @@ have these routes. The full contract, security model and deployment instructions
 Agent tasks are stored in a sibling `agent-tasks.json` (override with
 `GH_AGENT_TASKS_FILE`), not in `store.json`. The gateway env, node configuration,
 session namespace and error codes are documented in the integration guide.
+
+The settings-page slots `sdg` and `satellite` manage fixed node ids `sdg-239` and
+`sat-240`. Their non-secret endpoint/`agentId` values are stored in
+`agent-slots.json` beside the state file (0600); integration keys and SSO tokens
+are write-only and stored in `agent-node-credentials.json` under `GH_SECRETS_DIR`
+(default `~/.config/geoharness`, 0600). Only an admin can change or remove them.
 
 
 ## Additions: providers, case studies, previews

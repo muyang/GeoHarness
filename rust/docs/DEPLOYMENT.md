@@ -129,6 +129,12 @@ project (project settings, 0600). A project key/model overrides the server-level
   shows health, latency, skill counts, and lets an admin disable/reload/remove a peer.
 - `GET /api/agents` and `POST /api/agents/:id/check` — configured 239/HTTP Agent nodes, key presence and
   latest health. The gateway exposes `GET /healthz` on 239 (503 when 239 is unreachable).
+- The *Settings → Network* page has *Geo-SDG evaluation system (239)* and
+  *Earth-satellite observation service (240)* cards. They call
+  `GET/PUT/DELETE /api/agent/config/{sdg|satellite}`; only an admin can save. The
+  non-secret endpoint config goes to `agent-slots.json` beside the state file
+  (0600); the integration key and SSO token are write-only and go to
+  `~/.config/geoharness/agent-node-credentials.json` (0600), not into `store.json`.
 - `GET /api/agent/tasks` and `GET /api/agent/tasks/:id` — async multi-agent task queue/progress; queued,
   running, succeeded, failed, cancelled and interrupted tasks are recorded. Cancelled/failed/interrupted
   tasks can be resumed.
@@ -153,7 +159,7 @@ Back up (consistent snapshot: pause the API or copy quickly while idle):
 
 ```bash
 tar czf geoharness-data-$(date +%F).tgz data/store.json data/registry.json data/runs data/workspaces \
-    data/uploads data/published data/merges data/agent-tasks.json
+    data/uploads data/published data/merges data/agent-tasks.json data/agent-slots.json
 tar czf geoharness-secrets-$(date +%F).tgz ~/.config/geoharness ~/.config/geonexus/oge-account.json
 ```
 
@@ -169,7 +175,8 @@ new host — the manifests still record what was used.
 - Change the first admin password; the site has no email password reset. Registration is open by design
   in this version — restrict `POST /api/auth/register` at the proxy or the network for an internet-facing
   deployment, or keep it behind an SSO gateway. There is no invite/admin-create-account endpoint yet.
-- Keep `~/.config/geoharness/llm-keys.json`, per-project keys and `~/.config/geonexus/oge-account.json`
+- Keep `~/.config/geoharness/llm-keys.json`, per-project keys,
+  `~/.config/geoharness/agent-node-credentials.json` and `~/.config/geonexus/oge-account.json`
   at mode 0600; do not commit them. `data/` contains users' sessions and private workspace cards.
 - Disable/rotate provider keys if a host is shared; remove OGE credentials when not needed.
 - Limit request size at the proxy (uploads are bounded in the API too); set timeouts above the longest

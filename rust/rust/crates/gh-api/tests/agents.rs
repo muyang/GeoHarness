@@ -101,6 +101,15 @@ fn post_json(uri: &str, body: Value) -> Request<Body> {
         .unwrap()
 }
 
+fn method_json(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
 fn with_cookie(mut request: Request<Body>, cookie: &str) -> Request<Body> {
     request.headers_mut().insert(
         header::COOKIE,
@@ -963,4 +972,308 @@ async fn a_satellite_step_can_feed_a_later_sdg_step_in_a_complex_task() {
         .unwrap()
         .iter()
         .any(|value| value == "sat-240"));
+}
+
+#[tokio::test]
+async fn settings_can_configure_sdg_and_persists_credentials_outside_state() {
+    let agent = MockAgent::new("SDGSET");
+    let base = spawn_agent(agent.clone()).await;
+    let secrets = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new()
+        .clear("GH_AGENT_NODES")
+        .clear("GH_SDG_GATEWAY_URL")
+        .clear("GH_AGENT_INTEGRATION_KEY")
+        .set("GH_SECRETS_DIR", secrets.path().to_str().unwrap());
+    let f = fixture();
+    let admin = sign_in(&f.app, "admin").await;
+    let member = sign_in(&f.app, "member").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agent/config/sdg")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], false);
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            method_json(
+                "PUT",
+                "/api/agent/config/sdg",
+                json!({ "url": base, "apiKey": "admin-sdg-secret-key" }),
+            ),
+            &member,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            method_json(
+                "PUT",
+                "/api/agent/config/sdg",
+                json!({ "url": base, "apiKey": "admin-sdg-secret-key" }),
+            ),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["source"], "settings");
+    assert_eq!(body["url"], base);
+    assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["health"]["ok"], true);
+    assert!(!body.to_string().contains("admin-sdg-secret-key"));
+
+    let slots_path = f._dir.path().join("agent-slots.json");
+    let slots_raw = std::fs::read_to_string(&slots_path).unwrap();
+    assert!(slots_raw.contains("\"sdg\""), "slot config persisted beside the store");
+    assert!(slots_raw.contains("\"url\""), "{slots_raw}");
+    assert!(!slots_raw.contains("admin-sdg-secret-key"));
+    let state_raw = std::fs::read_to_string(f._dir.path().join("store.json")).unwrap();
+    assert!(!state_raw.contains("admin-sdg-secret-key"));
+    assert!(!state_raw.contains("\"agentSlots\""));
+    let secret_path = secrets.path().join("agent-node-credentials.json");
+    let secret_raw = std::fs::read_to_string(&secret_path).unwrap();
+    assert!(secret_raw.contains("admin-sdg-secret-key"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let slots_mode = std::fs::metadata(&slots_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(slots_mode, 0o600);
+    }
+
+    let reloaded = SharedState::load(f._dir.path().join("store.json")).unwrap();
+    let reloaded_app = app(reloaded);
+    let (status, body) = send(
+        &reloaded_app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agent/config/sdg")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["source"], "settings");
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(post_json("/api/agent/chat", json!({ "message": "settings smoke" })), &admin),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "SDGSET: settings smoke");
+    assert_eq!(
+        agent.calls()[0]
+            .header
+            .get("x-sdg-integration-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("admin-sdg-secret-key")
+    );
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/agent/config/sdg")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], false);
+    assert_eq!(body["source"], Value::Null);
+}
+
+#[tokio::test]
+async fn settings_can_configure_the_satellite_agent_with_its_two_credentials() {
+    let satellite = MockSatellite::new();
+    let base = spawn_satellite(satellite.clone()).await;
+    let secrets = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new()
+        .clear("GH_AGENT_NODES")
+        .clear("GH_SDG_GATEWAY_URL")
+        .clear("GH_AGENT_INTEGRATION_KEY")
+        .set("GH_SECRETS_DIR", secrets.path().to_str().unwrap());
+    let f = fixture();
+    let admin = sign_in(&f.app, "admin").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            method_json(
+                "PUT",
+                "/api/agent/config/satellite",
+                json!({
+                    "url": base,
+                    "apiKey": "sat-settings-app-key",
+                    "bearerToken": "sat-settings-bearer-token",
+                    "agentId": "satellite"
+                }),
+            ),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["source"], "settings");
+    assert_eq!(body["agentId"], "satellite");
+    assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
+    assert_eq!(body["health"]["ok"], true);
+    assert!(!body.to_string().contains("sat-settings-app-key"));
+    assert!(!body.to_string().contains("sat-settings-bearer-token"));
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agents")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agents"][0]["id"], "sat-240");
+    assert_eq!(body["agents"][0]["kind"], "satellite_external");
+    assert_eq!(body["agents"][0]["bearerConfigured"], true);
+    assert!(!body.to_string().contains("sat-settings-app-key"));
+    assert!(!body.to_string().contains("sat-settings-bearer-token"));
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/chat",
+                json!({ "message": "find low-cloud images", "session_id": "settings-sat-1" }),
+            ),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "SAT: find low-cloud images");
+    let calls = satellite.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .header
+            .get("x-external-app-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("sat-settings-app-key")
+    );
+    assert_eq!(
+        calls[0]
+            .header
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer sat-settings-bearer-token")
+    );
+    assert_eq!(calls[0].body["agentId"], "satellite");
+}
+
+#[tokio::test]
+async fn settings_override_an_environment_agent_without_losing_its_credentials() {
+    let agent = MockAgent::new("ENVSRC");
+    let base = spawn_agent(agent.clone()).await;
+    let secrets = tempfile::tempdir().unwrap();
+    let env_nodes = json!([{
+        "id": "sdg-239",
+        "name": "Environment SDG",
+        "kind": "sdg_gateway",
+        "url": base,
+        "apiKey": "from-environment-key",
+        "capabilities": ["sdg.evaluate"],
+        "timeoutMs": 5000
+    }])
+    .to_string();
+    let _env = EnvGuard::new()
+        .set("GH_AGENT_NODES", &env_nodes)
+        .clear("GH_SDG_GATEWAY_URL")
+        .clear("GH_AGENT_INTEGRATION_KEY")
+        .set("GH_SECRETS_DIR", secrets.path().to_str().unwrap());
+    let f = fixture();
+    let admin = sign_in(&f.app, "admin").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agent/config/sdg")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], true);
+    assert_eq!(body["source"], "environment");
+    assert_eq!(body["apiKeyConfigured"], true);
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            method_json("PUT", "/api/agent/config/sdg", json!({ "url": base })),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "settings");
+    assert_eq!(body["apiKeyConfigured"], true);
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json("/api/agent/chat", json!({ "message": "env credential check" })),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        agent.calls()[0]
+            .header
+            .get("x-sdg-integration-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("from-environment-key")
+    );
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/agent/config/sdg")
+                .body(Body::empty())
+                .unwrap(),
+            &admin,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"], "environment");
+    assert_eq!(body["apiKeyConfigured"], true);
 }

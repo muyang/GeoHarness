@@ -99,6 +99,8 @@ Geo-SDG Agent 节点：`GH_AGENT_NODES`（或 `GH_SDG_GATEWAY_URL` + `GH_SDG_GAT
 方案见 [docs/agents/DEPLOY_239_SIDECAR.md](../docs/agents/DEPLOY_239_SIDECAR.md)。
 240 卫星观测智能体使用 `kind: "satellite_external"` 的 Adapter 节点，配置和凭证见
 [docs/agents/SATELLITE_240_INTEGRATION.md](../docs/agents/SATELLITE_240_INTEGRATION.md)。
+这两类接入也可以在 Web 的 **Settings → Network** 页面直接编辑（管理员；密钥只写不读，
+保存在服务器 0600 文件）。
 
 ### 本机（macOS）特有的构建问题
 
