@@ -1,0 +1,34 @@
+# Reference unit for the 239-side API-key gateway.
+# Build: cd rust && cargo build --release -p gh-sdg-gateway
+# Install: copy target/release/geoharness-sdg-gateway to /opt/geoharness-sdg-gateway/
+# and copy sdg-gateway.env.example to /etc/geoharness/sdg-gateway.env (0600).
+#
+# This service is meant to run on the 239 host, not on 138. Do not expose its
+# port to the public network. Use the 239 firewall to allow only the 138
+# backend host/network.
+[Unit]
+Description=GeoHarness Geo-SDG 239 API-key gateway
+After=network-online.target
+Wants=network-online.target
+# If the 239 platform runs under systemd, start it first:
+# After=network-online.target sdgplat.service
+# Wants=network-online.target sdgplat.service
+
+[Service]
+Type=simple
+# Adapt to the service account on the 239 host.
+User=geoharness
+Group=geoharness
+WorkingDirectory=/opt/geoharness-sdg-gateway
+EnvironmentFile=/etc/geoharness/sdg-gateway.env
+ExecStart=/opt/geoharness-sdg-gateway/geoharness-sdg-gateway
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

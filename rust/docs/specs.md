@@ -159,6 +159,29 @@ Each issue carries a `code` and `params`: the UI localizes them, and the LLM rec
 
 Project-scoped calls send the `x-gh-project` header; the server checks membership and role.
 
+## Geo-SDG Agent integration (Rust, 2026-12-23)
+
+Rust-only routes that connect the 138 GeoHarness backend to the 239 Geo-SDG platform through
+the API-key sidecar (`rust/crates/gh-sdg-gateway`). The TypeScript reference server does not
+have these routes. The full contract, security model and deployment instructions are in
+[agents/SDG_AGENT_INTEGRATION.md](agents/SDG_AGENT_INTEGRATION.md).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/agents` | Configured Agent nodes, capabilities, key presence and cached health |
+| POST | `/api/agents/:id/check` | Probe one Agent node and refresh its health |
+| POST | `/api/agent/chat` | Unified Agent chat (user cookie or `X-GH-Integration-Key`); selects an Agent node and preserves the 138 `session_id` |
+| POST | `/api/agent/query` | Same contract, forcing the 239 simplified query route |
+| POST | `/api/agent/tasks` | Persisted multi-step Agent workflow (capabilities, dependencies, answer templates, final step, idempotent `request_id`) |
+| GET | `/api/agent/tasks?limit=&status=` | Visible task summaries and queue state |
+| GET | `/api/agent/tasks/:id` | Full task, per-step requests, nodes, statuses and results |
+| POST | `/api/agent/tasks/:id/cancel` | Cancel a queued/running task cooperatively |
+| POST | `/api/agent/tasks/:id/resume` | Resume unfinished steps after failure/cancel/restart |
+
+Agent tasks are stored in a sibling `agent-tasks.json` (override with
+`GH_AGENT_TASKS_FILE`), not in `store.json`. The gateway env, node configuration,
+session namespace and error codes are documented in the integration guide.
+
 
 ## Additions: providers, case studies, previews
 
@@ -233,6 +256,9 @@ can appear in a review.
 - Map previews kept in run evidence are capped at about 400 KB each, by reducing coordinate precision and thinning long rings; properties and values are untouched, and the full file stays linked.
 - Oversized previews in an existing store are thinned when it loads.
 - A store that cannot be read is moved aside as `store.json.unreadable-<time>`, never overwritten by an empty one.
+- Geo-SDG Agent tasks live in `agent-tasks.json` beside the store (or `GH_AGENT_TASKS_FILE`), so
+  per-step task progress does not rewrite a potentially large `store.json`. The task file is
+  also written atomically and malformed files are retained as `agent-tasks.json.corrupt-<time>`.
 
 ## GeoKG (`server/kg/`)
 

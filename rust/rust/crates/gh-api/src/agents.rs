@@ -1,0 +1,1406 @@
+//! External Agent nodes.
+//!
+//! A GeoHarness deployment can speak to one or more agent services through a
+//! small, uniform HTTP contract derived from the Geo-SDG 239 integration: a
+//! JSON POST with `message`, `context`, `history` and `options`, returning
+//! `answer`, optional cards/actions and a tool trace. The first adapter is the
+//! `gh-sdg-gateway` sidecar in this workspace, which sits on the 239 host and
+//! composes the 239 Supervisor, evaluation and spatial agents behind one
+//! API-key-protected endpoint.
+//!
+//! Nodes are configured through `GH_AGENT_NODES` (multiple entries) or the
+//! single-node convenience `GH_SDG_GATEWAY_URL` / `GH_SDG_GATEWAY_KEY` pair.
+//! Secrets stay in the process environment; they are never persisted in the
+//! state file and are never returned by `/api/agents`.
+//!
+//! This module owns:
+//!   * the node registry and its health cache,
+//!   * capability/region routing and bounded failover,
+//!   * user-or-integration-key authentication,
+//!   * session namespace isolation for 239's per-session slot memory,
+//!   * `/api/agents`, `/api/agent/chat`, `/api/agent/query` and
+//!     `/api/agents/{id}/check`.
+//!
+//! Persisted multi-step agent work lives in `agent_tasks`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use gh_core::Role;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use crate::auth;
+use crate::store::Shared;
+
+pub const INTEGRATION_HEADER: &str = "x-gh-integration-key";
+pub const NODE_KEY_HEADER: &str = "x-sdg-integration-key";
+
+const DEFAULT_NODE_TIMEOUT_MS: u64 = 120_000;
+const DEFAULT_HEALTH_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_CHAT_DEADLINE_MS: u64 = 130_000;
+const DEFAULT_STEP_DEADLINE_MS: u64 = 240_000;
+const DEFAULT_MAX_ATTEMPTS: usize = 2;
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MESSAGE_CHARS: usize = 20_000;
+
+const SDG_CAPABILITIES: &[&str] = &[
+    "agent.chat",
+    "sdg.chat",
+    "sdg.evaluate",
+    "sdg.spatial",
+    "sdg.knowledge",
+    "sdg.web",
+];
+
+/// Credentials and topology for one remote agent service.
+#[derive(Clone, Debug)]
+pub struct AgentNode {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub base_url: String,
+    pub chat_path: String,
+    pub health_path: String,
+    pub capabilities: Vec<String>,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub header: String,
+    pub timeout: Duration,
+    pub max_concurrency: usize,
+    pub enabled: bool,
+    pub region: Option<String>,
+    pub tags: Vec<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawAgentNode {
+    id: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default, alias = "chatPath")]
+    chat_path: Option<String>,
+    #[serde(default, alias = "healthPath")]
+    health_path: Option<String>,
+    #[serde(default, alias = "apiKeyEnv")]
+    api_key_env: Option<String>,
+    #[serde(default, alias = "apiKey")]
+    api_key: Option<String>,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default, alias = "timeoutMs")]
+    timeout_ms: Option<u64>,
+    #[serde(default, alias = "maxConcurrency")]
+    max_concurrency: Option<usize>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl AgentNode {
+    /// The key is resolved on each call so a deployment can rotate it with a
+    /// restart (or an external secret injection) without rewriting state.
+    pub fn api_key(&self) -> Option<String> {
+        if let Some(variable) = &self.api_key_env {
+            if let Ok(value) = std::env::var(variable) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+        self.api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn chat_url(&self) -> String {
+        format!(
+            "{}{}",
+            self.base_url.trim_end_matches('/'),
+            ensure_leading_slash(&self.chat_path)
+        )
+    }
+
+    pub fn health_url(&self) -> String {
+        format!(
+            "{}{}",
+            self.base_url.trim_end_matches('/'),
+            ensure_leading_slash(&self.health_path)
+        )
+    }
+}
+
+/// Who is calling an agent endpoint. The owner is persisted with async tasks;
+/// `session_prefix` namespaces 239's per-session slot memory so two users who
+/// happen to send the same browser session id never share slots.
+#[derive(Clone, Debug)]
+pub(crate) struct Principal {
+    pub owner: String,
+    pub actor: String,
+    pub name: Option<String>,
+    pub is_service: bool,
+    pub is_admin: bool,
+}
+
+impl Principal {
+    pub fn session_prefix(&self) -> String {
+        if self.is_service {
+            format!("svc:{}", self.actor)
+        } else {
+            format!("user:{}", self.actor)
+        }
+    }
+
+    pub fn session_namespace(&self) -> String {
+        format!("gh:{}:", self.session_prefix())
+    }
+
+    pub fn can_see_task(&self, task: &Value) -> bool {
+        self.is_admin || task.get("owner").and_then(Value::as_str) == Some(self.owner.as_str())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct NodeHealth {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub checked_at: String,
+    pub error: Option<String>,
+}
+
+static HEALTH: OnceLock<Mutex<HashMap<String, NodeHealth>>> = OnceLock::new();
+static NODE_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
+fn health_map() -> &'static Mutex<HashMap<String, NodeHealth>> {
+    HEALTH.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn update_health(node_id: &str, ok: bool, latency_ms: u64, error: Option<String>) {
+    if let Ok(mut map) = health_map().lock() {
+        map.insert(
+            node_id.to_string(),
+            NodeHealth {
+                ok,
+                latency_ms,
+                checked_at: gh_core::now_iso(),
+                error,
+            },
+        );
+    }
+}
+
+fn health_snapshot(node_id: &str) -> Option<NodeHealth> {
+    health_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(node_id).cloned())
+}
+
+fn ensure_leading_slash(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    }
+}
+
+fn normalize_base(url: &str, chat_path: &str) -> String {
+    let mut base = url.trim().trim_end_matches('/').to_string();
+    let path = ensure_leading_slash(chat_path);
+    if base.ends_with(&path) {
+        base.truncate(base.len().saturating_sub(path.len()));
+    }
+    base.trim_end_matches('/').to_string()
+}
+
+fn normalize_capabilities(mut capabilities: Vec<String>, kind: &str) -> Vec<String> {
+    capabilities = capabilities
+        .into_iter()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if capabilities.is_empty() {
+        if kind == "sdg_gateway" {
+            capabilities = SDG_CAPABILITIES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect();
+        } else {
+            capabilities.push("agent.chat".into());
+        }
+    }
+    if !capabilities.iter().any(|value| value == "agent.chat") {
+        capabilities.push("agent.chat".into());
+    }
+    capabilities.sort();
+    capabilities.dedup();
+    capabilities
+}
+
+fn valid_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
+    if !valid_node_id(&raw.id) {
+        return Err(format!(
+            "agent node id {:?} must be 1-64 characters of letters, digits, '-', '_' or '.'",
+            raw.id
+        ));
+    }
+    if raw.url.trim().is_empty() {
+        return Err(format!("agent node {} has no url", raw.id));
+    }
+    if !(raw.url.starts_with("http://") || raw.url.starts_with("https://")) {
+        return Err(format!(
+            "agent node {} url must start with http:// or https://",
+            raw.id
+        ));
+    }
+    let kind = raw.kind.unwrap_or_else(|| "http_agent".to_string());
+    let chat_path = raw
+        .chat_path
+        .unwrap_or_else(|| "/api/integrations/agent/chat".into());
+    let health_path = raw.health_path.unwrap_or_else(|| "/healthz".into());
+    let base_url = normalize_base(&raw.url, &chat_path);
+    let header = raw
+        .header
+        .unwrap_or_else(|| NODE_KEY_HEADER.to_string())
+        .trim()
+        .to_ascii_lowercase();
+    if header.is_empty() {
+        return Err(format!("agent node {} has an empty auth header", raw.id));
+    }
+    Ok(AgentNode {
+        id: raw.id.clone(),
+        name: raw.name.unwrap_or_else(|| raw.id.clone()),
+        kind: kind.clone(),
+        base_url,
+        chat_path,
+        health_path,
+        capabilities: normalize_capabilities(raw.capabilities, &kind),
+        api_key_env: raw.api_key_env,
+        api_key: raw.api_key,
+        header,
+        timeout: Duration::from_millis(raw.timeout_ms.unwrap_or(DEFAULT_NODE_TIMEOUT_MS).max(100)),
+        max_concurrency: raw.max_concurrency.unwrap_or(4).max(1),
+        enabled: raw.enabled.unwrap_or(true),
+        region: raw.region.filter(|v| !v.trim().is_empty()),
+        tags: raw
+            .tags
+            .into_iter()
+            .map(|tag| tag.trim().to_string())
+            .filter(|tag| !tag.is_empty())
+            .collect(),
+        description: raw.description,
+    })
+}
+
+/// Read the cluster's agent topology. A malformed configuration is reported to
+/// the API rather than silently disabling all remote agents.
+pub(crate) fn load_nodes() -> Result<Vec<AgentNode>, String> {
+    if let Ok(raw) = std::env::var("GH_AGENT_NODES") {
+        if !raw.trim().is_empty() {
+            let parsed: Vec<RawAgentNode> = serde_json::from_str(&raw)
+                .map_err(|error| format!("GH_AGENT_NODES is not valid JSON: {error}"))?;
+            let mut nodes = Vec::new();
+            for entry in parsed {
+                nodes.push(parse_node(entry)?);
+            }
+            let mut seen = std::collections::HashSet::new();
+            for node in &nodes {
+                if !seen.insert(node.id.clone()) {
+                    return Err(format!("GH_AGENT_NODES has duplicate node id {}", node.id));
+                }
+            }
+            return Ok(nodes);
+        }
+    }
+    if let Ok(url) = std::env::var("GH_SDG_GATEWAY_URL") {
+        let url = url.trim();
+        if !url.is_empty() {
+            let id = std::env::var("GH_SDG_GATEWAY_ID")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "sdg-239".into());
+            let name = std::env::var("GH_SDG_GATEWAY_NAME")
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "Geo-SDG 239".into());
+            let raw = RawAgentNode {
+                id,
+                url: url.to_string(),
+                name: Some(name),
+                kind: Some("sdg_gateway".into()),
+                capabilities: Vec::new(),
+                chat_path: None,
+                health_path: None,
+                api_key_env: Some("GH_SDG_GATEWAY_KEY".into()),
+                api_key: None,
+                header: None,
+                timeout_ms: None,
+                max_concurrency: None,
+                enabled: Some(true),
+                region: std::env::var("GH_SDG_GATEWAY_REGION").ok(),
+                tags: vec!["sdg".into()],
+                description: Some("Geo-SDG 239 API-key gateway".into()),
+            };
+            return Ok(vec![parse_node(raw)?]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn env_ms(name: &str, default: u64) -> Duration {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_millis(default))
+}
+
+pub(crate) fn chat_deadline() -> Duration {
+    env_ms("GH_AGENT_CHAT_DEADLINE_MS", DEFAULT_CHAT_DEADLINE_MS)
+}
+
+pub(crate) fn step_deadline() -> Duration {
+    env_ms("GH_AGENT_STEP_DEADLINE_MS", DEFAULT_STEP_DEADLINE_MS)
+}
+
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .expect("reqwest client with native-tls builds")
+    })
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn integration_keys() -> Vec<String> {
+    let mut keys = Vec::new();
+    for name in ["GH_AGENT_INTEGRATION_KEY", "GH_AGENT_INTEGRATION_KEYS"] {
+        if let Ok(value) = std::env::var(name) {
+            for key in value
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            {
+                keys.push(key.to_string());
+            }
+        }
+    }
+    keys
+}
+
+fn cookie_of(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+fn service_identity(body: Option<&Value>) -> (String, Option<String>) {
+    let user = body.and_then(|value| value.get("user"));
+    let actor = user
+        .and_then(|value| value.get("id").or_else(|| value.get("user_id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(128).collect())
+        .unwrap_or_else(|| "default".into());
+    let name = user
+        .and_then(|value| value.get("display_name").or_else(|| value.get("name")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(256).collect());
+    (actor, name)
+}
+
+/// Authenticate either a normal GeoHarness browser session or a server-side
+/// integration using `X-GH-Integration-Key`. The service key is deliberately
+/// different from the 239 gateway key: rotating one does not rotate the other.
+pub(crate) fn resolve_principal(
+    store: &Shared,
+    headers: &HeaderMap,
+    body: Option<&Value>,
+) -> Result<Principal, Response> {
+    if let Some(user) = auth::current_user(store, cookie_of(headers).as_deref()) {
+        return Ok(Principal {
+            owner: format!("user:{}", user.id),
+            actor: user.id.clone(),
+            name: Some(user.name.clone()),
+            is_service: false,
+            is_admin: user.role == Role::Admin,
+        });
+    }
+    let presented = headers
+        .get(INTEGRATION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    if let Some(presented) = presented {
+        let keys = integration_keys();
+        if !keys.is_empty() && keys.iter().any(|key| constant_time_eq(presented, key)) {
+            let (actor, name) = service_identity(body);
+            return Ok(Principal {
+                owner: "svc".into(),
+                actor,
+                name,
+                is_service: true,
+                is_admin: false,
+            });
+        }
+    }
+    Err(agent_error(
+        StatusCode::UNAUTHORIZED,
+        "UNAUTHORIZED",
+        "sign in or provide a valid X-GH-Integration-Key",
+    ))
+}
+
+pub(crate) fn agent_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    let mut response = (
+        status,
+        Json(json!({
+            "ok": false,
+            "error": { "code": code, "message": message.into() },
+        })),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert("Cache-Control", HeaderValue::from_static("no-store"));
+    response
+}
+
+pub(crate) fn json_response(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    response
+        .headers_mut()
+        .insert("Cache-Control", HeaderValue::from_static("no-store"));
+    response
+}
+
+fn string_field(value: &Value, names: &[&str]) -> Option<String> {
+    names
+        .iter()
+        .find_map(|name| value.get(*name).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn request_id(value: &Value) -> String {
+    string_field(value, &["request_id", "requestId"])
+        .filter(|value| value.chars().count() <= 128)
+        .unwrap_or_else(|| gh_core::new_id("req"))
+}
+
+pub(crate) fn request_session(value: &Value) -> Option<String> {
+    string_field(value, &["session_id", "sessionId"]).map(|value| value.chars().take(256).collect())
+}
+
+pub(crate) fn strip_session_namespace(body: &mut Value, namespace: &str) {
+    if let Some(session) = body.get("session_id").and_then(Value::as_str) {
+        if let Some(rest) = session.strip_prefix(namespace) {
+            body["session_id"] = json!(rest);
+        }
+    }
+}
+
+pub(crate) fn select_candidates(
+    nodes: &[AgentNode],
+    agent: Option<&str>,
+    capability: Option<&str>,
+    region: Option<&str>,
+) -> Result<(Vec<AgentNode>, bool), String> {
+    let capability = capability.map(|value| value.trim().to_ascii_lowercase());
+    let region = region.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(agent) = agent.map(str::trim).filter(|value| !value.is_empty()) {
+        let node = nodes
+            .iter()
+            .find(|node| node.id == agent)
+            .ok_or_else(|| format!("unknown agent node {agent}"))?;
+        if !node.enabled {
+            return Err(format!("agent node {agent} is disabled"));
+        }
+        if let Some(capability) = &capability {
+            if !node.capabilities.iter().any(|item| item == capability) {
+                return Err(format!(
+                    "agent node {agent} does not advertise capability {capability}"
+                ));
+            }
+        }
+        if let Some(region) = region {
+            if node.region.as_deref() != Some(region) {
+                return Err(format!("agent node {agent} is not in region {region}"));
+            }
+        }
+        return Ok((vec![node.clone()], true));
+    }
+
+    let mut candidates: Vec<AgentNode> = nodes
+        .iter()
+        .filter(|node| node.enabled)
+        .filter(|node| {
+            capability
+                .as_ref()
+                .map(|capability| node.capabilities.iter().any(|item| item == capability))
+                .unwrap_or(true)
+        })
+        .filter(|node| {
+            region
+                .map(|region| node.region.as_deref() == Some(region))
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return Err(match (capability, region) {
+            (Some(capability), Some(region)) => {
+                format!("no enabled agent node offers {capability} in region {region}")
+            }
+            (Some(capability), None) => format!("no enabled agent node offers {capability}"),
+            (None, Some(region)) => format!("no enabled agent node in region {region}"),
+            (None, None) => "no agent node is configured".into(),
+        });
+    }
+
+    // Healthy nodes first, then unknown, then known-bad. Rotate inside each
+    // group so equal nodes share traffic. The full order is retained because a
+    // failure can then fail over to the next candidate.
+    let mut healthy = Vec::new();
+    let mut unknown = Vec::new();
+    let mut unhealthy = Vec::new();
+    for node in &candidates {
+        match health_snapshot(&node.id).map(|health| health.ok) {
+            Some(true) => healthy.push(node.clone()),
+            Some(false) => unhealthy.push(node.clone()),
+            None => unknown.push(node.clone()),
+        }
+    }
+    let cursor = NODE_CURSOR.fetch_add(1, Ordering::Relaxed);
+    for group in [&mut healthy, &mut unknown, &mut unhealthy] {
+        if !group.is_empty() {
+            let offset = cursor % group.len();
+            group.rotate_left(offset);
+        }
+    }
+    candidates = healthy;
+    candidates.extend(unknown);
+    candidates.extend(unhealthy);
+    Ok((candidates, false))
+}
+
+/// Per-call outcome. A transport or protocol failure is represented as a
+/// synthetic unified error body so callers never have to branch on reqwest's
+/// error type.
+#[derive(Clone, Debug)]
+pub(crate) struct CallOutcome {
+    pub status: StatusCode,
+    pub body: Value,
+    pub node_id: Option<String>,
+    pub node_name: Option<String>,
+    pub retryable: bool,
+    pub cancelled: bool,
+}
+
+impl CallOutcome {
+    pub fn ok(&self) -> bool {
+        self.status.is_success() && self.body.get("ok").and_then(Value::as_bool).unwrap_or(true)
+    }
+}
+
+fn failure_outcome(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+    retryable: bool,
+) -> CallOutcome {
+    CallOutcome {
+        status,
+        body: json!({
+            "ok": false,
+            "error": { "code": code, "message": message.into() },
+        }),
+        node_id: None,
+        node_name: None,
+        retryable,
+        cancelled: false,
+    }
+}
+
+fn cancelled_outcome() -> CallOutcome {
+    let mut outcome = failure_outcome(
+        StatusCode::REQUEST_TIMEOUT,
+        "CANCELLED",
+        "the agent call was cancelled",
+        false,
+    );
+    outcome.cancelled = true;
+    outcome
+}
+
+pub(crate) async fn wait_for_cancel(receiver: &mut tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *receiver.borrow() {
+            return;
+        }
+        if receiver.changed().await.is_err() {
+            // The sender was dropped without cancellation; this call no longer
+            // has anyone who can cancel it. Never wake up on that alone.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn call_node(
+    node: &AgentNode,
+    body: &Value,
+    timeout: Duration,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> CallOutcome {
+    let started = Instant::now();
+    let mut request = client()
+        .post(node.chat_url())
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .timeout(timeout)
+        .body(body.to_string());
+    if let Some(key) = node.api_key() {
+        request = request.header(&node.header, key);
+    }
+    let send = request.send();
+    let response = if let Some(receiver) = cancel.as_mut() {
+        tokio::select! {
+            _ = wait_for_cancel(receiver) => return cancelled_outcome(),
+            result = send => result,
+        }
+    } else {
+        send.await
+    };
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            let timeout = error.is_timeout();
+            let message = if timeout {
+                format!("agent node {} timed out", node.id)
+            } else {
+                format!("agent node {} could not be reached: {error}", node.id)
+            };
+            update_health(
+                &node.id,
+                false,
+                started.elapsed().as_millis() as u64,
+                Some(message.clone()),
+            );
+            return failure_outcome(
+                if timeout {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                },
+                if timeout {
+                    "AGENT_TIMEOUT"
+                } else {
+                    "UPSTREAM_UNAVAILABLE"
+                },
+                message,
+                true,
+            )
+            .with_node(node);
+        }
+    };
+    let latency = started.elapsed().as_millis() as u64;
+    let status = response.status();
+    if let Some(length) = response.content_length() {
+        if length > MAX_RESPONSE_BYTES as u64 {
+            let message = format!(
+                "agent node {} response exceeds {} bytes",
+                node.id, MAX_RESPONSE_BYTES
+            );
+            update_health(&node.id, false, latency, Some(message.clone()));
+            return failure_outcome(
+                StatusCode::BAD_GATEWAY,
+                "UPSTREAM_UNAVAILABLE",
+                message,
+                false,
+            )
+            .with_node(node);
+        }
+    }
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let message = format!("agent node {} response could not be read: {error}", node.id);
+            update_health(&node.id, false, latency, Some(message.clone()));
+            return failure_outcome(
+                StatusCode::BAD_GATEWAY,
+                "UPSTREAM_UNAVAILABLE",
+                message,
+                true,
+            )
+            .with_node(node);
+        }
+    };
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        let message = format!(
+            "agent node {} response exceeds {} bytes",
+            node.id, MAX_RESPONSE_BYTES
+        );
+        update_health(&node.id, false, latency, Some(message.clone()));
+        return failure_outcome(
+            StatusCode::BAD_GATEWAY,
+            "UPSTREAM_UNAVAILABLE",
+            message,
+            false,
+        )
+        .with_node(node);
+    }
+    let body: Value = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(error) => {
+            let message = format!("agent node {} returned non-JSON: {error}", node.id);
+            update_health(&node.id, false, latency, Some(message.clone()));
+            return failure_outcome(
+                StatusCode::BAD_GATEWAY,
+                "UPSTREAM_UNAVAILABLE",
+                message,
+                false,
+            )
+            .with_node(node);
+        }
+    };
+    if !body.is_object() {
+        let message = format!("agent node {} returned a non-object JSON response", node.id);
+        update_health(&node.id, false, latency, Some(message.clone()));
+        return failure_outcome(
+            StatusCode::BAD_GATEWAY,
+            "UPSTREAM_UNAVAILABLE",
+            message,
+            false,
+        )
+        .with_node(node);
+    }
+    let body_ok = body.get("ok").and_then(Value::as_bool);
+    let ok = status.is_success() && body_ok.unwrap_or(true);
+    if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
+        update_health(
+            &node.id,
+            false,
+            latency,
+            Some(format!("HTTP {}", status.as_u16())),
+        );
+    } else if status.is_success() {
+        update_health(&node.id, true, latency, None);
+    } else if status == StatusCode::TOO_MANY_REQUESTS
+        || status == StatusCode::UNAUTHORIZED
+        || status == StatusCode::FORBIDDEN
+    {
+        // The node is reachable; these are configuration/rate conditions, not
+        // transport failures. Keep the health probe's view of reachability.
+    }
+    let retryable = !status.is_success() && {
+        matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::INTERNAL_SERVER_ERROR
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        )
+    } || (status.is_success() && !ok && {
+        body.get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            .map(|code| {
+                matches!(
+                    code,
+                    "UPSTREAM_UNAVAILABLE" | "AGENT_TIMEOUT" | "RATE_LIMITED"
+                )
+            })
+            .unwrap_or(false)
+    });
+    CallOutcome {
+        status,
+        body,
+        node_id: Some(node.id.clone()),
+        node_name: Some(node.name.clone()),
+        retryable,
+        cancelled: false,
+    }
+}
+
+impl CallOutcome {
+    fn with_node(mut self, node: &AgentNode) -> Self {
+        self.node_id = Some(node.id.clone());
+        self.node_name = Some(node.name.clone());
+        self
+    }
+}
+
+/// Invoke a selected node, failing over within the candidates and deadline.
+pub(crate) async fn invoke(
+    candidates: &[AgentNode],
+    body: &Value,
+    deadline: Option<Instant>,
+    attempts: usize,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> CallOutcome {
+    if candidates.is_empty() {
+        return failure_outcome(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UPSTREAM_UNAVAILABLE",
+            "no agent node is configured",
+            false,
+        );
+    }
+    let mut last = None;
+    let max_attempts = attempts.max(1).min(candidates.len());
+    for (index, node) in candidates.iter().take(max_attempts).enumerate() {
+        if let Some(receiver) = cancel.as_ref() {
+            if *receiver.borrow() {
+                return cancelled_outcome();
+            }
+        }
+        let timeout = if let Some(deadline) = deadline {
+            match deadline.checked_duration_since(Instant::now()) {
+                Some(left) if left > Duration::from_millis(50) => node.timeout.min(left),
+                _ => {
+                    return failure_outcome(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        "AGENT_TIMEOUT",
+                        "the agent call ran out of its overall deadline",
+                        false,
+                    )
+                }
+            }
+        } else {
+            node.timeout
+        };
+        let result = call_node(node, body, timeout, cancel.as_ref().cloned()).await;
+        if result.cancelled {
+            return result;
+        }
+        if result.ok() {
+            return result;
+        }
+        let retryable = result.retryable;
+        last = Some(result);
+        if !retryable || index + 1 >= max_attempts {
+            break;
+        }
+    }
+    last.unwrap_or_else(|| {
+        failure_outcome(
+            StatusCode::BAD_GATEWAY,
+            "UPSTREAM_UNAVAILABLE",
+            "the agent node did not return an answer",
+            false,
+        )
+    })
+}
+
+fn capability_mode(capability: &str) -> Option<&'static str> {
+    match capability.trim().to_ascii_lowercase().as_str() {
+        "sdg.query" | "sdg.evaluate" | "sdg.indicator" | "query" | "evaluate" => Some("query"),
+        "sdg.spatial" | "sdg.mgci" | "spatial" => Some("spatial"),
+        "sdg.knowledge" | "sdg.kb" | "knowledge" => Some("knowledge"),
+        "sdg.web" | "web" => Some("web"),
+        "sdg.chat" | "agent.chat" | "chat" => Some("auto"),
+        _ => None,
+    }
+}
+
+pub(crate) struct PreparedRequest {
+    pub body: Value,
+}
+
+/// Normalise a caller request into the gateway's one-chat contract, namespace
+/// the 239 session, and attach the routing capability's mode. Removing routing
+/// fields here means a node cannot accidentally see GeoHarness's node-selection
+/// hints as part of the prompt payload.
+pub(crate) fn prepare_request(
+    raw: &Value,
+    session_namespace: &str,
+    request_id: String,
+    session_fallback: Option<&str>,
+    capability: Option<&str>,
+    forced_mode: Option<&str>,
+) -> Result<PreparedRequest, String> {
+    let mut object = raw
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "agent request must be a JSON object".to_string())?;
+    let message = object
+        .get("message")
+        .or_else(|| object.get("question"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "message is required".to_string())?
+        .to_string();
+    if message.chars().count() > MAX_MESSAGE_CHARS {
+        return Err(format!(
+            "message is longer than {MAX_MESSAGE_CHARS} characters"
+        ));
+    }
+    object.insert("message".into(), Value::String(message));
+    object.remove("question");
+    object.remove("agent");
+    object.remove("capability");
+    object.remove("region");
+    let top_level_mode = object
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_string);
+    object.remove("mode");
+    object.remove("depends_on");
+    object.remove("dependsOn");
+    object.remove("final");
+    object.remove("id");
+    object.remove("title");
+
+    object.insert("request_id".into(), Value::String(request_id.clone()));
+    let original_session = object
+        .get("session_id")
+        .or_else(|| object.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| session_fallback.map(str::to_string));
+    object.remove("sessionId");
+    if let Some(session) = &original_session {
+        object.insert(
+            "session_id".into(),
+            Value::String(format!(
+                "{session_namespace}{}",
+                session.chars().take(512).collect::<String>()
+            )),
+        );
+    } else {
+        object.remove("session_id");
+    }
+
+    let mut options = match object.get("options") {
+        None | Some(Value::Null) => Map::new(),
+        Some(value) if value.is_object() => value.as_object().cloned().unwrap_or_default(),
+        Some(_) => return Err("options must be an object".into()),
+    };
+    let mode = forced_mode
+        .map(str::to_string)
+        .or_else(|| capability.and_then(capability_mode).map(str::to_string));
+    if let Some(mode) = mode {
+        options.insert("mode".into(), Value::String(mode));
+    } else if !options.contains_key("mode") {
+        if let Some(mode) = top_level_mode {
+            options.insert("mode".into(), Value::String(mode));
+        }
+    }
+    if !options.is_empty() {
+        object.insert("options".into(), Value::Object(options));
+    } else {
+        object.remove("options");
+    }
+
+    Ok(PreparedRequest {
+        body: Value::Object(object),
+    })
+}
+
+async fn probe_node(node: &AgentNode) -> NodeHealth {
+    let started = Instant::now();
+    let timeout = env_ms("GH_AGENT_HEALTH_TIMEOUT_MS", DEFAULT_HEALTH_TIMEOUT_MS).min(node.timeout);
+    let mut request = client()
+        .get(node.health_url())
+        .header("Accept", "application/json")
+        .timeout(timeout);
+    if let Some(key) = node.api_key() {
+        request = request.header(&node.header, key);
+    }
+    let result = match request.send().await {
+        Ok(response) => {
+            let status = response.status();
+            let body = response.json::<Value>().await.ok();
+            let healthy = status.is_success()
+                && body
+                    .as_ref()
+                    .and_then(|value| value.get("ok"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+            NodeHealth {
+                ok: healthy,
+                latency_ms: started.elapsed().as_millis() as u64,
+                checked_at: gh_core::now_iso(),
+                error: if healthy {
+                    None
+                } else {
+                    Some(format!("HTTP {}", status.as_u16()))
+                },
+            }
+        }
+        Err(error) => NodeHealth {
+            ok: false,
+            latency_ms: started.elapsed().as_millis() as u64,
+            checked_at: gh_core::now_iso(),
+            error: Some(if error.is_timeout() {
+                "health check timed out".into()
+            } else {
+                error.to_string()
+            }),
+        },
+    };
+    update_health(&node.id, result.ok, result.latency_ms, result.error.clone());
+    result
+}
+
+fn node_view(node: &AgentNode, health: Option<NodeHealth>) -> Value {
+    json!({
+        "id": node.id,
+        "name": node.name,
+        "kind": node.kind,
+        "url": node.base_url,
+        "chatPath": node.chat_path,
+        "description": node.description,
+        "capabilities": node.capabilities,
+        "enabled": node.enabled,
+        "region": node.region,
+        "tags": node.tags,
+        "timeoutMs": node.timeout.as_millis() as u64,
+        "maxConcurrency": node.max_concurrency,
+        "keyConfigured": node.api_key().is_some(),
+        "health": health.map(|health| json!({
+            "ok": health.ok,
+            "latencyMs": health.latency_ms,
+            "checkedAt": health.checked_at,
+            "error": health.error,
+        })).unwrap_or_else(|| json!({ "ok": null })),
+    })
+}
+
+fn target_fields(body: &Value) -> Result<(Option<String>, Option<String>, Option<String>), String> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| "request body must be a JSON object".to_string())?;
+    let pick = |key: &str| -> Result<Option<String>, String> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.trim().to_string())),
+            Some(_) => Err(format!("{key} must be a string when provided")),
+        }
+    };
+    Ok((pick("agent")?, pick("capability")?, pick("region")?))
+}
+
+async fn chat_call(
+    store: Shared,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+    forced_mode: Option<&str>,
+) -> Response {
+    let started = Instant::now();
+    let body = match body {
+        Ok(Json(value)) => value,
+        Err(rejection) => {
+            return agent_error(
+                rejection.status(),
+                "INVALID_REQUEST",
+                "request body is not valid JSON",
+            );
+        }
+    };
+    let principal = match resolve_principal(&store, &headers, Some(&body)) {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    let (node_id, capability, region) = match target_fields(&body) {
+        Ok(fields) => fields,
+        Err(message) => return agent_error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message),
+    };
+    let nodes = match load_nodes() {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            return agent_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "UPSTREAM_UNAVAILABLE",
+                error,
+            )
+        }
+    };
+    if nodes.is_empty() {
+        return agent_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UPSTREAM_UNAVAILABLE",
+            "no agent node is configured; set GH_AGENT_NODES or GH_SDG_GATEWAY_URL",
+        );
+    }
+    let (candidates, explicit) = match select_candidates(
+        &nodes,
+        node_id.as_deref(),
+        capability.as_deref(),
+        region.as_deref(),
+    ) {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            let status = if node_id.is_some() {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            let code = if node_id.is_some() {
+                "INVALID_REQUEST"
+            } else {
+                "UPSTREAM_UNAVAILABLE"
+            };
+            return agent_error(status, code, error);
+        }
+    };
+    let request_id = request_id(&body);
+    let prepared = match prepare_request(
+        &body,
+        &principal.session_namespace(),
+        request_id.clone(),
+        None,
+        capability.as_deref(),
+        forced_mode,
+    ) {
+        Ok(prepared) => prepared,
+        Err(message) => return agent_error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message),
+    };
+    let attempts = if explicit { 1 } else { DEFAULT_MAX_ATTEMPTS };
+    let outcome = invoke(
+        &candidates,
+        &prepared.body,
+        Some(Instant::now() + chat_deadline()),
+        attempts,
+        None,
+    )
+    .await;
+    let mut body = outcome.body.clone();
+    let namespace = principal.session_namespace();
+    strip_session_namespace(&mut body, &namespace);
+    if body.get("request_id").and_then(Value::as_str).is_none() {
+        if let Some(object) = body.as_object_mut() {
+            object.insert("request_id".into(), Value::String(request_id.clone()));
+        }
+    }
+    if let Some(object) = body.as_object_mut() {
+        if let Some(node_id) = &outcome.node_id {
+            object
+                .entry("agent".to_string())
+                .or_insert_with(|| json!(node_id));
+        }
+        if let Some(node_name) = &outcome.node_name {
+            object
+                .entry("agentName".to_string())
+                .or_insert_with(|| json!(node_name));
+        }
+        if object.get("ok").is_none() {
+            object.insert("ok".into(), json!(outcome.ok()));
+        }
+    }
+    let mut response_status = outcome.status;
+    if outcome.node_id.is_some()
+        && matches!(
+            response_status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        )
+    {
+        if let Some(object) = body.as_object_mut() {
+            object.insert("ok".into(), json!(false));
+            object.insert(
+                "error".into(),
+                json!({
+                    "code": "UPSTREAM_UNAVAILABLE",
+                    "message": "the agent node rejected GeoHarness's service credential; check its API key",
+                }),
+            );
+        }
+        response_status = StatusCode::BAD_GATEWAY;
+    }
+    let elapsed = started.elapsed().as_millis() as u64;
+    tracing::info!(
+        request_id = %request_id,
+        node = outcome.node_id.as_deref().unwrap_or("-"),
+        status = %outcome.status,
+        elapsed_ms = elapsed,
+        "GeoHarness agent call"
+    );
+    json_response(response_status, body)
+}
+
+async fn list_agents(State(store): State<Shared>, headers: HeaderMap) -> Response {
+    let principal = match resolve_principal(&store, &headers, None) {
+        Ok(principal) => principal,
+        Err(response) => return response,
+    };
+    let _ = principal;
+    match load_nodes() {
+        Ok(nodes) => {
+            let agents: Vec<Value> = nodes
+                .iter()
+                .map(|node| node_view(node, health_snapshot(&node.id)))
+                .collect();
+            json_response(
+                StatusCode::OK,
+                json!({ "ok": true, "agents": agents, "configError": null }),
+            )
+        }
+        Err(error) => json_response(
+            StatusCode::OK,
+            json!({ "ok": true, "agents": [], "configError": error }),
+        ),
+    }
+}
+
+async fn check_agent(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(response) = resolve_principal(&store, &headers, None) {
+        return response;
+    }
+    let nodes = match load_nodes() {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            return agent_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "UPSTREAM_UNAVAILABLE",
+                error,
+            )
+        }
+    };
+    let Some(node) = nodes.into_iter().find(|node| node.id == id) else {
+        return agent_error(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            format!("unknown agent node {id}"),
+        );
+    };
+    let health = probe_node(&node).await;
+    json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "node": node.id,
+            "health": {
+                "ok": health.ok,
+                "latencyMs": health.latency_ms,
+                "checkedAt": health.checked_at,
+                "error": health.error,
+            }
+        }),
+    )
+}
+
+async fn agent_chat(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    chat_call(store, headers, body, None).await
+}
+
+async fn agent_query(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    body: Result<Json<Value>, JsonRejection>,
+) -> Response {
+    chat_call(store, headers, body, Some("query")).await
+}
+
+/// Run occasional health probes in the background. The fast path for chat never
+/// waits for a probe; the node list exposes the cached result and an operator
+/// can force a fresh probe.
+pub fn spawn_health_loop() {
+    let interval_secs = std::env::var("GH_AGENT_HEALTH_INTERVAL_S")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(30);
+    if interval_secs == 0 {
+        return;
+    }
+    let nodes = match load_nodes() {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            tracing::warn!(%error, "agent health loop disabled: invalid agent configuration");
+            return;
+        }
+    };
+    if nodes.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            for node in &nodes {
+                let health = probe_node(node).await;
+                tracing::debug!(
+                    node = %node.id,
+                    ok = health.ok,
+                    latency_ms = health.latency_ms,
+                    "agent node health probe"
+                );
+            }
+            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+        }
+    });
+}
+
+pub(crate) fn router() -> Router<Shared> {
+    Router::new()
+        .route("/api/agents", get(list_agents))
+        .route("/api/agents/{id}/check", post(check_agent))
+        .route("/api/agent/chat", post(agent_chat))
+        .route("/api/agent/query", post(agent_query))
+}

@@ -415,6 +415,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gh-sdg-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "gh-server"
 version = "0.1.0"
 dependencies = [

@@ -7,6 +7,8 @@
 //! remaining routes are ported.
 
 pub mod auth;
+pub mod agents;
+pub mod agent_tasks;
 pub mod cards;
 pub mod acquire;
 mod answer_kg;
@@ -211,6 +213,8 @@ pub fn app(store: Shared) -> Router {
                 .put(update_conversation)
                 .delete(delete_conversation),
         )
+        .merge(agents::router())
+        .merge(agent_tasks::router())
         .fallback(unported)
         .with_state(store)
 }
