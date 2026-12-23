@@ -9,6 +9,7 @@ data/registry.json*
 __pycache__
 # Runtime data: the store and its backups (accounts, sessions), people's workspaces and uploads, results
 data/store*.json
+data/agent-slots.json*
 data/agent-tasks.json*
 data/workspaces
 data/uploads

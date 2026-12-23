@@ -24,7 +24,9 @@ The 240 satellite observation agent can join the same task runtime through a dir
 [docs/agents/SATELLITE_240_INTEGRATION.md](docs/agents/SATELLITE_240_INTEGRATION.md).
 Startup peer-catalog imports now skip no-op state rewrites, and `/api/health` has a lock-free
 liveness snapshot so a long import or save cannot hold it open.
-The workspace suite is **398 passing** as of 2026-12-23 (the earlier 372-test baseline is unchanged).
+Admins can also configure both external agent systems directly from **Settings → Network**
+(`#/network`), with write-only credentials stored in a 0600 server-side file.
+The workspace suite is **401 passing** as of 2026-12-23 (the earlier 372-test baseline is unchanged).
 
 ## Setup
 

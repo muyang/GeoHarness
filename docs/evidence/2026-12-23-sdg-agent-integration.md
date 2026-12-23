@@ -2,7 +2,7 @@
 
 > 后续同日工作（启动导入优化、239 部署方案和 240 卫星 Adapter）记录在
 > [`2026-12-23-startup-and-satellite-adapter.md`](2026-12-23-startup-and-satellite-adapter.md)；
-> 当前工作区测试为 398 项。
+> 当前工作区测试为 401 项；设置页配置实现见 [`2026-12-23-agent-settings-ui.md`](2026-12-23-agent-settings-ui.md)。
 
 ## Scope
 

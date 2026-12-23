@@ -220,6 +220,32 @@ GH_SDG_GATEWAY_KEY=<gateway API key>
 - 健康：节点健康循环默认每 30 秒探测一次，可用 `GH_AGENT_HEALTH_INTERVAL_S=0`
   关闭（不推荐）；`GET /api/agents` 返回缓存，`POST /api/agents/{id}/check` 强制探测。
 
+#### 设置页配置（推荐日常使用）
+
+管理员可以在 **Settings → Network**（`http://127.0.0.1:8188/#/network`）的
+“Geo-SDG 评价系统（239）”卡片中直接编辑网关地址和 Integration Key，不必修改进程
+环境变量；保存后立即生效，无需重启：
+
+- 节点 id 固定为 `sdg-239`，kind 固定为 `sdg_gateway`；
+- 设置页配置保存在状态文件同目录的 `agent-slots.json`（仅 URL 等非密钥字段，
+  不触发 229 MB 主状态的写入）；
+- Integration Key 写入 `~/.config/geoharness/agent-node-credentials.json`（目录取
+  `GH_SECRETS_DIR`；文件权限 0600），API 只返回是否已配置，不返回密钥；
+- 环境变量中同 id 的节点会被设置页配置覆盖；点击“移除设置页配置”会删除该覆盖
+  和保存的密钥，回退到环境变量节点（若存在）；
+- 卡片显示当前来源（设置页/环境变量）、URL、最近一次健康探测和密钥是否已配置。
+
+HTTP 接口：
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/agent/config/sdg` | signed-in user | URL、来源、key 是否配置、health |
+| PUT | `/api/agent/config/sdg` | admin | `{url, apiKey?}`；`apiKey` 留空则保留当前值 |
+| DELETE | `/api/agent/config/sdg` | admin | 移除设置页覆盖与保存的密钥 |
+
+如果环境变量使用其他节点 id，它们仍是独立的 `sdg_gateway` 节点；设置页卡片只管理
+固定的 `sdg-239` 槽位。需要多个 239 节点时继续用 `GH_AGENT_NODES`。
+
 ### 3.2 认证
 
 GeoHarness 的 Agent API 接受两种调用者：
@@ -410,7 +436,7 @@ cargo test -p gh-api --test agents
 cargo test --workspace
 ```
 
-2026-12-23 的最终运行：工作区 398 项通过、0 失败。
+2026-12-23 的最终运行：工作区 401 项通过、0 失败。
 
 覆盖内容包括：
 
@@ -421,6 +447,8 @@ cargo test --workspace
 - GeoHarness 用户 Cookie/服务密钥认证、Agent 节点健康探测；
 - 多节点、按 capability 的步骤路由、`depends_on`、答案模板、最终步骤、幂等重放；
 - 任务取消、节点恢复后恢复、重启后 `interrupted` 状态。
+- 设置页 `/api/agent/config/sdg` 的管理员权限、密钥只写不读、密钥外置与
+  `store.json` 不保存密钥、环境变量节点的覆盖/回退。
 
 **尚未完成的真实联调**：239 上尚未部署这个 gateway，且没有可用的 239 服务
 SSO/API Key 测试凭据；以上测试用本机 mock 的 239 协议服务验证。正式上线前需在

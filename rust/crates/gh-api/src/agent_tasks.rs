@@ -891,10 +891,10 @@ fn create_task_record(
     body: &Value,
 ) -> Result<Value, TaskError> {
     let defaults = TaskDefaults::from_body(body).map_err(TaskError::bad_request)?;
-    let nodes = agents::load_nodes().map_err(TaskError::unavailable)?;
+    let nodes = agents::load_nodes(store).map_err(TaskError::unavailable)?;
     if nodes.is_empty() {
         return Err(TaskError::unavailable(
-            "no agent node is configured; set GH_AGENT_NODES or GH_SDG_GATEWAY_URL",
+            "no agent node is configured; add one in Settings → Network or set GH_AGENT_NODES",
         ));
     }
     let steps = build_steps(body, &defaults).map_err(TaskError::bad_request)?;
@@ -1329,7 +1329,7 @@ async fn run_task(store: Shared, task_id: String, cancel: watch::Receiver<bool>)
     if !is_active_status(status_of(&task)) {
         return;
     }
-    let nodes = match agents::load_nodes() {
+    let nodes = match agents::load_nodes(&store) {
         Ok(nodes) if !nodes.is_empty() => nodes,
         Ok(_) => {
             let _ = fail_task(

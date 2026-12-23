@@ -8,10 +8,13 @@
 //! composes the 239 Supervisor, evaluation and spatial agents behind one
 //! API-key-protected endpoint.
 //!
-//! Nodes are configured through `GH_AGENT_NODES` (multiple entries) or the
-//! single-node convenience `GH_SDG_GATEWAY_URL` / `GH_SDG_GATEWAY_KEY` pair.
-//! Secrets stay in the process environment; they are never persisted in the
-//! state file and are never returned by `/api/agents`.
+//! Nodes are configured through `GH_AGENT_NODES` (multiple entries), the
+//! single-node convenience `GH_SDG_GATEWAY_URL` / `GH_SDG_GATEWAY_KEY` pair,
+//! or the Settings → Network cards for the 239 SDG and 240 satellite
+//! integrations. Settings-node URLs live in `agent-slots.json` beside the state
+//! file; their keys and SSO tokens live in a separate 0600 file under the
+//! secrets directory. Secret values are never persisted in the state file and
+//! are never returned by `/api/agents` or `/api/agent/config/{slot}`.
 //!
 //! This module owns:
 //!   * the node registry and its health cache,
@@ -19,11 +22,13 @@
 //!   * user-or-integration-key authentication,
 //!   * session namespace isolation for 239's per-session slot memory,
 //!   * `/api/agents`, `/api/agent/chat`, `/api/agent/query` and
-//!     `/api/agents/{id}/check`.
+//!     `/api/agents/{id}/check`,
+//!   * `/api/agent/config/{slot}` for the two settings-page integrations.
 //!
 //! Persisted multi-step agent work lives in `agent_tasks`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,10 +40,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use gh_core::Role;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::auth;
+use crate::error::ApiError;
 use crate::store::Shared;
 
 pub const INTEGRATION_HEADER: &str = "x-gh-integration-key";
@@ -61,6 +67,72 @@ const SDG_CAPABILITIES: &[&str] = &[
     "sdg.web",
 ];
 
+/// The two integrations edited from the Network settings page. Non-secret
+/// endpoint config lives in a small file beside the state file; credentials
+/// live in a separate 0600 file under the secrets directory.
+const AGENT_SLOTS_FILE: &str = "agent-slots.json";
+const AGENT_CREDENTIALS_FILE: &str = "agent-node-credentials.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentSlot {
+    Sdg,
+    Satellite,
+}
+
+impl AgentSlot {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sdg" => Some(Self::Sdg),
+            "satellite" => Some(Self::Satellite),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Sdg => "sdg",
+            Self::Satellite => "satellite",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Sdg => "sdg-239",
+            Self::Satellite => "sat-240",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sdg => "Geo-SDG 239",
+            Self::Satellite => "Satellite 240",
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Sdg => "sdg_gateway",
+            Self::Satellite => "satellite_external",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SlotConfig {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default, rename = "agentId", alias = "agent_id")]
+    agent_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct AgentSecret {
+    #[serde(default, rename = "apiKey", alias = "api_key")]
+    api_key: Option<String>,
+    #[serde(default, rename = "bearerToken", alias = "bearer_token")]
+    bearer_token: Option<String>,
+}
+
 /// Credentials and topology for one remote agent service.
 #[derive(Clone, Debug)]
 pub struct AgentNode {
@@ -80,6 +152,9 @@ pub struct AgentNode {
     /// refresh a short-lived token without restarting the server.
     pub bearer_token_env: Option<String>,
     pub bearer_token_file: Option<String>,
+    /// In-memory token for persisted settings nodes; never serialized to the
+    /// state file or returned by `/api/agents`.
+    pub bearer_token: Option<String>,
     /// Default upstream agent identifier for adapters that support several
     /// agents (240 uses `satellite` and `enso`).
     pub upstream_agent: Option<String>,
@@ -167,14 +242,24 @@ impl AgentNode {
                 }
             }
         }
-        let path = self.bearer_token_file.as_deref()?.trim();
-        if path.is_empty() {
-            return None;
+        if let Some(path) = self
+            .bearer_token_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            if let Ok(value) = std::fs::read_to_string(path) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
         }
-        std::fs::read_to_string(path)
-            .ok()
-            .map(|value| value.trim().to_string())
+        self.bearer_token
+            .as_deref()
+            .map(str::trim)
             .filter(|value| !value.is_empty())
+            .map(str::to_string)
     }
 
     pub fn chat_url(&self) -> String {
@@ -258,6 +343,12 @@ fn health_snapshot(node_id: &str) -> Option<NodeHealth> {
         .lock()
         .ok()
         .and_then(|map| map.get(node_id).cloned())
+}
+
+fn clear_health(node_id: &str) {
+    if let Ok(mut map) = health_map().lock() {
+        map.remove(node_id);
+    }
 }
 
 fn ensure_leading_slash(path: &str) -> String {
@@ -375,6 +466,7 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
         header,
         bearer_token_env: raw.bearer_token_env,
         bearer_token_file: raw.bearer_token_file,
+        bearer_token: None,
         upstream_agent: raw.upstream_agent,
         timeout: Duration::from_millis(raw.timeout_ms.unwrap_or(DEFAULT_NODE_TIMEOUT_MS).max(100)),
         max_concurrency: raw.max_concurrency.unwrap_or(4).max(1),
@@ -390,9 +482,9 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
     })
 }
 
-/// Read the cluster's agent topology. A malformed configuration is reported to
-/// the API rather than silently disabling all remote agents.
-pub(crate) fn load_nodes() -> Result<Vec<AgentNode>, String> {
+/// Read environment-configured agent nodes. A malformed configuration is
+/// reported to the API rather than silently disabling all remote agents.
+fn load_env_nodes() -> Result<Vec<AgentNode>, String> {
     if let Ok(raw) = std::env::var("GH_AGENT_NODES") {
         if !raw.trim().is_empty() {
             let parsed: Vec<RawAgentNode> = serde_json::from_str(&raw)
@@ -448,6 +540,227 @@ pub(crate) fn load_nodes() -> Result<Vec<AgentNode>, String> {
         }
     }
     Ok(Vec::new())
+}
+
+static SLOT_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+fn agent_slots_path(store: &Shared) -> PathBuf {
+    store.path.with_file_name(AGENT_SLOTS_FILE)
+}
+
+fn read_slot_configs_unlocked(store: &Shared) -> BTreeMap<String, SlotConfig> {
+    std::fs::read_to_string(agent_slots_path(store))
+        .ok()
+        .and_then(|text| serde_json::from_str::<BTreeMap<String, SlotConfig>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn read_slot_configs(store: &Shared) -> BTreeMap<String, SlotConfig> {
+    let _guard = SLOT_CONFIG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_slot_configs_unlocked(store)
+}
+
+fn read_slot_config(store: &Shared, slot: AgentSlot) -> Option<SlotConfig> {
+    read_slot_configs(store).remove(slot.key())
+}
+
+fn write_slot_configs_unlocked(
+    store: &Shared,
+    configs: &BTreeMap<String, SlotConfig>,
+) -> Result<(), String> {
+    let path = agent_slots_path(store);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("agent config directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(configs).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("agent config: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("agent config: {e}"))
+}
+
+fn set_slot_config(store: &Shared, slot: AgentSlot, config: &SlotConfig) -> Result<(), String> {
+    let _guard = SLOT_CONFIG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut configs = read_slot_configs_unlocked(store);
+    configs.insert(slot.key().to_string(), config.clone());
+    write_slot_configs_unlocked(store, &configs)
+}
+
+fn remove_slot_config(store: &Shared, slot: AgentSlot) -> Result<bool, String> {
+    let _guard = SLOT_CONFIG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut configs = read_slot_configs_unlocked(store);
+    if configs.remove(slot.key()).is_none() {
+        return Ok(false);
+    }
+    write_slot_configs_unlocked(store, &configs)?;
+    Ok(true)
+}
+
+fn secrets_dir() -> PathBuf {
+    std::env::var("GH_SECRETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            PathBuf::from(format!("{home}/.config/geoharness"))
+        })
+}
+
+fn agent_credentials_path() -> PathBuf {
+    secrets_dir().join(AGENT_CREDENTIALS_FILE)
+}
+
+fn read_agent_credentials() -> BTreeMap<String, AgentSecret> {
+    std::fs::read_to_string(agent_credentials_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<BTreeMap<String, AgentSecret>>(&text).ok())
+        .unwrap_or_default()
+}
+
+static CREDENTIALS_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_agent_credentials_unlocked(map: &BTreeMap<String, AgentSecret>) -> Result<(), String> {
+    let path = agent_credentials_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("agent credential directory: {e}"))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("agent credentials: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| format!("agent credentials: {e}"))
+}
+
+fn replace_slot_secret(id: &str, secret: AgentSecret) -> Result<(), String> {
+    let _guard = CREDENTIALS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = read_agent_credentials();
+    map.insert(id.to_string(), secret);
+    write_agent_credentials_unlocked(&map)
+}
+
+fn remove_slot_secret(id: &str) -> Result<(), String> {
+    let _guard = CREDENTIALS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut map = read_agent_credentials();
+    if map.remove(id).is_none() {
+        return Ok(());
+    }
+    write_agent_credentials_unlocked(&map)
+}
+
+fn load_slot_secrets(id: &str) -> AgentSecret {
+    let _guard = CREDENTIALS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_agent_credentials().remove(id).unwrap_or_default()
+}
+
+fn build_slot_node(
+    slot: AgentSlot,
+    config: &SlotConfig,
+    secret: &AgentSecret,
+) -> Result<AgentNode, String> {
+    let url = config
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| format!("{} integration has no URL", slot.name()))?;
+    let upstream_agent = match slot {
+        AgentSlot::Satellite => Some(
+            config
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("satellite")
+                .to_string(),
+        ),
+        AgentSlot::Sdg => None,
+    };
+    let raw = RawAgentNode {
+        id: slot.id().to_string(),
+        url: url.to_string(),
+        name: Some(slot.name().to_string()),
+        kind: Some(slot.kind().to_string()),
+        capabilities: Vec::new(),
+        chat_path: None,
+        health_path: None,
+        api_key_env: None,
+        api_key: secret.api_key.clone(),
+        header: None,
+        bearer_token_env: None,
+        bearer_token_file: None,
+        upstream_agent,
+        timeout_ms: Some(match slot {
+            AgentSlot::Sdg => DEFAULT_NODE_TIMEOUT_MS,
+            AgentSlot::Satellite => 180_000,
+        }),
+        max_concurrency: Some(match slot {
+            AgentSlot::Sdg => 4,
+            AgentSlot::Satellite => 2,
+        }),
+        enabled: Some(true),
+        region: None,
+        tags: vec![slot.key().to_string()],
+        description: Some(match slot {
+            AgentSlot::Sdg => "Geo-SDG 239 API-key gateway".into(),
+            AgentSlot::Satellite => "Earth-satellite observation agent (240)".into(),
+        }),
+    };
+    let mut node = parse_node(raw)?;
+    node.bearer_token = secret.bearer_token.clone();
+    Ok(node)
+}
+
+fn persisted_slot_nodes(store: &Shared) -> Result<Vec<AgentNode>, String> {
+    let configs = read_slot_configs(store);
+    let mut nodes = Vec::new();
+    for slot in [AgentSlot::Sdg, AgentSlot::Satellite] {
+        let Some(config) = configs.get(slot.key()) else {
+            continue;
+        };
+        if config
+            .url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            continue;
+        }
+        let secret = load_slot_secrets(slot.id());
+        nodes.push(build_slot_node(slot, config, &secret)?);
+    }
+    Ok(nodes)
+}
+
+/// Read environment and settings-page agent nodes. Persisted settings nodes
+/// replace environment entries with the same id, so an admin can test or change
+/// an endpoint from the UI without editing process environment.
+pub(crate) fn load_nodes(store: &Shared) -> Result<Vec<AgentNode>, String> {
+    let mut nodes = load_env_nodes()?;
+    for node in persisted_slot_nodes(store)? {
+        nodes.retain(|existing| existing.id != node.id);
+        nodes.push(node);
+    }
+    Ok(nodes)
 }
 
 fn env_ms(name: &str, default: u64) -> Duration {
@@ -1675,7 +1988,7 @@ async fn chat_call(
         Ok(fields) => fields,
         Err(message) => return agent_error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message),
     };
-    let nodes = match load_nodes() {
+    let nodes = match load_nodes(&store) {
         Ok(nodes) => nodes,
         Err(error) => {
             return agent_error(
@@ -1689,7 +2002,7 @@ async fn chat_call(
         return agent_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "UPSTREAM_UNAVAILABLE",
-            "no agent node is configured; set GH_AGENT_NODES or GH_SDG_GATEWAY_URL",
+            "no agent node is configured; add one in Settings → Network or set GH_AGENT_NODES",
         );
     }
     let (candidates, explicit) = match select_candidates(
@@ -1793,7 +2106,7 @@ async fn list_agents(State(store): State<Shared>, headers: HeaderMap) -> Respons
         Err(response) => return response,
     };
     let _ = principal;
-    match load_nodes() {
+    match load_nodes(&store) {
         Ok(nodes) => {
             let agents: Vec<Value> = nodes
                 .iter()
@@ -1819,7 +2132,7 @@ async fn check_agent(
     if let Err(response) = resolve_principal(&store, &headers, None) {
         return response;
     }
-    let nodes = match load_nodes() {
+    let nodes = match load_nodes(&store) {
         Ok(nodes) => nodes,
         Err(error) => {
             return agent_error(
@@ -1871,7 +2184,7 @@ async fn agent_query(
 /// Run occasional health probes in the background. The fast path for chat never
 /// waits for a probe; the node list exposes the cached result and an operator
 /// can force a fresh probe.
-pub fn spawn_health_loop() {
+pub fn spawn_health_loop(store: Shared) {
     let interval_secs = std::env::var("GH_AGENT_HEALTH_INTERVAL_S")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -1879,30 +2192,268 @@ pub fn spawn_health_loop() {
     if interval_secs == 0 {
         return;
     }
-    let nodes = match load_nodes() {
-        Ok(nodes) => nodes,
-        Err(error) => {
-            tracing::warn!(%error, "agent health loop disabled: invalid agent configuration");
-            return;
-        }
-    };
-    if nodes.is_empty() {
-        return;
-    }
     tokio::spawn(async move {
         loop {
-            for node in &nodes {
-                let health = probe_node(node).await;
-                tracing::debug!(
-                    node = %node.id,
-                    ok = health.ok,
-                    latency_ms = health.latency_ms,
-                    "agent node health probe"
-                );
+            match load_nodes(&store) {
+                Ok(nodes) => {
+                    for node in &nodes {
+                        let health = probe_node(node).await;
+                        tracing::debug!(
+                            node = %node.id,
+                            ok = health.ok,
+                            latency_ms = health.latency_ms,
+                            "agent node health probe"
+                        );
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "agent health probe skipped: invalid agent configuration");
+                }
             }
             tokio::time::sleep(Duration::from_secs(interval_secs)).await;
         }
     });
+}
+
+fn config_user(store: &Shared, headers: &HeaderMap) -> Result<gh_core::User, ApiError> {
+    crate::auth::current_user(store, cookie_of(headers).as_deref())
+        .ok_or_else(ApiError::unauthorized)
+}
+
+fn config_admin(store: &Shared, headers: &HeaderMap) -> Result<(), ApiError> {
+    let user = config_user(store, headers)?;
+    if user.role != Role::Admin {
+        return Err(ApiError::new(
+            403,
+            "only an admin changes agent integration configuration",
+        ));
+    }
+    Ok(())
+}
+
+fn config_slot(raw: &str) -> Result<AgentSlot, ApiError> {
+    AgentSlot::parse(raw).ok_or_else(|| ApiError::not_found("unknown agent integration"))
+}
+
+fn validate_config_url(value: &str) -> Result<String, ApiError> {
+    let url = value.trim();
+    if url.is_empty() {
+        return Err(ApiError::bad_request("url is required"));
+    }
+    if url.len() > 2048 || url.chars().any(char::is_whitespace) {
+        return Err(ApiError::bad_request("that is not a valid service URL"));
+    }
+    let parsed =
+        reqwest::Url::parse(url).map_err(|error| ApiError::bad_request(format!("url: {error}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ApiError::bad_request(
+            "url must be an http(s) service address",
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ApiError::bad_request(
+            "put credentials in the dedicated credential fields, not inside the URL",
+        ));
+    }
+    Ok(url.to_string())
+}
+
+fn requested_credential(
+    body: &Value,
+    field: &str,
+    label: &str,
+    current: Option<String>,
+    max_len: usize,
+) -> Result<Option<String>, ApiError> {
+    match body.get(field) {
+        None | Some(Value::Null) => Ok(current),
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if value.is_empty() {
+                return Ok(current);
+            }
+            if value.len() > max_len || value.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(format!(
+                    "that {label} is invalid or too long"
+                )));
+            }
+            Ok(Some(value.to_string()))
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{field} must be a string"))),
+    }
+}
+
+fn requested_agent_id(body: &Value, current: Option<&str>) -> Result<Option<String>, ApiError> {
+    let fallback = || {
+        current
+            .map(str::to_string)
+            .or_else(|| Some("satellite".to_string()))
+    };
+    let value = match body.get("agentId") {
+        None | Some(Value::Null) => return Ok(fallback()),
+        Some(Value::String(value)) if value.trim().is_empty() => return Ok(fallback()),
+        Some(Value::String(value)) => value.trim(),
+        Some(_) => return Err(ApiError::bad_request("agentId must be a string")),
+    };
+    if value.len() > 80 || value.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "that agent id is invalid or too long",
+        ));
+    }
+    Ok(Some(value.to_string()))
+}
+
+fn slot_health_value(health: &NodeHealth) -> Value {
+    json!({
+        "ok": health.ok,
+        "latencyMs": health.latency_ms,
+        "checkedAt": health.checked_at,
+        "error": health.error,
+    })
+}
+
+async fn slot_config_view(store: &Shared, slot: AgentSlot) -> Result<Value, ApiError> {
+    let nodes = load_nodes(store).map_err(|error| ApiError::new(500, error))?;
+    let node = nodes.into_iter().find(|node| node.id == slot.id());
+    let persisted = read_slot_config(store, slot)
+        .and_then(|config| config.url)
+        .map(|url| !url.trim().is_empty())
+        .unwrap_or(false);
+    let source = if persisted {
+        Some("settings")
+    } else if node.is_some() {
+        Some("environment")
+    } else {
+        None
+    };
+    let health = match &node {
+        Some(node) => Some(probe_node(node).await),
+        None => None,
+    };
+    Ok(json!({
+        "slot": slot.key(),
+        "configured": node.is_some(),
+        "source": source,
+        "id": node.as_ref().map(|node| node.id.clone()).unwrap_or_else(|| slot.id().to_string()),
+        "name": node.as_ref().map(|node| node.name.clone()).unwrap_or_else(|| slot.name().to_string()),
+        "kind": node.as_ref().map(|node| node.kind.clone()).unwrap_or_else(|| slot.kind().to_string()),
+        "url": node.as_ref().map(|node| node.base_url.clone()).unwrap_or_default(),
+        "agentId": node.as_ref().and_then(|node| node.upstream_agent.clone()),
+        "apiKeyConfigured": node.as_ref().map(|node| node.api_key().is_some()).unwrap_or(false),
+        "bearerTokenConfigured": node.as_ref().map(|node| node.bearer_token().is_some()).unwrap_or(false),
+        "health": health.as_ref().map(slot_health_value),
+    }))
+}
+
+async fn agent_config_get(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(slot): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    config_user(&store, &headers)?;
+    let slot = config_slot(&slot)?;
+    Ok(Json(slot_config_view(&store, slot).await?))
+}
+
+async fn agent_config_put(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(slot): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    config_admin(&store, &headers)?;
+    let slot = config_slot(&slot)?;
+    let object = body
+        .as_object()
+        .ok_or_else(|| ApiError::bad_request("request body must be a JSON object"))?;
+    let current_node = load_nodes(&store)
+        .map_err(|error| ApiError::new(500, error))?
+        .into_iter()
+        .find(|node| node.id == slot.id());
+
+    let url = match object.get("url") {
+        Some(Value::String(value)) if !value.trim().is_empty() => value.clone(),
+        Some(Value::String(_)) | None | Some(Value::Null) => current_node
+            .as_ref()
+            .map(|node| node.base_url.clone())
+            .ok_or_else(|| ApiError::bad_request("url is required"))?,
+        Some(_) => return Err(ApiError::bad_request("url must be a string")),
+    };
+    let url = validate_config_url(&url)?;
+
+    let agent_id = if slot == AgentSlot::Satellite {
+        requested_agent_id(
+            &body,
+            current_node
+                .as_ref()
+                .and_then(|node| node.upstream_agent.as_deref()),
+        )?
+    } else {
+        None
+    };
+    let existing_key = current_node.as_ref().and_then(AgentNode::api_key);
+    let api_key = requested_credential(&body, "apiKey", "API key", existing_key, 4096)?;
+    let bearer_token = if slot == AgentSlot::Satellite {
+        let existing_bearer = current_node.as_ref().and_then(AgentNode::bearer_token);
+        requested_credential(
+            &body,
+            "bearerToken",
+            "SSO bearer token",
+            existing_bearer,
+            16_384,
+        )?
+    } else {
+        None
+    };
+    if api_key.is_none() {
+        return Err(ApiError::bad_request("an API key is required"));
+    }
+    if slot == AgentSlot::Satellite && bearer_token.is_none() {
+        return Err(ApiError::bad_request(
+            "an SSO bearer token is required for the satellite integration",
+        ));
+    }
+
+    replace_slot_secret(
+        slot.id(),
+        AgentSecret {
+            api_key,
+            bearer_token,
+        },
+    )
+    .map_err(|error| ApiError::new(500, format!("could not save agent credentials: {error}")))?;
+    set_slot_config(
+        &store,
+        slot,
+        &SlotConfig {
+            url: Some(url),
+            agent_id,
+        },
+    )
+    .map_err(|error| ApiError::new(500, format!("could not save agent configuration: {error}")))?;
+    clear_health(slot.id());
+    Ok(Json(slot_config_view(&store, slot).await?))
+}
+
+async fn agent_config_delete(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(slot): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    config_admin(&store, &headers)?;
+    let slot = config_slot(&slot)?;
+    if remove_slot_config(&store, slot).map_err(|error| {
+        ApiError::new(
+            500,
+            format!("could not remove agent configuration: {error}"),
+        )
+    })? {
+        clear_health(slot.id());
+    }
+    remove_slot_secret(slot.id()).map_err(|error| {
+        ApiError::new(500, format!("could not remove agent credentials: {error}"))
+    })?;
+    Ok(Json(slot_config_view(&store, slot).await?))
 }
 
 pub(crate) fn router() -> Router<Shared> {
@@ -1911,4 +2462,10 @@ pub(crate) fn router() -> Router<Shared> {
         .route("/api/agents/{id}/check", post(check_agent))
         .route("/api/agent/chat", post(agent_chat))
         .route("/api/agent/query", post(agent_query))
+        .route(
+            "/api/agent/config/{slot}",
+            get(agent_config_get)
+                .put(agent_config_put)
+                .delete(agent_config_delete),
+        )
 }
