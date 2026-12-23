@@ -24,6 +24,12 @@ build. The root GitHub Actions workflow currently runs the legacy Python checks.
 The 2026-12-23 Rust update adds the Geo-SDG 239 API-key gateway, multi-node Agent routing and
 persisted multi-agent tasks; see [`rust/docs/agents/SDG_AGENT_INTEGRATION.md`](rust/docs/agents/SDG_AGENT_INTEGRATION.md)
 and the March 2027 resource plan [`rust/docs/MARCH_2027_DEPLOYMENT.md`](rust/docs/MARCH_2027_DEPLOYMENT.md).
+A follow-up Rust update adds the 240 satellite observation Agent Adapter, the 239 sidecar
+deployment plan, and startup-import/health responsiveness fixes; see
+[`rust/docs/agents/SATELLITE_240_INTEGRATION.md`](rust/docs/agents/SATELLITE_240_INTEGRATION.md),
+[`rust/docs/agents/DEPLOY_239_SIDECAR.md`](rust/docs/agents/DEPLOY_239_SIDECAR.md) and
+[`rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md`](rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md).
+The Rust workspace suite is **398 passing** as of 2026-12-23.
 
 ## 仓库结构
 
@@ -38,6 +44,11 @@ Python GeoNodes 和 TypeScript 参考服务端也在该目录内。各版本的�
 2026-12-23 的 Rust 更新增加了 239 Geo-SDG API Key 网关、多节点 Agent 路由和持久化多智能体任务；
 接入说明见 [`rust/docs/agents/SDG_AGENT_INTEGRATION.md`](rust/docs/agents/SDG_AGENT_INTEGRATION.md)，
 3 月资源评估见 [`rust/docs/MARCH_2027_DEPLOYMENT.md`](rust/docs/MARCH_2027_DEPLOYMENT.md)。
+后续 Rust 更新增加了 240 地球卫星观测 Agent Adapter、239 sidecar 部署方案，以及启动导入和健康
+探测优化；见 [`rust/docs/agents/SATELLITE_240_INTEGRATION.md`](rust/docs/agents/SATELLITE_240_INTEGRATION.md)、
+[`rust/docs/agents/DEPLOY_239_SIDECAR.md`](rust/docs/agents/DEPLOY_239_SIDECAR.md) 和
+[`rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md`](rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md)。
+Rust 工作区当前 **398 项测试通过**。
 
 ## Provenance
 
@@ -55,7 +66,8 @@ commit histories remain reachable. The old Python `feat/shared-runtime-spec` and
 their original commits; those historical branches still use the old flat Python layout.
 
 The Rust line was updated on 2026-12-23 from source commit `c732435` (the 239 Geo-SDG agent
-gateway and multi-agent task integration); the original import was `27e6448`.
+gateway and multi-agent task integration) and then `f3ed9ce` (startup import performance,
+239 deployment plan, and the 240 satellite Agent Adapter); the original import was `27e6448`.
 
 ## License
 
