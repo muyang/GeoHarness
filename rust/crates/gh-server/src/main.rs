@@ -21,6 +21,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(restored = %guests["restored"], expired = %guests["expired"], "guest nodes restored");
     let workspaces = gh_api::workspaces::restore(&store);
     tracing::info!(restored = %workspaces, "local workspace nodes restored");
+    let agent_tasks = gh_api::agent_tasks::restore(&store);
+    tracing::info!(interrupted = %agent_tasks["interrupted"], "agent tasks restored");
+    gh_api::agents::spawn_health_loop();
 
     // Import each configured node's catalogue at startup, like the TypeScript
     // server's loadPeerCatalogs(). A large peer (GGPG) takes tens of seconds;

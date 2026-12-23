@@ -1,0 +1,28 @@
+[package]
+name = "gh-sdg-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Authenticated sidecar gateway that exposes the Geo-SDG 239 agents to the 138 GeoHarness backend"
+
+[lib]
+name = "gh_sdg_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "geoharness-sdg-gateway"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -16,12 +16,14 @@ Browser ──HTTPS──▶ Nginx ──/api/*──▶ GeoHarness API :8787  (
                                           ├─ gh-compute-01      :8792
                                           ├─ OGE bridge         :8793 (optional)
                                           ├─ GGPG / GeoKG / Nino nodes (external, optional)
-                                          └─ LLM provider (optional; rules planner when absent)
+                                          ├─ LLM provider (optional; rules planner when absent)
+                                          └─ 239 Geo-SDG gateway (optional; runs on the 239 host)
 ```
 
 All Python GeoNodes are loopback-only. Only Nginx is exposed. Data stays in `data/` beside the app:
 `store.json` (accounts, projects, cards in projects, sessions, settings), `registry.json` (catalogue),
-`runs/`, `workspaces/`, `uploads/`, `published/`, `merges/`, `registry.json`.
+`runs/`, `workspaces/`, `uploads/`, `published/`, `merges/`, `registry.json`, and
+`agent-tasks.json` (async Geo-SDG agent task progress; separate from `store.json`).
 
 ## 2. Prerequisites
 
@@ -72,6 +74,11 @@ another machine's LAN address and fails on a different host.
 Systemd reference units: `deploy/geoharness-nodes.service`, `deploy/geoharness-api.service`; start order is
 nodes → API. The first registered account becomes site admin; admin can set roles and plans.
 
+For the optional Geo-SDG 239 integration, deploy `deploy/sdg-gateway.service` on the 239 host and
+configure `GH_AGENT_NODES` on the API; see
+[agents/SDG_AGENT_INTEGRATION.md](agents/SDG_AGENT_INTEGRATION.md). The gateway needs its own
+`/etc/geoharness/sdg-gateway.env`; the two API keys are independent.
+
 ## 4. Configuration
 
 Environment variables used by the server (selected):
@@ -99,6 +106,12 @@ Environment variables used by the server (selected):
 | `GH_RETRY_BASE_MS` | 2000 | retry backoff base |
 | `GH_PEERS` | — | extra peers (name=url,…) |
 | `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` / … | — | LLM provider key (or use Settings → LLM) |
+| `GH_AGENT_NODES` | — | JSON array of external Agent nodes (e.g. the 239 gateway) |
+| `GH_SDG_GATEWAY_URL`, `GH_SDG_GATEWAY_KEY` | — | single-node convenience for the 239 gateway |
+| `GH_AGENT_INTEGRATION_KEY` | — | service key for server-to-server calls to `/api/agent/*` and task routes |
+| `GH_AGENT_TASKS_FILE` | sibling `agent-tasks.json` | persisted agent task state; independent of `store.json` |
+| `GH_AGENT_TASK_CONCURRENCY`, `GH_AGENT_TASK_QUEUE_LIMIT`, `GH_AGENT_TASKS_KEEP` | `4`, `100`, `200` | agent task worker limit, queue limit, retained task records |
+| `GH_AGENT_CHAT_DEADLINE_MS`, `GH_AGENT_STEP_DEADLINE_MS` | `130000`, `240000` | synchronous chat / async step overall deadlines |
 
 LLM keys may also be saved from Settings (server writes `~/.config/geoharness/llm-keys.json`, 0600) or per
 project (project settings, 0600). A project key/model overrides the server-level choice for that project.
@@ -109,6 +122,11 @@ project (project settings, 0600). A project key/model overrides the server-level
   probe: `curl -fsS http://127.0.0.1:8787/api/health`.
 - `GET /api/nodes` — peers with live health and which cards they host. The UI's *Settings → GeoNodes* also
   shows health, latency, skill counts, and lets an admin disable/reload/remove a peer.
+- `GET /api/agents` and `POST /api/agents/:id/check` — configured 239/HTTP Agent nodes, key presence and
+  latest health. The gateway exposes `GET /healthz` on 239 (503 when 239 is unreachable).
+- `GET /api/agent/tasks` and `GET /api/agent/tasks/:id` — async multi-agent task queue/progress; queued,
+  running, succeeded, failed, cancelled and interrupted tasks are recorded. Cancelled/failed/interrupted
+  tasks can be resumed.
 - A finished run carries evidence, checks, timing, `manifest`, and reports; `GET /api/runs/:id` and
   `GET /api/runs/:id/report?format=html|md|json` are what to check after an incident.
 - Jobs: `GET /api/jobs/:id` reports progress; interrupted jobs survive a restart and can be resumed from
@@ -130,7 +148,7 @@ Back up (consistent snapshot: pause the API or copy quickly while idle):
 
 ```bash
 tar czf geoharness-data-$(date +%F).tgz data/store.json data/registry.json data/runs data/workspaces \
-    data/uploads data/published data/merges
+    data/uploads data/published data/merges data/agent-tasks.json
 tar czf geoharness-secrets-$(date +%F).tgz ~/.config/geoharness ~/.config/geonexus/oge-account.json
 ```
 
@@ -176,3 +194,6 @@ new host — the manifests still record what was used.
   provision them.
 - No high-availability, multi-replica store, automated backups, or production monitoring stack is
   included; the store is a local JSON file and the step cache is on local disk.
+- Every state save rewrites the whole JSON store. The repository's benchmark state is already
+  about 229 MB because run evidence is embedded in the store. High-volume launches must separate
+  run evidence from `store.json` first; see [MARCH_2027_DEPLOYMENT.md](MARCH_2027_DEPLOYMENT.md).

@@ -1,0 +1,673 @@
+//! Integration tests for the external-agent bridge and the agent task runner.
+//!
+//! Each test starts one or two tiny HTTP "agent nodes" on loopback. That keeps
+//! the real reqwest path, API-key header, node selection, capability routing,
+//! failover, cancellation and the background task worker in the test.
+
+#![allow(clippy::await_holding_lock)]
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Json;
+use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::routing::{get, post};
+use gh_api::{app, store::SharedState};
+use gh_store::State;
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    previous: Vec<(&'static str, Option<String>)>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl EnvGuard {
+    fn new() -> Self {
+        Self {
+            previous: Vec::new(),
+            _lock: lock_env(),
+        }
+    }
+
+    fn clear(mut self, name: &'static str) -> Self {
+        self.previous.push((name, std::env::var(name).ok()));
+        std::env::remove_var(name);
+        self
+    }
+
+    fn set(mut self, name: &'static str, value: &str) -> Self {
+        self.previous.push((name, std::env::var(name).ok()));
+        std::env::set_var(name, value);
+        self
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (name, value) in self.previous.drain(..) {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+}
+
+fn lock_env() -> MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    app: axum::Router,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.json");
+    let store = Arc::new(SharedState::new(State::fresh(), path));
+    Fixture {
+        _dir: dir,
+        app: app(store),
+    }
+}
+
+async fn send(app: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, body)
+}
+
+fn post_json(uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+fn with_cookie(mut request: Request<Body>, cookie: &str) -> Request<Body> {
+    request.headers_mut().insert(
+        header::COOKIE,
+        header::HeaderValue::from_str(cookie).unwrap(),
+    );
+    request
+}
+
+async fn sign_in(app: &axum::Router, name: &str) -> String {
+    let request = post_json(
+        "/api/auth/register",
+        json!({ "name": name, "password": "correct horse" }),
+    );
+    let response = app.clone().oneshot(request).await.unwrap();
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .expect("session cookie")
+        .to_string();
+    cookie
+}
+
+#[derive(Clone, Debug)]
+struct Recorded {
+    header: HeaderMap,
+    body: Value,
+}
+
+#[derive(Clone)]
+struct MockAgent {
+    label: String,
+    delay_ms: u64,
+    failing: Arc<AtomicBool>,
+    calls: Arc<Mutex<Vec<Recorded>>>,
+}
+
+impl MockAgent {
+    fn new(label: &str) -> Self {
+        Self {
+            label: label.into(),
+            delay_ms: 0,
+            failing: Arc::new(AtomicBool::new(false)),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn with_delay(mut self, delay_ms: u64) -> Self {
+        self.delay_ms = delay_ms;
+        self
+    }
+
+    fn calls(&self) -> Vec<Recorded> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn set_failing(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+}
+
+async fn spawn_agent(agent: MockAgent) -> String {
+    let router = axum::Router::new()
+        .route(
+            "/api/integrations/agent/chat",
+            post({
+                let agent = agent.clone();
+                move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let agent = agent.clone();
+                    async move {
+                        agent.calls.lock().unwrap().push(Recorded {
+                            header: headers,
+                            body: body.clone(),
+                        });
+                        if agent.delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(agent.delay_ms)).await;
+                        }
+                        let message = body
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if agent.failing.load(Ordering::SeqCst) {
+                            return (
+                                StatusCode::BAD_GATEWAY,
+                                Json(json!({
+                                    "ok": false,
+                                    "error": { "code": "UPSTREAM_UNAVAILABLE", "message": "mock node failed" }
+                                })),
+                            );
+                        }
+                        let answer = format!("{}: {message}", agent.label);
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "ok": true,
+                                "request_id": body.get("request_id"),
+                                "session_id": body.get("session_id"),
+                                "intent": "evaluate",
+                                "route": "sdg",
+                                "answer": answer,
+                                "answer_format": "markdown",
+                                "cards": [],
+                                "actions": [],
+                                "references": [],
+                                "trace": [],
+                                "elapsed_ms": 1,
+                                "error": null,
+                                "echo": {
+                                    "message": message,
+                                    "context": body.get("context"),
+                                    "history": body.get("history"),
+                                    "options": body.get("options"),
+                                }
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/healthz",
+            get({
+                let agent = agent.clone();
+                move || {
+                    let agent = agent.clone();
+                    async move {
+                        Json(json!({
+                            "ok": true,
+                            "service": "mock-agent",
+                            "label": agent.label,
+                        }))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    format!("http://{addr}")
+}
+
+fn node(id: &str, base: &str, capabilities: &[&str]) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "url": base,
+        "kind": "sdg_gateway",
+        "capabilities": capabilities,
+        "apiKey": "test-node-key",
+        "timeoutMs": 5000,
+        "maxConcurrency": 2,
+    })
+}
+
+async fn poll_task(app: &axum::Router, cookie: &str, id: &str) -> Value {
+    for _ in 0..400 {
+        let (status, body) = send(
+            app,
+            with_cookie(
+                Request::builder()
+                    .uri(format!("/api/agent/tasks/{id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+                cookie,
+            ),
+        )
+        .await;
+        if status == StatusCode::OK {
+            let state = body["task"]["status"].as_str().unwrap_or("");
+            if !matches!(state, "queued" | "running") {
+                return body["task"].clone();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("agent task {id} did not finish");
+}
+
+#[tokio::test]
+async fn agent_chat_authenticates_proxies_and_restores_the_session_id() {
+    let agent = MockAgent::new("SDG");
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("sdg-a", &base, &["sdg.evaluate"])]).to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/chat",
+                json!({
+                    "message": "墨西哥2024年SDG3得分",
+                    "session_id": "browser-session",
+                    "context": { "country": "MEX", "goal": "3" },
+                    "options": { "include_trace": false },
+                    "mode": "query"
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["answer"], "SDG: 墨西哥2024年SDG3得分");
+    assert_eq!(body["session_id"], "browser-session");
+    assert_eq!(body["agent"], "sdg-a");
+    let calls = agent.calls();
+    assert_eq!(calls.len(), 1);
+    let recorded = &calls[0];
+    assert_eq!(
+        recorded
+            .header
+            .get("x-sdg-integration-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("test-node-key")
+    );
+    let session = recorded.body["session_id"].as_str().unwrap();
+    assert!(session.starts_with("gh:user:"), "{session}");
+    assert!(session.ends_with(":browser-session"), "{session}");
+    assert_eq!(recorded.body["options"]["mode"], "query");
+}
+
+#[tokio::test]
+async fn agent_query_forces_query_mode_and_rejects_anonymous_callers() {
+    let agent = MockAgent::new("Q");
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("sdg-q", &base, &["sdg.query"])]).to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/query",
+                json!({ "question": "墨西哥2024年SDG3得分", "context": { "country": "MEX" } }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "Q: 墨西哥2024年SDG3得分");
+    let recorded = &agent.calls()[0];
+    assert_eq!(recorded.body["options"]["mode"], "query");
+
+    let (status, body) = send(
+        &f.app,
+        post_json("/api/agent/query", json!({ "question": "hello" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "UNAUTHORIZED");
+}
+
+#[tokio::test]
+async fn the_integration_key_authenticates_a_service_caller() {
+    let agent = MockAgent::new("SVC");
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("sdg-svc", &base, &["sdg.evaluate"])]).to_string(),
+        )
+        .set("GH_AGENT_INTEGRATION_KEY", "service-key-123456");
+    let f = fixture();
+    let mut request = post_json(
+        "/api/agent/chat",
+        json!({
+            "message": "SDG evaluation",
+            "session_id": "service-session",
+            "user": { "id": "138-user-7", "display_name": "Main Earth" }
+        }),
+    );
+    request.headers_mut().insert(
+        "x-gh-integration-key",
+        header::HeaderValue::from_static("service-key-123456"),
+    );
+    let (status, body) = send(&f.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"], "SVC: SDG evaluation");
+    let session = agent.calls()[0].body["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(session.starts_with("gh:svc:138-user-7:"), "{session}");
+}
+
+#[tokio::test]
+async fn a_task_runs_steps_on_specialist_nodes_and_feeds_answers_forward() {
+    let eval = MockAgent::new("EVAL");
+    let know = MockAgent::new("KNOW");
+    let eval_base = spawn_agent(eval.clone()).await;
+    let know_base = spawn_agent(know.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([
+                node("eval-node", &eval_base, &["sdg.evaluate"]),
+                node("know-node", &know_base, &["sdg.knowledge"]),
+            ])
+            .to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let request = post_json(
+        "/api/agent/tasks",
+        json!({
+            "goal": "Evaluate SDG 3 and explain it",
+            "request_id": "task-request-1",
+            "steps": [
+                {
+                    "id": "eval",
+                    "capability": "sdg.evaluate",
+                    "request": { "message": "Evaluate SDG 3" }
+                },
+                {
+                    "id": "explain",
+                    "capability": "sdg.knowledge",
+                    "depends_on": ["eval"],
+                    "request": { "message": "Explain this: {{steps.eval.answer}}" }
+                },
+                {
+                    "id": "final",
+                    "capability": "sdg.knowledge",
+                    "dependsOn": ["explain"],
+                    "final": true,
+                    "request": { "message": "Final: {{steps.explain.answer}}" }
+                }
+            ]
+        }),
+    );
+    let (status, body) = send(&f.app, with_cookie(request, &cookie)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_string();
+    let task = poll_task(&f.app, &cookie, &id).await;
+    assert_eq!(task["status"], "succeeded", "{task}");
+    assert_eq!(
+        task["result"]["answer"],
+        "KNOW: Final: KNOW: Explain this: EVAL: Evaluate SDG 3"
+    );
+    assert_eq!(task["steps"][0]["node"], "eval-node");
+    assert_eq!(task["steps"][1]["node"], "know-node");
+    assert_eq!(task["steps"][2]["result"]["agent"], "know-node");
+    let eval_calls = eval.calls();
+    let know_calls = know.calls();
+    assert_eq!(eval_calls.len(), 1);
+    assert_eq!(know_calls.len(), 2);
+    assert_eq!(eval_calls[0].body["message"], "Evaluate SDG 3");
+    assert_eq!(
+        know_calls[0].body["message"],
+        "Explain this: EVAL: Evaluate SDG 3"
+    );
+    assert_eq!(
+        know_calls[1].body["message"],
+        "Final: KNOW: Explain this: EVAL: Evaluate SDG 3"
+    );
+
+    // Replaying the same request id is idempotent.
+    let (status, replay) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/tasks",
+                json!({
+                    "goal": "Evaluate SDG 3 and explain it",
+                    "request_id": "task-request-1",
+                    "steps": [
+                        { "id": "eval", "capability": "sdg.evaluate", "request": { "message": "Evaluate SDG 3" } }
+                    ]
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay["idempotent"], true);
+    assert_eq!(replay["task"]["id"], id);
+    assert_eq!(
+        eval.calls().len(),
+        1,
+        "the replay must not start a second run"
+    );
+}
+
+#[tokio::test]
+async fn a_running_task_can_be_cancelled() {
+    let agent = MockAgent::new("SLOW").with_delay(500);
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("slow-node", &base, &["sdg.evaluate"])]).to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/tasks",
+                json!({
+                    "message": "Slow SDG evaluation",
+                    "capability": "sdg.evaluate",
+                    "request_id": "cancel-request-1"
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_string();
+    // Wait until the worker has actually started the HTTP call.
+    for _ in 0..100 {
+        let (_, detail) = send(
+            &f.app,
+            with_cookie(
+                Request::builder()
+                    .uri(format!("/api/agent/tasks/{id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+                &cookie,
+            ),
+        )
+        .await;
+        if detail["task"]["status"] == "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/agent/tasks/{id}/cancel"))
+                .body(Body::empty())
+                .unwrap(),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let task = poll_task(&f.app, &cookie, &id).await;
+    assert_eq!(task["status"], "cancelled", "{task}");
+    assert_eq!(task["steps"][0]["status"], "cancelled");
+    assert_eq!(task["error"]["code"], "CANCELLED");
+}
+
+#[tokio::test]
+async fn agent_nodes_are_listed_and_checked() {
+    let agent = MockAgent::new("HEALTH");
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("health-node", &base, &["sdg.evaluate"])]).to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agents")
+                .body(Body::empty())
+                .unwrap(),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agents"][0]["id"], "health-node");
+    assert_eq!(body["agents"][0]["keyConfigured"], true);
+    assert!(body["agents"][0]["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|capability| capability == "sdg.evaluate"));
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .method("POST")
+                .uri("/api/agents/health-node/check")
+                .body(Body::empty())
+                .unwrap(),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["health"]["ok"], true);
+}
+
+#[tokio::test]
+async fn a_failed_task_can_be_resumed_after_the_node_recovers() {
+    let agent = MockAgent::new("RECOVER");
+    agent.set_failing(true);
+    let base = spawn_agent(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([node("recover-node", &base, &["sdg.evaluate"])]).to_string(),
+        )
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/tasks",
+                json!({
+                    "message": "Recover this task",
+                    "capability": "sdg.evaluate",
+                    "request_id": "resume-request-1"
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_string();
+    let failed = poll_task(&f.app, &cookie, &id).await;
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["steps"][0]["status"], "failed");
+    assert_eq!(failed["error"]["code"], "STEP_FAILED");
+
+    agent.set_failing(false);
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/agent/tasks/{id}/resume"))
+                .body(Body::empty())
+                .unwrap(),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let task = poll_task(&f.app, &cookie, &id).await;
+    assert_eq!(task["status"], "succeeded", "{task}");
+    assert_eq!(task["result"]["answer"], "RECOVER: Recover this task");
+    assert!(task["steps"][0]["attempts"].as_u64().unwrap() >= 2);
+}

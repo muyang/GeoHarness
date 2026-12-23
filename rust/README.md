@@ -19,6 +19,9 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `POST /api/plan/validate`（结构校验：卡片、端口、连线、DAG、任务缺口） | ⚠️ 无时序/CRS/可用性校验 |
 | `POST /api/diagnose`（失败诊断，规则子集） | ⚠️ 只覆盖本构建会产生的失败，无 LLM |
 | `GET /api/nodes`（配置节点 + 实时健康探测） | ✅ |
+| `GET /api/agents`、`POST /api/agents/:id/check`（外部 Agent 节点） | ✅ |
+| `POST /api/agent/chat`、`POST /api/agent/query`（用户 Cookie 或服务密钥） | ✅ 经 239 API Key 网关 |
+| `POST /api/agent/tasks`、`GET`/`cancel`/`resume`（持久化多步任务） | ✅ 独立任务文件，队列/重试/恢复 |
 | GeoMCP 执行（`geo.execute` 到真实节点） | ✅ 需要节点凭证（`GH_NODE_KEY`） |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
 | `POST /api/cards`（登录 + 项目 editor + 归属与冲突规则） | ✅ |
@@ -84,11 +87,15 @@ Vite 把 `/api` 代理到 `API_PORT`（默认 8787），所以浏览器里看到
 cd rust
 cargo run -p gh-server           # 默认 127.0.0.1:8765
 PORT=8899 GH_STORE=/tmp/state.json cargo run -p gh-server
-cargo test                       # 18 项：8 单元 + 10 HTTP 集成
+cargo test --workspace           # 工作区测试
 ```
 
 环境变量：`PORT`、`HOST`、`GH_STORE`（状态文件路径，默认 `data/store.json`）、
 `GH_AREA`（`/api/health` 里的研究区名）、`GH_ADAPTER`。
+
+Geo-SDG Agent 节点：`GH_AGENT_NODES`（或 `GH_SDG_GATEWAY_URL` + `GH_SDG_GATEWAY_KEY`）；
+任务队列/超时和 `GH_AGENT_TASKS_FILE` 见
+[docs/agents/SDG_AGENT_INTEGRATION.md](../docs/agents/SDG_AGENT_INTEGRATION.md)。
 
 ### 本机（macOS）特有的构建问题
 
@@ -111,7 +118,8 @@ crates/
 ├── gh-core/    领域类型：User / Project / Session、id 与时间格式、会话有效期
 ├── gh-store/   状态文件：加载、原子保存、用户与项目操作
 ├── gh-api/     HTTP：axum 路由、认证、错误体
-└── gh-server/  二进制入口（geoharness）
+├── gh-server/  二进制入口（geoharness）
+└── gh-sdg-gateway/  部署在 239 的 API Key sidecar（geoharness-sdg-gateway）
 ```
 
 ## 设计取舍
