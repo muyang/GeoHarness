@@ -21,6 +21,10 @@ tests.
 Run each version from its own directory and follow its README. There is no combined root
 build. The root GitHub Actions workflow currently runs the legacy Python checks.
 
+The 2026-12-23 Rust update adds the Geo-SDG 239 API-key gateway, multi-node Agent routing and
+persisted multi-agent tasks; see [`rust/docs/agents/SDG_AGENT_INTEGRATION.md`](rust/docs/agents/SDG_AGENT_INTEGRATION.md)
+and the March 2027 resource plan [`rust/docs/MARCH_2027_DEPLOYMENT.md`](rust/docs/MARCH_2027_DEPLOYMENT.md).
+
 ## 仓库结构
 
 | 目录 | 版本 | 状态 | 入口 |
@@ -31,6 +35,9 @@ build. The root GitHub Actions workflow currently runs the legacy Python checks.
 
 `rust/` 是当前完整的开发工作树：Rust 服务端在 `rust/rust/`，共享的 React 前端、schema、
 Python GeoNodes 和 TypeScript 参考服务端也在该目录内。各版本的命令都在各自目录下运行。
+2026-12-23 的 Rust 更新增加了 239 Geo-SDG API Key 网关、多节点 Agent 路由和持久化多智能体任务；
+接入说明见 [`rust/docs/agents/SDG_AGENT_INTEGRATION.md`](rust/docs/agents/SDG_AGENT_INTEGRATION.md)，
+3 月资源评估见 [`rust/docs/MARCH_2027_DEPLOYMENT.md`](rust/docs/MARCH_2027_DEPLOYMENT.md)。
 
 ## Provenance
 
@@ -46,6 +53,9 @@ The TypeScript and Rust snapshots were merged into this branch with `git subtree
 commit histories remain reachable. The old Python `feat/shared-runtime-spec` and
 `release/v0.2` branches and the release tags (`v0.2`, `v0.2.2`, `v0.2.9`, `v0.3`) remain at
 their original commits; those historical branches still use the old flat Python layout.
+
+The Rust line was updated on 2026-12-23 from source commit `c732435` (the 239 Geo-SDG agent
+gateway and multi-agent task integration); the original import was `27e6448`.
 
 ## License
 
