@@ -29,7 +29,10 @@ deployment plan, and startup-import/health responsiveness fixes; see
 [`rust/docs/agents/SATELLITE_240_INTEGRATION.md`](rust/docs/agents/SATELLITE_240_INTEGRATION.md),
 [`rust/docs/agents/DEPLOY_239_SIDECAR.md`](rust/docs/agents/DEPLOY_239_SIDECAR.md) and
 [`rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md`](rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md).
-The Rust workspace suite is **398 passing** as of 2026-12-23.
+A further update makes both agent integrations editable from **Settings → Network** with
+admin-only configuration and write-only credential storage; see
+[`rust/docs/evidence/2026-12-23-agent-settings-ui.md`](rust/docs/evidence/2026-12-23-agent-settings-ui.md).
+The Rust workspace suite is **401 passing** as of 2026-12-23.
 
 ## 仓库结构
 
@@ -48,7 +51,9 @@ Python GeoNodes 和 TypeScript 参考服务端也在该目录内。各版本的�
 探测优化；见 [`rust/docs/agents/SATELLITE_240_INTEGRATION.md`](rust/docs/agents/SATELLITE_240_INTEGRATION.md)、
 [`rust/docs/agents/DEPLOY_239_SIDECAR.md`](rust/docs/agents/DEPLOY_239_SIDECAR.md) 和
 [`rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md`](rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md)。
-Rust 工作区当前 **398 项测试通过**。
+另一次更新在 **Settings → Network** 增加了两个接入的编辑卡片（管理员配置、密钥只写不读、
+配置文件外置）；见 [`rust/docs/evidence/2026-12-23-agent-settings-ui.md`](rust/docs/evidence/2026-12-23-agent-settings-ui.md)。
+Rust 工作区当前 **401 项测试通过**。
 
 ## Provenance
 
@@ -66,8 +71,9 @@ commit histories remain reachable. The old Python `feat/shared-runtime-spec` and
 their original commits; those historical branches still use the old flat Python layout.
 
 The Rust line was updated on 2026-12-23 from source commit `c732435` (the 239 Geo-SDG agent
-gateway and multi-agent task integration) and then `f3ed9ce` (startup import performance,
-239 deployment plan, and the 240 satellite Agent Adapter); the original import was `27e6448`.
+gateway and multi-agent task integration), then `f3ed9ce` (startup import performance,
+239 deployment plan, and the 240 satellite Agent Adapter), and then `10fa1ec` (the Settings →
+Network cards for both agent integrations); the original import was `27e6448`.
 
 ## License
 
