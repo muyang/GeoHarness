@@ -18,6 +18,9 @@
    `/api/agent/orchestrate`、`/api/agent/query`、`/api/agent/chat`、`/api/kb/ask`、
    `/api/web/answer`。239 的完整浏览器工作台（图表、Explore 会话、工作流卡）
    仍由 239 前端组合，当前统一网关不冒充提供完整工作台 UI。
+5. **239 生产部署步骤、GeoMCP/Adapter 备选路线**见
+   [`DEPLOY_239_SIDECAR.md`](DEPLOY_239_SIDECAR.md)。240 地球卫星智能体由
+   [`SATELLITE_240_INTEGRATION.md`](SATELLITE_240_INTEGRATION.md) 描述。
 
 ## 1. 拓扑与信任边界
 
@@ -351,6 +354,23 @@ GeoHarness 的 Agent API 接受两种调用者：
 - 任务文件是原子替换写入，权限 0600；写入和读取都按 store 路径隔离，适合同一
   进程内的多套测试/部署。
 
+### 3.6 启动卡片导入与健康探测
+
+历史启动过程中，peer 卡片导入会在每次导入结束时无条件重写整个主状态文件；
+828 张卡片导入因此可能阻塞数分钟，且 `/api/health` 也要等主状态锁。现在：
+
+- `merge_cards` 与 live import 都会先比较卡片内容，**只有卡片真的新增/变化才保存**；
+  已存在且内容一致的 peer 目录不再产生 229 MB 的主状态写入；
+- 启动导入仍然是后台任务，网络获取和转换不阻塞 API 监听；
+- `SharedState` 另外维护 `(users, cards, llm_available)` 的 liveness 快照；
+  `/api/health` 使用这个快照，即使导入或一次大保存在占用主状态锁，也能立即返回；
+- 初始状态加载本身仍要读取主状态文件；把 run evidence 从 `store.json` 外置仍是
+  `MARCH_2027_DEPLOYMENT.md` 中的 P0，本次没有改变那一项。
+
+回归测试见：
+`node::tests::an_unchanged_catalogue_does_not_rewrite_the_state_file` 与
+`tests/http.rs::health_answers_while_the_state_lock_is_held`。
+
 ## 4. 推荐请求链路
 
 ```text
@@ -390,7 +410,7 @@ cargo test -p gh-api --test agents
 cargo test --workspace
 ```
 
-2026-12-23 的最终运行：工作区 394 项通过、0 失败。
+2026-12-23 的最终运行：工作区 398 项通过、0 失败。
 
 覆盖内容包括：
 

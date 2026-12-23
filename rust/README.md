@@ -95,7 +95,10 @@ cargo test --workspace           # 工作区测试
 
 Geo-SDG Agent 节点：`GH_AGENT_NODES`（或 `GH_SDG_GATEWAY_URL` + `GH_SDG_GATEWAY_KEY`）；
 任务队列/超时和 `GH_AGENT_TASKS_FILE` 见
-[docs/agents/SDG_AGENT_INTEGRATION.md](../docs/agents/SDG_AGENT_INTEGRATION.md)。
+[docs/agents/SDG_AGENT_INTEGRATION.md](../docs/agents/SDG_AGENT_INTEGRATION.md)。239 生产部署
+方案见 [docs/agents/DEPLOY_239_SIDECAR.md](../docs/agents/DEPLOY_239_SIDECAR.md)。
+240 卫星观测智能体使用 `kind: "satellite_external"` 的 Adapter 节点，配置和凭证见
+[docs/agents/SATELLITE_240_INTEGRATION.md](../docs/agents/SATELLITE_240_INTEGRATION.md)。
 
 ### 本机（macOS）特有的构建问题
 

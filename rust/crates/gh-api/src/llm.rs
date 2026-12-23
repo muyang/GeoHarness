@@ -406,6 +406,45 @@ pub fn active_provider_id(store: &Shared) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the configured model provider is usable, from a state snapshot.
+///
+/// Unlike [`configured`], this never takes the state lock. Liveness probes use
+/// it while an importer or a large save holds the lock; project-scoped keys do
+/// not affect the global health signal.
+pub fn available_in_state(state: &gh_store::State) -> bool {
+    let llm = state.settings.get("llm");
+    let enabled = llm
+        .and_then(|l| l.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return false;
+    }
+    let Some(id) = llm.and_then(|l| l.get("provider")).and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(provider) = provider(id) else {
+        return false;
+    };
+    if key_of(provider).is_none() {
+        return false;
+    }
+    if provider.id == "anthropic" {
+        return true;
+    }
+    let saved_base = llm
+        .and_then(|l| l.get("baseUrls"))
+        .and_then(|b| b.get(provider.id))
+        .and_then(Value::as_str)
+        .map(|url| !url.trim().is_empty())
+        .unwrap_or(false);
+    let env_base = !provider.base_url_env.is_empty()
+        && std::env::var(provider.base_url_env)
+            .map(|url| !url.trim().is_empty())
+            .unwrap_or(false);
+    saved_base || env_base || !provider.base_url.is_empty()
+}
+
 pub fn enabled(store: &Shared) -> bool {
     let state = store.lock();
     state

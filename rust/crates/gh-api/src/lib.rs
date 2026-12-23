@@ -249,21 +249,13 @@ async fn blob_download(Path(token): Path<String>) -> axum::response::Response {
 
 /// Health is deliberately cheap: it must answer before the store is usable.
 async fn health(State(store): State<Shared>) -> Json<Value> {
-    let (users, cards) = {
-        let state = store.lock();
-        (state.users.len(), state.cards.len())
-    };
-    let llm_available = crate::llm::enabled(&store)
-        && crate::llm::active_provider_id(&store)
-            .and_then(|id| crate::llm::provider(&id))
-            .map(|p| crate::llm::configured(&store, p))
-            .unwrap_or(false);
+    let health = store.health_snapshot();
     Json(json!({
         "ok": true,
         "geocard": "rust",
         "adapter": std::env::var("GH_ADAPTER").unwrap_or_else(|_| "local".into()),
-        "registry": { "users": users, "cards": cards },
-        "llm": llm_available,
+        "registry": { "users": health.users, "cards": health.cards },
+        "llm": health.llm_available,
         "area": std::env::var("GH_AREA").unwrap_or_else(|_| "wuhan".into()),
     }))
 }

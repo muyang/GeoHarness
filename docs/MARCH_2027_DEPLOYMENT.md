@@ -251,7 +251,7 @@ benchmark 证据。它不是生产负载预测，但暴露了真实的量级和�
   `interrupted` 恢复；同 `request_id` 幂等。
 - **任务状态独立持久化**：`agent-tasks.json`（默认与 store 同目录，可用
   `GH_AGENT_TASKS_FILE` 指定）与主状态分离，避免每步任务进度重写大状态文件。
-- **测试**：新增 gateway 10 项、Agent 集成 7 项、任务单元 5 项；全工作区 394 项测试
+- **测试**：新增 gateway 10 项、Agent 集成 9 项、任务单元 5 项；全工作区 398 项测试
   通过。详见交付记录和测试文件。
 
 ### 5.2 3 月前必须做（按优先级）
@@ -259,10 +259,13 @@ benchmark 证据。它不是生产负载预测，但暴露了真实的量级和�
 1. **（P0）run evidence/产物外置 + 状态文件瘦身。** 目标是 `store.json` 只保留
    小型索引/元数据，evidence/产物写入独立文件或对象存储，读取时按需加载；
    不能继续在每次保存时全量重写 229 MB+。这是 3 月上线前提。当前 Agent 任务
-   的独立文件是同类改造的样板。
+   的独立文件是同类改造的样板。2026-12-23 已修复“peer 卡片无变化仍重写”的启动
+   导入问题，并让 `/api/health` 不再等待主状态锁；但 run evidence 仍在主状态里，
+   启动加载也仍受 229 MB 影响，这项 P0 没有关闭。
 2. **（P0）239 gateway 真实部署与端到端联调。** 当前只做了 mock 测试；需要在
    239 上得到合法 API Key、允许的 138 来源 IP 和真实 /api/agent/* 联调；确认
-   query/spatial/kb 的真实返回字段与鉴权/超时行为。
+   query/spatial/kb 的真实返回字段与鉴权/超时行为。部署步骤见
+   `docs/agents/DEPLOY_239_SIDECAR.md`。
 3. **（P0）备份/恢复和单活切换演练。** 备份 `store.json`、`agent-tasks.json`、
    run 文件、uploads/workspaces、密钥环境文件；执行至少一次恢复演练。
 4. **（P1）239 并发与 LLM 容量确认。** 明确 Launch 档 15 个设计并发 Agent
@@ -277,7 +280,11 @@ benchmark 证据。它不是生产负载预测，但暴露了真实的量级和�
 7. **（P2）Agent 调用的租户级配额、费用控制。** 当前 plan 限制主要约束 runs；
    上线前给 Agent 调用也设置日配额/并发或至少租户级限流，避免单个用户消耗
    239 LLM 配额。
-8. **（P2）GeoHarness 本地规划/执行器作为 Agent 接入。** 当前多智能体步骤面向
+8. **（P1）240 卫星 Agent 的凭据与多用户边界。** 代码已有
+   `satellite_external` Adapter；真实联调需要 240 的 `X-External-App-Key`、SSO
+   business token 的签发/轮换方式，并确认是共享服务 Token 还是每用户 Token。
+   当前没有真实凭据，不能视为上线完成。
+9. **（P2）GeoHarness 本地规划/执行器作为 Agent 接入。** 当前多智能体步骤面向
    239 及同协议 HTTP Agent；本地 Workbench 的解析/规划/运行尚未注册为 agent。
    若 138 需要“SDG 评估 + 本地 GeoHarness 空间分析”自动连续协作，这是下一步。
 
@@ -321,4 +328,3 @@ Go/No-Go 硬条件：
 4. 3 月是否接受“单活控制面 + 温备”，还是要求 API active-active（后者会
    要求提前完成状态存储迁移）；
 5. 数据保留策略（run 产物/evidence 保留天数、备份保留和 RPO/RTO）。
-
