@@ -1,5 +1,9 @@
 # 2026-12-23 Geo-SDG Agent and multi-agent task integration
 
+> 后续同日工作（启动导入优化、239 部署方案和 240 卫星 Adapter）记录在
+> [`2026-12-23-startup-and-satellite-adapter.md`](2026-12-23-startup-and-satellite-adapter.md)；
+> 当前工作区测试为 398 项。
+
 ## Scope
 
 Implemented on the Rust GeoHarness baseline the 239 Geo-SDG integration path described in
@@ -89,4 +93,3 @@ evidence must be separated before high-volume launch. The resource plan and
   upstream, and restored in the public response.
 - The 239 gateway is intended to run on 239 and call 239 over loopback. Firewall restrictions
   and API-key rotation remain deployment requirements; the sidecar does not enable CORS.
-

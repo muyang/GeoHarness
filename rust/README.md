@@ -18,7 +18,13 @@ server does not have these agent routes yet.
 Node configuration, the 239 gateway deployment contract, task workflows and known limits:
 [docs/agents/SDG_AGENT_INTEGRATION.md](docs/agents/SDG_AGENT_INTEGRATION.md). March 2027 launch
 resource estimate and upgrade roadmap: [docs/MARCH_2027_DEPLOYMENT.md](docs/MARCH_2027_DEPLOYMENT.md).
-The workspace suite is **394 passing** as of 2026-12-23 (the earlier 372-test baseline is unchanged).
+The 239 production deployment plan is [docs/agents/DEPLOY_239_SIDECAR.md](docs/agents/DEPLOY_239_SIDECAR.md).
+The 240 satellite observation agent can join the same task runtime through a direct Adapter node
+(`kind: "satellite_external"`); see
+[docs/agents/SATELLITE_240_INTEGRATION.md](docs/agents/SATELLITE_240_INTEGRATION.md).
+Startup peer-catalog imports now skip no-op state rewrites, and `/api/health` has a lock-free
+liveness snapshot so a long import or save cannot hold it open.
+The workspace suite is **398 passing** as of 2026-12-23 (the earlier 372-test baseline is unchanged).
 
 ## Setup
 

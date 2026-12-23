@@ -88,6 +88,21 @@ async fn health_is_public_and_cheap() {
 }
 
 #[tokio::test]
+async fn health_answers_while_the_state_lock_is_held() {
+    let (f, store) = fixture_with_shared();
+    let _held = store.lock();
+    let request = Request::builder().uri("/api/health").body(Body::empty()).unwrap();
+    let (status, _, body) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        send(&f.app, request),
+    )
+    .await
+    .expect("health waited for the main state lock");
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["registry"]["cards"].as_u64().unwrap() >= 30);
+}
+
+#[tokio::test]
 async fn register_signs_the_user_in_and_hides_the_hash() {
     let f = fixture();
     let (status, headers, body) = send(

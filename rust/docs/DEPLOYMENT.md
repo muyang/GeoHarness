@@ -78,6 +78,10 @@ For the optional Geo-SDG 239 integration, deploy `deploy/sdg-gateway.service` on
 configure `GH_AGENT_NODES` on the API; see
 [agents/SDG_AGENT_INTEGRATION.md](agents/SDG_AGENT_INTEGRATION.md). The gateway needs its own
 `/etc/geoharness/sdg-gateway.env`; the two API keys are independent.
+The satellite observation agent at 240 uses an in-process Adapter node
+(`kind: "satellite_external"`), requiring `X-External-App-Key` and an SSO bearer token;
+see [agents/SATELLITE_240_INTEGRATION.md](agents/SATELLITE_240_INTEGRATION.md).
+The step-by-step 239 deployment plan is [agents/DEPLOY_239_SIDECAR.md](agents/DEPLOY_239_SIDECAR.md).
 
 ## 4. Configuration
 
@@ -108,6 +112,7 @@ Environment variables used by the server (selected):
 | `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` / … | — | LLM provider key (or use Settings → LLM) |
 | `GH_AGENT_NODES` | — | JSON array of external Agent nodes (e.g. the 239 gateway) |
 | `GH_SDG_GATEWAY_URL`, `GH_SDG_GATEWAY_KEY` | — | single-node convenience for the 239 gateway |
+| `GH_SAT_APP_KEY`, `GH_SAT_SSO_TOKEN` | — | 240 external satellite Agent app key and SSO bearer token (or use a token file) |
 | `GH_AGENT_INTEGRATION_KEY` | — | service key for server-to-server calls to `/api/agent/*` and task routes |
 | `GH_AGENT_TASKS_FILE` | sibling `agent-tasks.json` | persisted agent task state; independent of `store.json` |
 | `GH_AGENT_TASK_CONCURRENCY`, `GH_AGENT_TASK_QUEUE_LIMIT`, `GH_AGENT_TASKS_KEEP` | `4`, `100`, `200` | agent task worker limit, queue limit, retained task records |

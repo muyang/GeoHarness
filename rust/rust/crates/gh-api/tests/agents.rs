@@ -671,3 +671,296 @@ async fn a_failed_task_can_be_resumed_after_the_node_recovers() {
     assert_eq!(task["result"]["answer"], "RECOVER: Recover this task");
     assert!(task["steps"][0]["attempts"].as_u64().unwrap() >= 2);
 }
+
+#[derive(Clone)]
+struct MockSatellite {
+    calls: Arc<Mutex<Vec<Recorded>>>,
+}
+
+impl MockSatellite {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> Vec<Recorded> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+async fn spawn_satellite(satellite: MockSatellite) -> String {
+    let router = axum::Router::new()
+        .route(
+            "/api/v1/agent/external/chat",
+            post({
+                let satellite = satellite.clone();
+                move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let satellite = satellite.clone();
+                    async move {
+                        satellite.calls.lock().unwrap().push(Recorded {
+                            header: headers,
+                            body: body.clone(),
+                        });
+                        let content = body
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let conversation = body
+                            .get("conversationId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("sat-conv-1")
+                            .to_string();
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "conversationId": conversation,
+                                "requestId": body.get("requestId").cloned().unwrap_or(json!("sat-req-1")),
+                                "runtime": "deerflow",
+                                "status": "success",
+                                "answer": format!("SAT: {content}"),
+                                "interrupted": false,
+                                "humanInput": null,
+                                "recommendation": {
+                                    "type": "FeatureCollection",
+                                    "features": [{ "id": "scene-1" }]
+                                },
+                                "passes": [{ "id": "pass-1" }],
+                                "toolCalls": [{ "name": "search_images" }],
+                                "user": { "userId": "u1" }
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v1/agent/external/openapi.json",
+            get(|| async { Json(json!({ "openapi": "3.1.0" })) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn the_satellite_240_adapter_maps_credentials_context_and_conversations() {
+    let satellite = MockSatellite::new();
+    let base = spawn_satellite(satellite.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([{
+                "id": "sat-240",
+                "name": "Satellite 240",
+                "kind": "satellite_external",
+                "url": base,
+                "apiKeyEnv": "GH_SAT_TEST_APP_KEY",
+                "bearerTokenEnv": "GH_SAT_TEST_SSO_TOKEN",
+                "upstreamAgent": "satellite",
+                "capabilities": ["satellite.chat"],
+                "timeoutMs": 5000
+            }])
+            .to_string(),
+        )
+        .set("GH_SAT_TEST_APP_KEY", "sat-app-key-123")
+        .set("GH_SAT_TEST_SSO_TOKEN", "sat-sso-token-456")
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let aoi = json!({
+        "type": "Polygon",
+        "coordinates": [[[116.2, 39.8], [116.6, 39.8], [116.6, 40.1], [116.2, 40.1], [116.2, 39.8]]]
+    });
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/chat",
+                json!({
+                    "message": "查找北京近7天云量低于20%的哨兵二号影像",
+                    "session_id": "sat-session-1",
+                    "context": {
+                        "agentId": "satellite",
+                        "aoi": aoi.clone(),
+                        "bbox": [116.2, 39.8, 116.6, 40.1],
+                        "locale": "zh",
+                        "timezone": "Asia/Shanghai"
+                    }
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true);
+    assert_eq!(
+        body["answer"],
+        "SAT: 查找北京近7天云量低于20%的哨兵二号影像"
+    );
+    assert_eq!(body["session_id"], "sat-session-1");
+    assert_eq!(body["conversationId"], "sat-conv-1");
+    assert_eq!(body["cards"][0]["type"], "satellite_recommendation");
+    assert_eq!(body["cards"][1]["type"], "satellite_passes");
+    assert_eq!(body["trace"][0]["name"], "search_images");
+
+    let calls = satellite.calls();
+    assert_eq!(calls.len(), 1);
+    let first = &calls[0];
+    assert_eq!(
+        first
+            .header
+            .get("x-external-app-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("sat-app-key-123")
+    );
+    assert_eq!(
+        first
+            .header
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer sat-sso-token-456")
+    );
+    assert_eq!(
+        first.body["agentId"], "satellite",
+        "new conversations carry the configured upstream agent"
+    );
+    assert_eq!(first.body["locale"], "zh-CN");
+    assert_eq!(first.body["bbox"], json!([116.2, 39.8, 116.6, 40.1]));
+    assert_eq!(first.body["aoi"], aoi);
+    assert_eq!(first.body["context"]["timezone"], "Asia/Shanghai");
+    assert!(first.body.get("session_id").is_none());
+    assert!(first.body.get("message").is_none());
+    assert!(first.body.get("options").is_none());
+    assert!(first.body["requestId"]
+        .as_str()
+        .unwrap()
+        .starts_with("req_"));
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/chat",
+                json!({
+                    "message": "只看过境时间在上午的",
+                    "session_id": "sat-session-1"
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let calls = satellite.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].body["conversationId"], "sat-conv-1");
+    assert!(calls[1].body.get("agentId").is_none());
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            Request::builder()
+                .uri("/api/agents")
+                .body(Body::empty())
+                .unwrap(),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agents"][0]["bearerConfigured"], true);
+    assert_eq!(body["agents"][0]["upstreamAgent"], "satellite");
+    assert!(body["agents"][0]["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value == "satellite.chat"));
+}
+
+#[tokio::test]
+async fn a_satellite_step_can_feed_a_later_sdg_step_in_a_complex_task() {
+    let satellite = MockSatellite::new();
+    let sat_base = spawn_satellite(satellite.clone()).await;
+    let eval = MockAgent::new("EVAL");
+    let eval_base = spawn_agent(eval.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([
+                {
+                    "id": "sat-240",
+                    "kind": "satellite_external",
+                    "url": sat_base,
+                    "apiKeyEnv": "GH_SAT_TEST_APP_KEY",
+                    "bearerTokenEnv": "GH_SAT_TEST_SSO_TOKEN",
+                    "upstreamAgent": "satellite",
+                    "capabilities": ["satellite.chat"],
+                    "timeoutMs": 5000
+                },
+                node("eval-node", &eval_base, &["sdg.evaluate"])
+            ])
+            .to_string(),
+        )
+        .set("GH_SAT_TEST_APP_KEY", "sat-app-key-123")
+        .set("GH_SAT_TEST_SSO_TOKEN", "sat-sso-token-456")
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/agent/tasks",
+                json!({
+                    "goal": "Find satellite imagery and evaluate flood exposure",
+                    "request_id": "satellite-sdg-task-1",
+                    "session_id": "task-session-1",
+                    "steps": [
+                        {
+                            "id": "find",
+                            "capability": "satellite.chat",
+                            "request": {
+                                "message": "Find recent low-cloud Sentinel-2 imagery over the AOI",
+                                "context": { "bbox": [116.2, 39.8, 116.6, 40.1] }
+                            }
+                        },
+                        {
+                            "id": "evaluate",
+                            "capability": "sdg.evaluate",
+                            "depends_on": ["find"],
+                            "request": { "message": "Evaluate using: {{steps.find.answer}}" }
+                        }
+                    ]
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id = body["task"]["id"].as_str().unwrap().to_string();
+    let task = poll_task(&f.app, &cookie, &id).await;
+    assert_eq!(task["status"], "succeeded", "{task}");
+    assert_eq!(task["steps"][0]["node"], "sat-240");
+    assert_eq!(task["steps"][1]["node"], "eval-node");
+    assert_eq!(
+        task["steps"][1]["result"]["answer"],
+        "EVAL: Evaluate using: SAT: Find recent low-cloud Sentinel-2 imagery over the AOI"
+    );
+    assert_eq!(
+        task["result"]["cards"][0]["type"],
+        "satellite_recommendation"
+    );
+    assert_eq!(task["result"]["trace"][0]["name"], "search_images");
+    assert!(task["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value == "sat-240"));
+}

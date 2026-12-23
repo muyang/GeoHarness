@@ -782,6 +782,7 @@ fn is_builtin_node(id: &str) -> bool {
 fn merge_cards(store: &Shared, node_id: &str, cards: &[Value]) -> Result<usize, String> {
     let mut state = store.lock();
     let mut imported = 0usize;
+    let mut changed = false;
     for card in cards {
         let Some(id) = card.get("id").and_then(Value::as_str) else { continue };
         match state.cards.iter().position(|c| c.get("id").and_then(Value::as_str) == Some(id)) {
@@ -790,12 +791,22 @@ fn merge_cards(store: &Shared, node_id: &str, cards: &[Value]) -> Result<usize, 
             // the real semantics, so an existing seed card is never overwritten
             // by an import from those nodes.
             Some(_) if is_builtin_node(node_id) => continue,
-            Some(index) => state.cards[index] = card.clone(),
-            None => state.cards.push(card.clone()),
+            Some(index) => {
+                if state.cards[index] != *card {
+                    state.cards[index] = card.clone();
+                    changed = true;
+                }
+            }
+            None => {
+                state.cards.push(card.clone());
+                changed = true;
+            }
         }
         imported += 1;
     }
-    store.save(&state).map_err(|e| e.to_string())?;
+    if changed {
+        store.save(&state).map_err(|e| e.to_string())?;
+    }
     Ok(imported)
 }
 
@@ -847,6 +858,7 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
         }
         let mut state = store.lock();
         let mut imported = 0usize;
+        let mut changed = false;
         let mut rejected: Vec<String> = Vec::new();
         for raw in &cards {
             if skip_built_in_skill(&node.id, raw) {
@@ -861,8 +873,16 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
                         .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
                     {
                         Some(_) if is_builtin_node(&node.id) => continue,
-                        Some(index) => state.cards[index] = card,
-                        None => state.cards.push(card),
+                        Some(index) => {
+                            if state.cards[index] != card {
+                                state.cards[index] = card;
+                                changed = true;
+                            }
+                        }
+                        None => {
+                            state.cards.push(card);
+                            changed = true;
+                        }
                     }
                     imported += 1;
                 }
@@ -886,7 +906,9 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
             })
             .cloned()
             .collect();
-        store.save(&state).map_err(|e| e.to_string())?;
+        if changed {
+            store.save(&state).map_err(|e| e.to_string())?;
+        }
         write_cached_cards(&node.id, &cached);
         return Ok(serde_json::json!({ "node": node.id, "imported": imported, "rejected": rejected, "via": "geo.describe" }));
     }
@@ -903,6 +925,7 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
         .cloned()
         .unwrap_or_default();
     let mut imported = 0usize;
+    let mut changed = false;
     let mut rejected: Vec<String> = Vec::new();
 
     let mut state = store.lock();
@@ -943,8 +966,16 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
             .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
         {
             Some(_) if is_builtin_node(&node.id) => continue,
-            Some(index) => state.cards[index] = card,
-            None => state.cards.push(card),
+            Some(index) => {
+                if state.cards[index] != card {
+                    state.cards[index] = card;
+                    changed = true;
+                }
+            }
+            None => {
+                state.cards.push(card);
+                changed = true;
+            }
         }
         imported += 1;
     }
@@ -959,7 +990,9 @@ pub fn import_catalog_live(store: &Shared, node: &Node) -> Result<Value, String>
         })
         .cloned()
         .collect();
-    store.save(&state).map_err(|e| e.to_string())?;
+    if changed {
+        store.save(&state).map_err(|e| e.to_string())?;
+    }
     write_cached_cards(&node.id, &cached);
     Ok(serde_json::json!({
         "node": node.id,
@@ -995,6 +1028,48 @@ mod tests {
             "invocable": { "binding": { "protocol": "local", "uri": "local://x" } }
         });
         assert_eq!(skill_of(&card), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unchanged_catalogue_does_not_rewrite_the_state_file() {
+        use crate::store::SharedState;
+        use gh_store::State;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let card = serde_json::json!({
+            "id": "gc:agent/noop-import-test",
+            "type": "agent",
+            "name": "noop import test"
+        });
+        let mut state = State::fresh();
+        state.cards.push(card.clone());
+        let dir = std::env::temp_dir().join(format!(
+            "gh-noop-import-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.json");
+        state.save(&path).unwrap();
+        let shared: Shared = Arc::new(SharedState::new(state, &path));
+
+        // A save would need to create its temporary file in this directory.
+        // The unchanged catalogue must not reach that write path at all.
+        let mut permissions = std::fs::metadata(&dir).unwrap().permissions();
+        permissions.set_mode(0o555);
+        std::fs::set_permissions(&dir, permissions).unwrap();
+        let result = merge_cards(&shared, "test-peer", &[card]);
+        let mut permissions = std::fs::metadata(&dir).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&dir, permissions).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(result.unwrap(), 1);
     }
 
     #[test]
@@ -1072,4 +1147,3 @@ mod tests {
         std::env::remove_var("GH_NODE_KEY_GGPG");
     }
 }
-

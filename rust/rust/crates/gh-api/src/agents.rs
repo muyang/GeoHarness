@@ -74,6 +74,15 @@ pub struct AgentNode {
     pub api_key_env: Option<String>,
     pub api_key: Option<String>,
     pub header: String,
+    /// Optional `Authorization: Bearer <token>` source for platforms that need
+    /// both an app key and a short-lived SSO business token (for example the
+    /// 240 satellite agent's external API). The file form lets an operator
+    /// refresh a short-lived token without restarting the server.
+    pub bearer_token_env: Option<String>,
+    pub bearer_token_file: Option<String>,
+    /// Default upstream agent identifier for adapters that support several
+    /// agents (240 uses `satellite` and `enso`).
+    pub upstream_agent: Option<String>,
     pub timeout: Duration,
     pub max_concurrency: usize,
     pub enabled: bool,
@@ -103,6 +112,12 @@ struct RawAgentNode {
     api_key: Option<String>,
     #[serde(default)]
     header: Option<String>,
+    #[serde(default, alias = "bearerTokenEnv")]
+    bearer_token_env: Option<String>,
+    #[serde(default, alias = "bearerTokenFile")]
+    bearer_token_file: Option<String>,
+    #[serde(default, alias = "upstreamAgent")]
+    upstream_agent: Option<String>,
     #[serde(default, alias = "timeoutMs")]
     timeout_ms: Option<u64>,
     #[serde(default, alias = "maxConcurrency")]
@@ -134,6 +149,32 @@ impl AgentNode {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
+    }
+
+    pub fn is_satellite(&self) -> bool {
+        self.kind == "satellite_external"
+    }
+
+    /// Resolve the SSO bearer token for adapters that need one. A token file is
+    /// read on each call so a rotating-token helper can replace it without a
+    /// restart; an environment variable wins when both are configured.
+    pub fn bearer_token(&self) -> Option<String> {
+        if let Some(variable) = &self.bearer_token_env {
+            if let Ok(value) = std::env::var(variable) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
+            }
+        }
+        let path = self.bearer_token_file.as_deref()?.trim();
+        if path.is_empty() {
+            return None;
+        }
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
     }
 
     pub fn chat_url(&self) -> String {
@@ -248,6 +289,8 @@ fn normalize_capabilities(mut capabilities: Vec<String>, kind: &str) -> Vec<Stri
                 .iter()
                 .map(|value| (*value).to_string())
                 .collect();
+        } else if kind == "satellite_external" {
+            capabilities = vec!["agent.chat".into(), "satellite.chat".into()];
         } else {
             capabilities.push("agent.chat".into());
         }
@@ -284,15 +327,36 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
             raw.id
         ));
     }
-    let kind = raw.kind.unwrap_or_else(|| "http_agent".to_string());
-    let chat_path = raw
-        .chat_path
-        .unwrap_or_else(|| "/api/integrations/agent/chat".into());
-    let health_path = raw.health_path.unwrap_or_else(|| "/healthz".into());
+    let kind = match raw.kind.as_deref().map(str::trim).unwrap_or("") {
+        "" => "http_agent".to_string(),
+        "satellite" | "satellite_external" => "satellite_external".to_string(),
+        other => other.to_string(),
+    };
+    let satellite = kind == "satellite_external";
+    let chat_path = raw.chat_path.unwrap_or_else(|| {
+        if satellite {
+            "/api/v1/agent/external/chat".into()
+        } else {
+            "/api/integrations/agent/chat".into()
+        }
+    });
+    let health_path = raw.health_path.unwrap_or_else(|| {
+        if satellite {
+            "/api/v1/agent/external/openapi.json".into()
+        } else {
+            "/healthz".into()
+        }
+    });
     let base_url = normalize_base(&raw.url, &chat_path);
     let header = raw
         .header
-        .unwrap_or_else(|| NODE_KEY_HEADER.to_string())
+        .unwrap_or_else(|| {
+            if satellite {
+                "x-external-app-key".to_string()
+            } else {
+                NODE_KEY_HEADER.to_string()
+            }
+        })
         .trim()
         .to_ascii_lowercase();
     if header.is_empty() {
@@ -309,6 +373,9 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
         api_key_env: raw.api_key_env,
         api_key: raw.api_key,
         header,
+        bearer_token_env: raw.bearer_token_env,
+        bearer_token_file: raw.bearer_token_file,
+        upstream_agent: raw.upstream_agent,
         timeout: Duration::from_millis(raw.timeout_ms.unwrap_or(DEFAULT_NODE_TIMEOUT_MS).max(100)),
         max_concurrency: raw.max_concurrency.unwrap_or(4).max(1),
         enabled: raw.enabled.unwrap_or(true),
@@ -367,6 +434,9 @@ pub(crate) fn load_nodes() -> Result<Vec<AgentNode>, String> {
                 api_key_env: Some("GH_SDG_GATEWAY_KEY".into()),
                 api_key: None,
                 header: None,
+                bearer_token_env: None,
+                bearer_token_file: None,
+                upstream_agent: None,
                 timeout_ms: None,
                 max_concurrency: None,
                 enabled: Some(true),
@@ -699,6 +769,352 @@ pub(crate) async fn wait_for_cancel(receiver: &mut tokio::sync::watch::Receiver<
     }
 }
 
+/// Map GeoHarness session keys to 240 conversations. The 240 service keeps
+/// multi-turn state under its own opaque conversation ids; GeoHarness callers
+/// keep using their ordinary (already user-namespaced) session ids. The map is
+/// deliberately process-local: a restart starts a new 240 conversation, which
+/// is safer than persisting an externally-owned identifier in the state file.
+static SATELLITE_CONVERSATIONS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn satellite_conversations() -> &'static Mutex<HashMap<String, String>> {
+    SATELLITE_CONVERSATIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn satellite_conversation_key(node_id: &str, session_id: &str) -> String {
+    format!("{node_id}\u{0}{session_id}")
+}
+
+fn satellite_conversation_for(node_id: &str, session_id: &str) -> Option<String> {
+    satellite_conversations().lock().ok().and_then(|map| {
+        map.get(&satellite_conversation_key(node_id, session_id))
+            .cloned()
+    })
+}
+
+fn remember_satellite_conversation(node_id: &str, session_id: &str, conversation: &str) {
+    if let Ok(mut map) = satellite_conversations().lock() {
+        if map.len() >= 8192 {
+            map.clear();
+        }
+        map.insert(
+            satellite_conversation_key(node_id, session_id),
+            conversation.to_string(),
+        );
+    }
+}
+
+fn satellite_requested_conversation(body: &Value) -> Option<String> {
+    body.get("conversation_id")
+        .or_else(|| body.get("conversationId"))
+        .or_else(|| {
+            body.get("context")
+                .and_then(Value::as_object)
+                .and_then(|context| {
+                    context
+                        .get("conversationId")
+                        .or_else(|| context.get("conversation_id"))
+                })
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn satellite_locale(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh_cn" => Some("zh-CN"),
+        "en" | "en-us" | "en_us" => Some("en"),
+        "es" => Some("es"),
+        _ => None,
+    }
+}
+
+fn satellite_request_id(value: &str) -> Option<&str> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+    {
+        return None;
+    }
+    Some(value)
+}
+
+/// Translate the generic agent request into the 240 external API's narrow,
+/// `additionalProperties: false` contract. Free-form upstream fields belong
+/// under `context`; our routing fields (`options`, `agent`, ...) must not leak.
+fn satellite_request(
+    node: &AgentNode,
+    body: &Value,
+    conversation: Option<&str>,
+) -> Result<Value, String> {
+    let content = body
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "message is required".to_string())?;
+    let context = body.get("context").and_then(Value::as_object).cloned();
+    let pick = |keys: &[&str]| -> Option<String> {
+        context.as_ref().and_then(|context| {
+            keys.iter()
+                .find_map(|key| context.get(*key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let options = body.get("options").and_then(Value::as_object);
+    let option = |keys: &[&str]| -> Option<String> {
+        options.and_then(|options| {
+            keys.iter()
+                .find_map(|key| options.get(*key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+    };
+    let mut request = Map::new();
+    request.insert("content".into(), Value::String(content.to_string()));
+    if let Some(conversation) = conversation.filter(|value| !value.is_empty()) {
+        request.insert(
+            "conversationId".into(),
+            Value::String(conversation.to_string()),
+        );
+    } else if let Some(agent_id) =
+        pick(&["agentId", "agent_id"]).or_else(|| node.upstream_agent.clone())
+    {
+        request.insert("agentId".into(), Value::String(agent_id));
+    }
+    if let Some(request_id) = body
+        .get("request_id")
+        .and_then(Value::as_str)
+        .and_then(satellite_request_id)
+    {
+        request.insert("requestId".into(), Value::String(request_id.to_string()));
+    }
+    if let Some(model) = pick(&["modelName", "model"]).or_else(|| option(&["modelName", "model"])) {
+        request.insert("modelName".into(), Value::String(model));
+    }
+    if let Some(locale) = pick(&["locale"])
+        .or_else(|| body.get("lang").and_then(Value::as_str).map(str::to_string))
+        .and_then(|value| satellite_locale(&value))
+    {
+        request.insert("locale".into(), Value::String(locale.to_string()));
+    }
+    let aoi = context
+        .as_ref()
+        .and_then(|value| value.get("aoi"))
+        .or_else(|| body.get("aoi"))
+        .filter(|value| value.is_object())
+        .cloned();
+    if let Some(aoi) = aoi {
+        request.insert("aoi".into(), aoi);
+    }
+    let bbox = context
+        .as_ref()
+        .and_then(|value| value.get("bbox"))
+        .or_else(|| body.get("bbox"))
+        .filter(|value| value.is_array())
+        .cloned();
+    if let Some(bbox) = bbox {
+        request.insert("bbox".into(), bbox);
+    }
+    if let Some(mut extra) = context {
+        for key in [
+            "agentId",
+            "agent_id",
+            "modelName",
+            "model",
+            "locale",
+            "aoi",
+            "bbox",
+            "conversationId",
+            "conversation_id",
+        ] {
+            extra.remove(key);
+        }
+        if !extra.is_empty() {
+            request.insert("context".into(), Value::Object(extra));
+        }
+    }
+    Ok(Value::Object(request))
+}
+
+fn satellite_error_from_detail(detail: &Value) -> (String, String) {
+    if let Some(object) = detail.as_object() {
+        let code = object
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("UPSTREAM_UNAVAILABLE")
+            .to_string();
+        let message = object
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| object.get("msg").and_then(Value::as_str))
+            .unwrap_or("the satellite agent refused the request")
+            .to_string();
+        return (code, message);
+    }
+    if let Some(items) = detail.as_array() {
+        let message = items
+            .iter()
+            .map(|item| {
+                item.get("msg")
+                    .or_else(|| item.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("invalid request")
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return ("UPSTREAM_INVALID_REQUEST".into(), message);
+    }
+    (
+        "UPSTREAM_UNAVAILABLE".into(),
+        "the satellite agent returned an error".into(),
+    )
+}
+
+fn satellite_response(
+    node: &AgentNode,
+    upstream: Value,
+    input_session: Option<&str>,
+    request_id: Option<&str>,
+    requested_conversation: Option<&str>,
+) -> Value {
+    if let Some(detail) = upstream.get("detail") {
+        let (code, message) = satellite_error_from_detail(detail);
+        if let (Some(session), Some(conversation)) = (
+            input_session,
+            upstream.get("conversationId").and_then(Value::as_str),
+        ) {
+            remember_satellite_conversation(&node.id, session, conversation);
+        }
+        return json!({
+            "ok": false,
+            "error": { "code": code, "message": message },
+        });
+    }
+
+    let conversation = upstream
+        .get("conversationId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    if let (Some(session), Some(conversation)) = (input_session, conversation.as_deref()) {
+        remember_satellite_conversation(&node.id, session, conversation);
+    }
+    if conversation.is_none() {
+        if let (Some(session), Some(conversation)) = (input_session, requested_conversation) {
+            remember_satellite_conversation(&node.id, session, conversation);
+        }
+    }
+
+    let status = upstream.get("status").and_then(Value::as_str).unwrap_or(
+        if upstream.get("answer").is_some() {
+            "success"
+        } else {
+            "error"
+        },
+    );
+    let interrupted = upstream
+        .get("interrupted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ok = matches!(status, "success" | "interrupted");
+    let answer = upstream
+        .get("answer")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let recommendation = upstream
+        .get("recommendation")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let passes = upstream.get("passes").cloned().unwrap_or_else(|| json!([]));
+    let tool_calls = upstream
+        .get("toolCalls")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    let mut cards = Vec::new();
+    if !recommendation.is_null() {
+        cards.push(json!({
+            "type": "satellite_recommendation",
+            "title": "Satellite image recommendations",
+            "data": recommendation,
+        }));
+    }
+    if passes
+        .as_array()
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+    {
+        cards.push(json!({
+            "type": "satellite_passes",
+            "title": "Satellite pass analyses",
+            "items": passes,
+        }));
+    }
+
+    let mut result = json!({
+        "ok": ok,
+        "answer": answer,
+        "answer_format": "markdown",
+        "intent": "satellite",
+        "route": "satellite",
+        "status": status,
+        "runtime": upstream.get("runtime").cloned().unwrap_or(Value::Null),
+        "request_id": upstream
+            .get("requestId")
+            .and_then(Value::as_str)
+            .or(request_id)
+            .map(str::to_string),
+        "session_id": input_session.map(str::to_string),
+        "conversation_id": conversation,
+        "conversationId": conversation,
+        "interrupted": interrupted,
+        "humanInput": upstream.get("humanInput").cloned().unwrap_or(Value::Null),
+        "recommendation": upstream.get("recommendation").cloned().unwrap_or(Value::Null),
+        "passes": passes,
+        "toolCalls": tool_calls,
+        "trace": tool_calls,
+        "cards": cards,
+        "actions": [],
+        "references": [],
+    });
+    if !ok {
+        let (code, message) = if status == "timeout" {
+            (
+                "AGENT_TIMEOUT",
+                if answer.is_empty() {
+                    "the satellite agent timed out".to_string()
+                } else {
+                    answer.clone()
+                },
+            )
+        } else {
+            (
+                "UPSTREAM_UNAVAILABLE",
+                if answer.is_empty() {
+                    format!("the satellite agent returned status {status}")
+                } else {
+                    answer.clone()
+                },
+            )
+        };
+        if let Some(object) = result.as_object_mut() {
+            object.insert("error".into(), json!({ "code": code, "message": message }));
+        }
+    }
+    result
+}
+
 async fn call_node(
     node: &AgentNode,
     body: &Value,
@@ -706,14 +1122,73 @@ async fn call_node(
     mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> CallOutcome {
     let started = Instant::now();
+    let satellite = node.is_satellite();
+    let input_session = body
+        .get("session_id")
+        .or_else(|| body.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let input_request_id = body
+        .get("request_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let satellite_conversation = if satellite {
+        satellite_requested_conversation(body).or_else(|| {
+            input_session
+                .as_deref()
+                .and_then(|session| satellite_conversation_for(&node.id, session))
+        })
+    } else {
+        None
+    };
+    let api_key = node.api_key();
+    let bearer = if satellite { node.bearer_token() } else { None };
+    if satellite && api_key.is_none() {
+        return failure_outcome(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UPSTREAM_UNAVAILABLE",
+            format!(
+                "agent node {} has no external app key; set apiKeyEnv or apiKey",
+                node.id
+            ),
+            false,
+        )
+        .with_node(node);
+    }
+    if satellite && bearer.is_none() {
+        return failure_outcome(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UPSTREAM_UNAVAILABLE",
+            format!(
+                "agent node {} has no SSO bearer token; set bearerTokenEnv or bearerTokenFile",
+                node.id
+            ),
+            false,
+        )
+        .with_node(node);
+    }
+    let upstream_body = if satellite {
+        match satellite_request(node, body, satellite_conversation.as_deref()) {
+            Ok(body) => body,
+            Err(message) => {
+                return failure_outcome(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message, false)
+                    .with_node(node)
+            }
+        }
+    } else {
+        body.clone()
+    };
     let mut request = client()
         .post(node.chat_url())
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .timeout(timeout)
-        .body(body.to_string());
-    if let Some(key) = node.api_key() {
+        .body(upstream_body.to_string());
+    if let Some(key) = api_key {
         request = request.header(&node.header, key);
+    }
+    if let Some(token) = bearer {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
     let send = request.send();
     let response = if let Some(receiver) = cancel.as_mut() {
@@ -757,7 +1232,7 @@ async fn call_node(
         }
     };
     let latency = started.elapsed().as_millis() as u64;
-    let status = response.status();
+    let mut status = response.status();
     if let Some(length) = response.content_length() {
         if length > MAX_RESPONSE_BYTES as u64 {
             let message = format!(
@@ -802,7 +1277,7 @@ async fn call_node(
         )
         .with_node(node);
     }
-    let body: Value = match serde_json::from_slice(&bytes) {
+    let upstream: Value = match serde_json::from_slice(&bytes) {
         Ok(body) => body,
         Err(error) => {
             let message = format!("agent node {} returned non-JSON: {error}", node.id);
@@ -815,6 +1290,32 @@ async fn call_node(
             )
             .with_node(node);
         }
+    };
+    if !upstream.is_object() {
+        let message = format!("agent node {} returned a non-object JSON response", node.id);
+        update_health(&node.id, false, latency, Some(message.clone()));
+        return failure_outcome(
+            StatusCode::BAD_GATEWAY,
+            "UPSTREAM_UNAVAILABLE",
+            message,
+            false,
+        )
+        .with_node(node);
+    }
+    let body = if satellite {
+        let body = satellite_response(
+            node,
+            upstream,
+            input_session.as_deref(),
+            input_request_id.as_deref(),
+            satellite_conversation.as_deref(),
+        );
+        if status.is_success() && body.get("ok").and_then(Value::as_bool) == Some(false) {
+            status = StatusCode::BAD_GATEWAY;
+        }
+        body
+    } else {
+        upstream
     };
     if !body.is_object() {
         let message = format!("agent node {} returned a non-object JSON response", node.id);
@@ -1067,6 +1568,11 @@ async fn probe_node(node: &AgentNode) -> NodeHealth {
     if let Some(key) = node.api_key() {
         request = request.header(&node.header, key);
     }
+    if node.is_satellite() {
+        if let Some(token) = node.bearer_token() {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+    }
     let result = match request.send().await {
         Ok(response) => {
             let status = response.status();
@@ -1118,6 +1624,8 @@ fn node_view(node: &AgentNode, health: Option<NodeHealth>) -> Value {
         "timeoutMs": node.timeout.as_millis() as u64,
         "maxConcurrency": node.max_concurrency,
         "keyConfigured": node.api_key().is_some(),
+        "bearerConfigured": node.bearer_token().is_some(),
+        "upstreamAgent": node.upstream_agent,
         "health": health.map(|health| json!({
             "ok": health.ok,
             "latencyMs": health.latency_ms,
@@ -1262,7 +1770,7 @@ async fn chat_call(
                 "error".into(),
                 json!({
                     "code": "UPSTREAM_UNAVAILABLE",
-                    "message": "the agent node rejected GeoHarness's service credential; check its API key",
+                    "message": "the agent node rejected GeoHarness's upstream credential; check its API key or SSO token",
                 }),
             );
         }
