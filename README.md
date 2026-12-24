@@ -32,7 +32,12 @@ deployment plan, and startup-import/health responsiveness fixes; see
 A further update makes both agent integrations editable from **Settings → Network** with
 admin-only configuration and write-only credential storage; see
 [`rust/docs/evidence/2026-12-23-agent-settings-ui.md`](rust/docs/evidence/2026-12-23-agent-settings-ui.md).
-The Rust workspace suite is **401 passing** as of 2026-12-23.
+The latest Rust update (2026-12-24) replaces the SDG sidecar dependency with a native
+`sdg_239` direct integration using `X-API-Key` + a 138 SSO bearer token, adds SSO138 token
+acquisition to Settings, and mirrors 22 Agent/workbench capabilities under `/api/sdg/*`;
+see [`rust/docs/agents/SDG_239_DIRECT_INTEGRATION.md`](rust/docs/agents/SDG_239_DIRECT_INTEGRATION.md)
+and [`rust/docs/evidence/2026-12-24-sdg-direct-integration.md`](rust/docs/evidence/2026-12-24-sdg-direct-integration.md).
+The Rust workspace suite is **406 passing** as of 2026-12-24.
 
 ## 仓库结构
 
@@ -53,7 +58,12 @@ Python GeoNodes 和 TypeScript 参考服务端也在该目录内。各版本的�
 [`rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md`](rust/docs/evidence/2026-12-23-startup-and-satellite-adapter.md)。
 另一次更新在 **Settings → Network** 增加了两个接入的编辑卡片（管理员配置、密钥只写不读、
 配置文件外置）；见 [`rust/docs/evidence/2026-12-23-agent-settings-ui.md`](rust/docs/evidence/2026-12-23-agent-settings-ui.md)。
-Rust 工作区当前 **401 项测试通过**。
+最新一次 Rust 更新（2026-12-24）用原生 `sdg_239` 直连取代 SDG sidecar：使用
+`X-API-Key` + 138 SSO Bearer Token，并增加设置页 SSO138 Token 获取和 `/api/sdg/*`
+22 项 Agent/工作台能力镜像；见
+[`rust/docs/agents/SDG_239_DIRECT_INTEGRATION.md`](rust/docs/agents/SDG_239_DIRECT_INTEGRATION.md)
+和 [`rust/docs/evidence/2026-12-24-sdg-direct-integration.md`](rust/docs/evidence/2026-12-24-sdg-direct-integration.md)。
+Rust 工作区当前 **406 项测试通过**。
 
 ## Provenance
 
@@ -73,7 +83,8 @@ their original commits; those historical branches still use the old flat Python 
 The Rust line was updated on 2026-12-23 from source commit `c732435` (the 239 Geo-SDG agent
 gateway and multi-agent task integration), then `f3ed9ce` (startup import performance,
 239 deployment plan, and the 240 satellite Agent Adapter), and then `10fa1ec` (the Settings →
-Network cards for both agent integrations); the original import was `27e6448`.
+Network cards for both agent integrations), and then `41b4221` (native 239 SSO direct
+integration and the `/api/sdg/*` capability mirror); the original import was `27e6448`.
 
 ## License
 
