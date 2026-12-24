@@ -852,6 +852,23 @@ article.gcard { cursor: pointer; }
 .ans-next .chip { height: auto; min-height: 28px; padding: 4px 11px; text-align: left; line-height: 1.35; }
 .ans-members summary { cursor: pointer; }
 .ans-members-list { margin-top: 4px; line-height: 1.55; color: var(--text-2); max-height: 220px; overflow: auto; }
+.agent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.agent-unavailable { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.agent-card-block { display: grid; gap: 4px; margin-top: 2px; }
+.agent-results-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.agent-result-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 320px; overflow: auto; }
+.agent-result { display: flex; gap: 8px; align-items: flex-start; padding: 6px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); }
+.agent-result > a { flex: 0 0 auto; }
+.agent-result img { width: 88px; height: 64px; object-fit: cover; display: block; border-radius: 5px; background: var(--surface-3); }
+.agent-result-body { min-width: 0; display: grid; gap: 3px; }
+.agent-result-title { font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.agent-result-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.agent-result-link { font-size: 11px; }
+.agent-table-wrap { overflow: auto; max-height: 320px; border: 1px solid var(--border); border-radius: var(--r); }
+.agent-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.agent-table th, .agent-table td { padding: 4px 7px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; vertical-align: top; }
+.agent-table th { background: var(--surface-2); font-weight: 600; position: sticky; top: 0; z-index: 1; }
+.agent-table tr:last-child td { border-bottom: 0; }
 
 /* ── Knowledge graph (GeoKG explorer) and knowledge notes in chat ─────────────────────────── */
 .kgpage { display: flex; flex-direction: column; gap: 12px; height: calc(100vh - var(--top) - 40px); min-height: 520px; }

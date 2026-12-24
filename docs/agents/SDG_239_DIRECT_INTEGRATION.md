@@ -27,6 +27,11 @@
 5. 239 浏览器工作台的富交互图表、Explore 会话、工作流卡仍由 239 前端组装；
    GeoHarness 暴露的是其底层数据和图表 option，不冒充重建整套 239 工作台 UI。
 
+工作台 chatbox 的能力节点路由见
+[`WORKBENCH_CAPABILITY_ROUTING.md`](WORKBENCH_CAPABILITY_ROUTING.md)：明确输入
+“墨西哥2024年SDG3得分多少？”这类 SDG 评价请求时，会在 `/api/tasks/parse` 的
+本地解析之前调用已配置的 239 能力节点。
+
 ## 1. 认证与配置
 
 ### 1.1 凭据

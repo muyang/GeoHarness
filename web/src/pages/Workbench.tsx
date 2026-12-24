@@ -7,7 +7,7 @@ import type { Run, TaskSpec } from '../../../shared/schema/index.ts';
 import { blockingGaps } from '../../../shared/schema/taskspec.ts';
 import { useI18n } from '../i18n/index.ts';
 import { api } from '../lib/api.ts';
-import { getApp, update, useApp, type AnswerView, type Compare, type DiagAction, type DiagView, type JobView, type PlanResult, type SubTask } from '../lib/store.ts';
+import { getApp, update, useApp, type AnswerView, type ChatMsg, type Compare, type DiagAction, type DiagView, type JobView, type PlanResult, type SubTask } from '../lib/store.ts';
 import { useSession } from '../lib/session.ts';
 import { setAsset } from '../lib/favorites.ts';
 import { newSession, useSessionSync, useSessions } from '../lib/sessions.ts';
@@ -32,6 +32,17 @@ import { ReportDetails, ReportNodeBody, type ReportView } from './workbench/Repo
 import { JobBadge, JobProgress, moveDecision, MovePrompt, NewTaskPrompt, ResultSwitch, RunsRail, StoppedJob, WorkGuide, type MoveCheck, type MoveNeed, type SessionResult } from './workbench/Runs.tsx';
 import { SessionsRail } from './workbench/Sessions.tsx';
 import { type GoalChoice, ReadAs, SubTasks, TaskCard, TaskChips, TaskDetails, TaskNodeBody, describeChange } from './workbench/Task.tsx';
+
+/** The external capability node that answered the turn immediately before this one, if any. */
+function activeAgent(chat: ChatMsg[]): { id: string; capability?: string; conversationId?: string } | undefined {
+  for (let i = chat.length - 1; i >= 0; i -= 1) {
+    const message = chat[i];
+    if (message.role === 'user') return undefined;
+    const agent = message.answer?.agent;
+    if (agent) return { id: agent.id, capability: agent.capability, conversationId: agent.conversationId };
+  }
+  return undefined;
+}
 
 export function Workbench() {
   const { t, lang, pick } = useI18n();
@@ -116,9 +127,12 @@ export function Workbench() {
       // The conversation so far, the task it reached and the last result go with every message: a follow-up is read
       // in context ("那亚洲呢？", "这些国家的人口呢"), by the model when one is configured, else by the rules.
       const history = chat.slice(-12).map((m) => ({ role: m.role === 'user' ? 'user' : 'agent', text: m.text }));
+      // If the previous answer came from an external capability node (239 / 240), the server can continue that
+      // conversation for a follow-up instead of sending the message to the local planner.
+      const lastAgent = activeAgent(chat);
       // A box drawn on the map before the question is its area (used once).
       const map = drawn ? { bbox: drawn, selection: t('wb.drawnBox') } : undefined;
-      const r = await api<{ task?: TaskSpec; answer?: AnswerView; followUp?: boolean; supplemented?: boolean; view?: 'selection'; unclear?: boolean; question?: string; parts?: TaskSpec[]; llmError?: { provider: string; status?: number; message: string } }>('/tasks/parse', { utterance, lang, prev: prev ?? undefined, history, lastRunId: lastRun?.id, assets: getApp().assets ?? [], map, sessionId: session?.id });
+      const r = await api<{ task?: TaskSpec; answer?: AnswerView; followUp?: boolean; supplemented?: boolean; view?: 'selection'; unclear?: boolean; question?: string; parts?: TaskSpec[]; llmError?: { provider: string; status?: number; message: string } }>('/tasks/parse', { utterance, lang, prev: prev ?? undefined, history, lastRunId: lastRun?.id, assets: getApp().assets ?? [], map, sessionId: session?.id, lastAgent });
       // The model failed while reading the message (the rules read it instead): say why and what to fix, once per failure.
       if (r.llmError) {
         const sig = `${r.llmError.provider}|${r.llmError.status ?? ''}`;

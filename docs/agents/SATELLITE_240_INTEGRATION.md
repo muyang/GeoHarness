@@ -12,6 +12,11 @@ OpenAPI：<http://192.168.100.240:5173/api/v1/agent/external/openapi.json>
 - `X-External-App-Key`：240 分配给外部调用方的应用密钥；
 - `Authorization: Bearer <SSO business token>`：统一认证中心颁发的当前用户业务 Token。
 
+工作台 chatbox 的能力节点路由见
+[`WORKBENCH_CAPABILITY_ROUTING.md`](WORKBENCH_CAPABILITY_ROUTING.md)：明确输入
+“查询2026年7月15日的高分卫星影像”这类请求时，会在 `/api/tasks/parse` 的本地解析
+之前调用已配置的 240 能力节点，并投影影像检索结果到对话。
+
 因此本次选择 **Adapter**，而不是再部署一层 sidecar：
 
 - Rust GeoHarness 的 Agent 节点新增 `kind: "satellite_external"`；

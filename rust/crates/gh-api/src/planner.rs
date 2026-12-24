@@ -829,7 +829,7 @@ fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
-fn study_area(store: &Shared) -> (String, String, [f64; 4]) {
+pub(crate) fn study_area(store: &Shared) -> (String, String, [f64; 4]) {
     let state = store.lock();
     let area = state.extra.get("studyArea").cloned().unwrap_or(Value::Null);
     drop(state);

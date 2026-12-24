@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod agents;
 pub mod agent_tasks;
+mod chatbox_agents;
 pub mod sdg;
 pub mod cards;
 pub mod acquire;
@@ -1027,6 +1028,20 @@ async fn parse_task(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let user = caller(&store, &headers)?;
+    // The Workbench chatbox asks external capability nodes (239 / 240) before
+    // the local interpreter gets the message. A recognised capability with no
+    // usable node becomes a conversational configuration notice; everything
+    // else stays with the existing planner and answer paths.
+    let principal = agents::Principal {
+        owner: format!("user:{}", user.id),
+        actor: user.id.clone(),
+        name: Some(user.name.clone()),
+        is_service: false,
+        is_admin: user.role == gh_core::Role::Admin,
+    };
+    if let Some(answer) = chatbox_agents::route(&store, &principal, &body).await {
+        return Ok(Json(json!({ "answer": answer })));
+    }
     let utterance = body
         .get("utterance")
         .and_then(Value::as_str)

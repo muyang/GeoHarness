@@ -1462,3 +1462,258 @@ async fn settings_override_an_environment_agent_without_losing_its_credentials()
     assert_eq!(body["apiKeyConfigured"], true);
     assert_eq!(body["bearerTokenConfigured"], true);
 }
+
+#[tokio::test]
+async fn workbench_chatbox_routes_satellite_search_to_240_and_keeps_its_conversation() {
+    let satellite = MockSatellite::new();
+    let base = spawn_satellite(satellite.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([{
+                "id": "sat-240",
+                "name": "Satellite 240",
+                "kind": "satellite_external",
+                "url": base,
+                "apiKeyEnv": "GH_SAT_CHAT_APP_KEY",
+                "bearerTokenEnv": "GH_SAT_CHAT_SSO_TOKEN",
+                "upstreamAgent": "satellite",
+                "capabilities": ["satellite.chat"],
+                "timeoutMs": 5000
+            }])
+            .to_string(),
+        )
+        .set("GH_SAT_CHAT_APP_KEY", "sat-chat-app-key")
+        .set("GH_SAT_CHAT_SSO_TOKEN", "sat-chat-sso-token")
+        .set("GH_PEERS", "")
+        .clear("GH_SDG_GATEWAY_URL")
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/tasks/parse",
+                json!({
+                    "utterance": "查询2026年7月15日的高分卫星影像",
+                    "lang": "zh",
+                    "history": []
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "{body}");
+    assert_eq!(body["answer"]["by"], "agent", "{body}");
+    assert_eq!(body["answer"]["agent"]["id"], "sat-240", "{body}");
+    assert_eq!(
+        body["answer"]["agent"]["capability"], "satellite.chat",
+        "{body}"
+    );
+    assert_eq!(
+        body["answer"]["text"], "SAT: 查询2026年7月15日的高分卫星影像",
+        "{body}"
+    );
+    assert_eq!(
+        body["answer"]["agent"]["cards"][0]["type"], "satellite_recommendation",
+        "{body}"
+    );
+    assert_eq!(
+        body["answer"]["agent"]["cards"][0]["data"]["totalFeatures"], 1,
+        "{body}"
+    );
+    let conversation = body["answer"]["agent"]["conversationId"]
+        .as_str()
+        .expect("240 conversation id");
+    let first = &satellite.calls()[0];
+    assert_eq!(
+        first.body["content"], "查询2026年7月15日的高分卫星影像"
+    );
+    assert_eq!(
+        first.body["bbox"],
+        json!([114.2, 30.5, 114.4, 30.66]),
+        "{}",
+        first.body
+    );
+    assert_eq!(
+        first
+            .header
+            .get("x-external-app-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("sat-chat-app-key")
+    );
+    assert_eq!(
+        first
+            .header
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer sat-chat-sso-token")
+    );
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/tasks/parse",
+                json!({
+                    "utterance": "那2026年7月16日呢",
+                    "lang": "zh",
+                    "history": [
+                        { "role": "user", "text": "查询2026年7月15日的高分卫星影像" },
+                        {
+                            "role": "agent",
+                            "text": "SAT: 查询2026年7月15日的高分卫星影像"
+                        }
+                    ],
+                    "lastAgent": {
+                        "id": "sat-240",
+                        "capability": "satellite.chat",
+                        "conversationId": conversation
+                    }
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["by"], "agent", "{body}");
+    assert_eq!(body["answer"]["agent"]["id"], "sat-240", "{body}");
+    assert_eq!(
+        body["answer"]["agent"]["conversationId"], conversation,
+        "{body}"
+    );
+    let calls = satellite.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].body["content"], "那2026年7月16日呢");
+    assert_eq!(calls[1].body["conversationId"], conversation);
+    assert!(
+        calls[1].body.get("bbox").is_none(),
+        "a date-only follow-up must keep the existing AOI: {}",
+        calls[1].body
+    );
+}
+
+#[tokio::test]
+async fn workbench_chatbox_routes_sdg_evaluation_to_239() {
+    let agent = MockSdg239::new("CHAT239");
+    let base = spawn_sdg_239(agent.clone()).await;
+    let _env = EnvGuard::new()
+        .set(
+            "GH_AGENT_NODES",
+            &json!([{
+                "id": "sdg-239",
+                "name": "Geo-SDG 239",
+                "kind": "sdg_239",
+                "url": base,
+                "apiKeyEnv": "GH_SDG_CHAT_API_KEY",
+                "bearerTokenEnv": "GH_SDG_CHAT_SSO_TOKEN",
+                "capabilities": ["sdg.chat", "sdg.evaluate"],
+                "timeoutMs": 5000
+            }])
+            .to_string(),
+        )
+        .set("GH_SDG_CHAT_API_KEY", "sdg-chat-api-key")
+        .set("GH_SDG_CHAT_SSO_TOKEN", "sdg-chat-sso-token")
+        .set("GH_PEERS", "")
+        .clear("GH_SDG_GATEWAY_URL")
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/tasks/parse",
+                json!({
+                    "utterance": "墨西哥2024年SDG3得分多少？",
+                    "lang": "zh",
+                    "history": []
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answer"]["by"], "agent", "{body}");
+    assert_eq!(body["answer"]["agent"]["id"], "sdg-239", "{body}");
+    assert_eq!(
+        body["answer"]["agent"]["capability"], "sdg.evaluate",
+        "{body}"
+    );
+    assert!(body["answer"]["text"]
+        .as_str()
+        .unwrap_or("")
+        .contains("CHAT239"));
+    assert_eq!(
+        body["answer"]["agent"]["cards"][0]["type"], "table",
+        "{body}"
+    );
+    let calls = agent.calls_for("/api/agent/query");
+    assert_eq!(calls.len(), 1, "{body}");
+    assert_eq!(calls[0].body["question"], "墨西哥2024年SDG3得分多少？");
+    assert_eq!(
+        calls[0]
+            .header
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok()),
+        Some("sdg-chat-api-key")
+    );
+    assert_eq!(
+        calls[0]
+            .header
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("Bearer sdg-chat-sso-token")
+    );
+}
+
+#[tokio::test]
+async fn workbench_chatbox_explains_a_satellite_capability_missing_its_credentials() {
+    let _env = EnvGuard::new()
+        .clear("GH_AGENT_NODES")
+        .set("GH_SDG_GATEWAY_URL", "")
+        .set("GH_PEERS", "")
+        .clear("GH_AGENT_INTEGRATION_KEY");
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            post_json(
+                "/api/tasks/parse",
+                json!({
+                    "utterance": "查询2026年7月15日的高分卫星影像",
+                    "lang": "zh"
+                }),
+            ),
+            &cookie,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("task").is_none(), "{body}");
+    assert_eq!(
+        body["answer"]["agentUnavailable"]["family"], "satellite",
+        "{body}"
+    );
+    assert!(
+        body["answer"]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("240"),
+        "{body}"
+    );
+    assert!(
+        body["answer"]["agentUnavailable"]["missing"]
+            .as_array()
+            .expect("missing fields")
+            .iter()
+            .any(|value| value == "appKey"),
+        "{body}"
+    );
+}
