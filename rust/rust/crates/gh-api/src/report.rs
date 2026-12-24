@@ -353,6 +353,53 @@ fn movement_sections(store: &Shared, evidence: &[Value], zh: bool) -> (Vec<Value
     (flows, places, kept)
 }
 
+/// The published case a task is reproducing, when it names one. A report can
+/// be read without the Workbench, so the source stays with it: the story title,
+/// the recipe id and the baseline it is being compared with.
+fn case_provenance(store: &Shared, task: &Value, zh: bool) -> Option<Value> {
+    let case_id = task.get("caseId").and_then(Value::as_str)?;
+    if let Some(package) = crate::case_packages::find(case_id) {
+        let title = if zh {
+            package.manifest.get("title").and_then(Value::as_str)
+        } else {
+            package.manifest.pointer("/en/title").and_then(Value::as_str)
+        }
+        .or_else(|| package.manifest.get("title").and_then(Value::as_str))
+        .unwrap_or(&package.slug);
+        return Some(json!({
+            "kind": "package",
+            "id": package.slug,
+            "packageId": package.package_id(),
+            "title": title,
+            "schemaVersion": package.manifest.get("schema_version"),
+            "storyVersion": package.story_version(),
+            "trust": package.manifest.get("trust"),
+            "baseline": package.baseline.get("summary"),
+            "baselineAt": package.baseline.get("at"),
+        }));
+    }
+    let card = {
+        let state = store.lock();
+        state
+            .user_cards
+            .iter()
+            .find(|card| card.get("id").and_then(Value::as_str) == Some(case_id))
+            .cloned()
+    }?;
+    let name = card
+        .pointer(if zh { "/discoverable/name/zh-CN" } else { "/discoverable/name/en" })
+        .or_else(|| card.pointer("/discoverable/name/zh-CN"))
+        .or_else(|| card.pointer("/discoverable/name/en"))
+        .and_then(Value::as_str)
+        .unwrap_or(case_id);
+    Some(json!({
+        "kind": "workflow",
+        "id": case_id,
+        "title": name,
+        "runId": card.pointer("/extensions/case/runId"),
+    }))
+}
+
 pub fn report(store: &Shared, run: &Value, task: &Value, lang: &str) -> Value {
     let zh = lang.starts_with("zh");
     let evidence = run.get("evidence").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -514,6 +561,9 @@ pub fn report(store: &Shared, run: &Value, task: &Value, lang: &str) -> Value {
         },
         "flows": flows,
     });
+    if let Some(case) = case_provenance(store, task, zh) {
+        out["case"] = case;
+    }
     if !in_place.is_empty() {
         out["inPlace"] = Value::Array(in_place);
     }
@@ -712,6 +762,12 @@ pub fn markdown(report: &Value) -> String {
             if !start.is_empty() {
                 out.push_str(&format!("- 时段 / Period: {start} – {end}\n"));
             }
+        }
+    }
+    if let Some(case) = report.get("case") {
+        if let Some(title) = case.get("title").and_then(Value::as_str) {
+            let id = case.get("id").and_then(Value::as_str).unwrap_or("");
+            out.push_str(&format!("- 案例 / Case: {title} ({id})\n"));
         }
     }
     out.push_str("\n## 方法 / Method\n\n");

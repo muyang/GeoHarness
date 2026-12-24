@@ -1,0 +1,30 @@
+{
+ "schema_version": "3.1",
+ "recipe_id": "recipe://mogan/oge-tdt-building-seg@1.0.0",
+ "locked_at": "2026-12-16T19:19:03+08:00",
+ "sources": [
+  {
+   "id": "sample-image",
+   "card_ref": "mogan.case.oge-tdt-building-seg.sample",
+   "title": "示例影像（平台影像底图 18 级瓦片拼接）",
+   "provenance": "本平台影像底图服务的 18 级瓦片（约 0.6 m）拼接为 GeoTIFF（EPSG:3857，nodata 0），范围 [114.480286, 30.641457, 114.492645, 30.649727]，上传到 OGE 个人数据为 Personal:MyData:myData/mogan_build_20261216191903_22657.tif。",
+   "licence": "平台影像底图（内部演示用）"
+  },
+  {
+   "id": "baseline-geojson",
+   "card_ref": "mogan.case.oge-tdt-building-seg.baseline",
+   "title": "基线运行输出的图斑",
+   "provenance": "2026-12-16 OGE tdt_building_seg 作业 job-62c5eb77-cf23-4174-9800-f8cb8a51a45e 的 output_geojson（EPSG:3857）。",
+   "licence": "运行成果，归案例基线记录",
+   "snapshot": {
+    "files": [
+     {
+      "path": "evidence/result-3857.geojson",
+      "bytes": 590511,
+      "sha256": "f26d5d671c82b0f1fa4187927ab9fc717448840bcf68b49ffacc8cfa3868d72c"
+     }
+    ]
+   }
+  }
+ ]
+}

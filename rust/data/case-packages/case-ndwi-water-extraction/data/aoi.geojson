@@ -1,0 +1,1 @@
+{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"aoi_id": "baseline-aoi", "name": "基线研究范围"}, "geometry": {"type": "Polygon", "coordinates": [[[119.8468, 30.5074], [119.908, 30.5074], [119.908, 30.5505], [119.8468, 30.5505], [119.8468, 30.5074]]]}}]}

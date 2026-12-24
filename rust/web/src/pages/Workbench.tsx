@@ -85,7 +85,9 @@ export function Workbench() {
   /** The last model failure explained in the chat: the same one is not explained again on every message. */
   const modelWarned = useRef<string | null>(null);
   const kg = useKg();
-  const concept = (id?: string | null) => (id ? pick(kg.get(id)?.label).text || id : '—');
+  // A case package has no goal concept of its own: the recipe is the goal. Say
+  // that rather than showing the internal id "case" to the reader.
+  const concept = (id?: string | null) => (id === 'case' ? t('wb.caseGoal') : id ? pick(kg.get(id)?.label).text || id : '—');
   const [goals, setGoals] = useState<GoalChoice[]>([]);
   useEffect(() => { api<{ goals: GoalChoice[] }>('/goals').then((r) => setGoals(r.goals)).catch(() => {}); }, []);
   // Plans saved before the review existed, and plans edited on the canvas, get

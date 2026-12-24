@@ -1,0 +1,285 @@
+{
+ "schema_version": "3.1",
+ "id": "recipe://mogan/ndwi-water-extraction@1.0.0",
+ "version": "1.0.0",
+ "steps": [
+  {
+   "id": "n_data",
+   "skill": "Service.getCoverage",
+   "depends_on": [],
+   "inputs": {}
+  },
+  {
+   "id": "n_aoi",
+   "skill": "Geometry.Polygon",
+   "depends_on": [],
+   "inputs": {}
+  },
+  {
+   "id": "n_reproj",
+   "skill": "Geometry.reproject",
+   "depends_on": [
+    "n_aoi"
+   ],
+   "inputs": {}
+  },
+  {
+   "id": "n_clip",
+   "skill": "Coverage.clip",
+   "depends_on": [
+    "n_data",
+    "n_reproj"
+   ],
+   "inputs": {}
+  },
+  {
+   "id": "n_float",
+   "skill": "Coverage.toFloat",
+   "depends_on": [
+    "n_clip"
+   ],
+   "inputs": {}
+  },
+  {
+   "id": "n_ndwi",
+   "skill": "Coverage.NDWI",
+   "depends_on": [
+    "n_float"
+   ],
+   "inputs": {},
+   "params": {
+    "greenBandName": "B3",
+    "nirBandName": "B5"
+   }
+  },
+  {
+   "id": "n_export",
+   "skill": "Coverage.export",
+   "depends_on": [
+    "n_ndwi"
+   ],
+   "inputs": {}
+  }
+ ],
+ "rerun": {
+  "engine": "workbench",
+  "graph": {
+   "schema_version": 1,
+   "id": "case-ndwi-water-extraction",
+   "title": "Landsat 8 NDWI 水体提取",
+   "nodes": [
+    {
+     "id": "n_data",
+     "type": "data.oge",
+     "card_id": "Landsat-8 Collection 02 Raw",
+     "node_id": "oge",
+     "position": {
+      "x": 80,
+      "y": 120
+     },
+     "params": {
+      "card": "LC08_C02_L1",
+      "product": "LC08_C02_L1",
+      "coverage": "LC08_L1TP_119039_20210114_20210308_02_T1"
+     }
+    },
+    {
+     "id": "n_aoi",
+     "type": "platform:Geometry.Polygon",
+     "card_id": "Geometry.Polygon",
+     "node_id": "oge",
+     "position": {
+      "x": 80,
+      "y": 300
+     },
+     "params": {
+      "crs": "EPSG:4326",
+      "geodesic": false
+     }
+    },
+    {
+     "id": "n_reproj",
+     "type": "platform:Geometry.reproject",
+     "card_id": "Geometry.reproject",
+     "node_id": "oge",
+     "position": {
+      "x": 220,
+      "y": 300
+     },
+     "params": {
+      "crs": "EPSG:32650"
+     }
+    },
+    {
+     "id": "n_clip",
+     "type": "platform:Coverage.clip",
+     "card_id": "Coverage.clip",
+     "node_id": "oge",
+     "position": {
+      "x": 360,
+      "y": 200
+     },
+     "params": {}
+    },
+    {
+     "id": "n_float",
+     "type": "platform:Coverage.toFloat",
+     "card_id": "Coverage.toFloat",
+     "node_id": "oge",
+     "position": {
+      "x": 640,
+      "y": 200
+     },
+     "params": {}
+    },
+    {
+     "id": "n_ndwi",
+     "type": "platform:Coverage.NDWI",
+     "card_id": "Coverage.NDWI",
+     "node_id": "oge",
+     "position": {
+      "x": 920,
+      "y": 200
+     },
+     "params": {
+      "greenBandName": "B3",
+      "nirBandName": "B5"
+     }
+    },
+    {
+     "id": "n_export",
+     "type": "platform:Coverage.export",
+     "card_id": "Coverage.export",
+     "node_id": "oge",
+     "position": {
+      "x": 1200,
+      "y": 200
+     },
+     "params": {
+      "description": "NDWI",
+      "crs": "EPSG:32650",
+      "scale": 30.0,
+      "folder": "result",
+      "fileName": "ndwi",
+      "fileFormat": "tif"
+     }
+    }
+   ],
+   "edges": [
+    {
+     "id": "e1",
+     "source": "n_data",
+     "source_port": "output",
+     "target": "n_clip",
+     "target_port": "coverage"
+    },
+    {
+     "id": "e3",
+     "source": "n_clip",
+     "source_port": "output",
+     "target": "n_float",
+     "target_port": "coverage"
+    },
+    {
+     "id": "e4",
+     "source": "n_float",
+     "source_port": "output",
+     "target": "n_ndwi",
+     "target_port": "coverage"
+    },
+    {
+     "id": "e5",
+     "source": "n_ndwi",
+     "source_port": "output",
+     "target": "n_export",
+     "target_port": "coverage"
+    },
+    {
+     "id": "e2a",
+     "source": "n_aoi",
+     "source_port": "output",
+     "target": "n_reproj",
+     "target_port": "geometry"
+    },
+    {
+     "id": "e2b",
+     "source": "n_reproj",
+     "source_port": "output",
+     "target": "n_clip",
+     "target_port": "geom"
+    }
+   ]
+  },
+  "start_label": "{scene} · 绿光 {green} · 近红外 {nir}",
+  "params": [
+   {
+    "key": "aoi",
+    "type": "aoi",
+    "step": "n_aoi",
+    "default": [
+     119.8468,
+     30.5074,
+     119.908,
+     30.5505
+    ],
+    "max_span_deg": 0.5,
+    "label": "研究范围",
+    "hint": "在地图上框选或输入经纬度（西, 南, 东, 北），每边不超过 0.5°。"
+   },
+   {
+    "key": "scene",
+    "type": "scene",
+    "step": "n_data",
+    "sends_as": "coverage",
+    "default": "LC08_L1TP_119039_20210114_20210308_02_T1",
+    "search": {
+     "product": "LC08_C02_L1",
+     "aoi": "aoi",
+     "start": "2021-01-01"
+    },
+    "label": "输入影像",
+    "hint": "按研究范围与日期检索 Landsat 8 C02 L1 候选影像，选一景（标注云量）。"
+   },
+   {
+    "key": "green",
+    "type": "enum",
+    "step": "n_ndwi",
+    "sends_as": "greenBandName",
+    "default": "B3",
+    "options": [
+     [
+      "B3",
+      "B3（绿光）"
+     ],
+     [
+      "B2",
+      "B2（蓝光）"
+     ]
+    ],
+    "label": "绿光波段",
+    "hint": "NDWI 的分子第一项。"
+   },
+   {
+    "key": "nir",
+    "type": "enum",
+    "step": "n_ndwi",
+    "sends_as": "nirBandName",
+    "default": "B5",
+    "options": [
+     [
+      "B5",
+      "B5（近红外，NDWI）"
+     ],
+     [
+      "B6",
+      "B6（短波红外 1，MNDWI）"
+     ]
+    ],
+    "label": "近红外波段",
+    "hint": "换成 B6 得到 MNDWI，对城镇水体更稳。"
+   }
+  ],
+  "timeout_seconds": 1800,
+  "note": "在 OGE 上按同一流图重算；只能改这里列出的参数。"
+ }
+}

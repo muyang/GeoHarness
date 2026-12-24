@@ -12,6 +12,7 @@ import { SignIn } from './pages/SignIn.tsx';
 import { Reviews } from './pages/Reviews.tsx';
 import { Knowledge } from './pages/Knowledge.tsx';
 import { ProjectHub } from './pages/Project.tsx';
+import { CaseStory } from './pages/CaseStory.tsx';
 import { refreshSessions } from './lib/sessions.ts';
 import { Icon } from './components/Icon.tsx';
 import { selectProject, signOut, useSession } from './lib/session.ts';
@@ -51,7 +52,7 @@ export function App() {
   const [page, ...rest] = old;
   // Pages reached from another page keep that page lit: a card and Register from the Marketplace, runs and their
   // acceptance from the Workbench (they are where a workbench run is reviewed).
-  const parent: Record<string, string> = { card: 'market', cases: 'market', register: 'market', canvas: 'workbench', runs: 'project' };
+  const parent: Record<string, string> = { card: 'market', cases: 'market', story: 'market', register: 'market', canvas: 'workbench', runs: 'project' };
   const active = parent[page] ?? page;
   const session = useSession();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('gh.nav') === 'collapsed');
@@ -131,6 +132,7 @@ export function App() {
         
         {(page === 'market' || page === 'cases') && <Marketplace initialType={page === 'cases' ? 'workflow' : (rest[0] as never)} />}
         {page === 'card' && <CardDetail id={rest.join('/')} />}
+        {page === 'story' && <CaseStory />}
         {page === 'register' && <Register />}
         {page === 'runs' && <Runs id={rest[0] === 'session' ? rest[2] : rest[0]} session={rest[0] === 'session' ? rest[1] : undefined} />}
         {page === 'network' && <Network />}

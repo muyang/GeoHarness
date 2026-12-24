@@ -17,6 +17,7 @@ mod answer_kg;
 pub mod aliases;
 pub mod board;
 pub mod bridges;
+pub mod case_packages;
 pub mod collab;
 pub mod interpret;
 pub mod intent;
@@ -31,6 +32,7 @@ pub mod plan_llm;
 pub mod planner;
 pub mod retrieval;
 pub mod review;
+pub mod geokg_skills;
 pub use review as readiness;
 pub mod selection;
 pub mod diagnose;
@@ -151,6 +153,8 @@ pub fn app(store: Shared) -> Router {
         .route("/api/favorites/{id}", axum::routing::put(add_favorite).delete(drop_favorite))
         .route("/api/cases", get(list_cases_live))
         .route("/api/cases/{id}/task", post(case_task))
+        .route("/api/cases/{id}/story", get(case_story))
+        .route("/api/cases/{id}/file/{*path}", get(case_file))
         .route("/api/board", get(board_list).post(board_create))
         .route("/api/board/{id}", get(board_detail).patch(board_patch))
         .route("/api/board/{id}/claim", post(board_claim))
@@ -1439,7 +1443,7 @@ async fn review_plan_endpoint(
     if task.is_null() || plan.is_null() {
         return Err(ApiError::bad_request("task and plan are required"));
     }
-    let readiness = readiness::review(&store, &task, &plan, Some(&user));
+    let readiness = readiness::review_with_geokg(&store, &task, &plan, Some(&user)).await;
     let method = readiness::plan_method(&store, &task);
     Ok(Json(json!({ "readiness": readiness, "method": method })))
 }
@@ -1458,7 +1462,7 @@ async fn plan_task(
     // Reproducing a case means replaying its recipe with the reader's slots — not
     // inventing a plan for the same question, which would be a different case.
     if let Some(case_id) = task.get("caseId").and_then(Value::as_str) {
-        if let Some(replay) = reproduce_case(&store, case_id, &task)? {
+        if let Some(replay) = reproduce_case(&store, case_id, &task, Some(&user)).await? {
             return Ok(Json(replay));
         }
     }
@@ -1504,7 +1508,7 @@ async fn plan_task(
     // never hides a plan that the contract validator accepted, but it says
     // plainly when the data, method or evidence fall short of acceptance.
     if let Some(plan) = view.get("plan").filter(|plan| !plan.is_null()).cloned() {
-        let reviewed = readiness::review(&store, &task, &plan, Some(&user));
+        let reviewed = readiness::review_with_geokg(&store, &task, &plan, Some(&user)).await;
         if let Some(case) = readiness::plan_method(&store, &task) {
             view["method"] = case;
         }
@@ -2540,8 +2544,23 @@ async fn drop_favorite(
 /// Returns `None` when the case is unknown or unpublished: the caller then plans
 /// from scratch, which is the honest fallback rather than a plan that pretends to
 /// be the case.
-fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<Value>, ApiError> {
-    let card = {
+async fn reproduce_case(
+    store: &Shared,
+    case_id: &str,
+    task: &Value,
+    user: Option<&gh_core::User>,
+) -> Result<Option<Value>, ApiError> {
+    // Use the TaskSpec's params field when it is a real TaskSpec. Older case
+    // callers sent a flat map; keep reading that too so a published case can
+    // still be reproduced while clients migrate.
+    let overrides = task
+        .pointer("/params/value")
+        .and_then(Value::as_object)
+        .or_else(|| task.get("params").and_then(Value::as_object))
+        .cloned()
+        .unwrap_or_default();
+    let mut notes: Vec<String> = Vec::new();
+    let workflow = {
         let state = store.lock();
         state
             .user_cards
@@ -2549,26 +2568,25 @@ fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<
             .find(|c| c.get("id").and_then(Value::as_str) == Some(case_id))
             .cloned()
     };
-    let Some(card) = card else { return Ok(None) };
-    if card.get("status").and_then(Value::as_str) != Some("public") {
-        return Ok(None);
-    }
-    let case = card
-        .get("extensions")
-        .and_then(|e| e.get("case"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let mut steps = case
-        .get("steps")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if steps.is_empty() {
-        return Ok(None);
-    }
-    // `s2.distance` names one parameter of one step; anything else is not a slot.
-    if let Some(overrides) = task.get("params").and_then(Value::as_object) {
-        for (key, value) in overrides {
+    let (steps, note) = if let Some(card) = workflow {
+        if card.get("status").and_then(Value::as_str) != Some("public") {
+            return Ok(None);
+        }
+        let case = card
+            .get("extensions")
+            .and_then(|e| e.get("case"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut steps = case
+            .get("steps")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        // `s2.distance` names one parameter of one step; anything else is not a slot.
+        for (key, value) in &overrides {
             let Some((step_id, name)) = key.split_once('.') else { continue };
             for step in steps.iter_mut() {
                 if step.get("id").and_then(Value::as_str) != Some(step_id) {
@@ -2581,21 +2599,71 @@ fn reproduce_case(store: &Shared, case_id: &str, task: &Value) -> Result<Option<
                 }
             }
         }
+        (steps, format!("workflow {case_id}"))
+    } else if let Some(package) = case_packages::find(case_id) {
+        match case_packages::recipe_steps(store, &package, task) {
+            Ok((steps, package_notes)) => {
+                notes = package_notes;
+                (steps, format!("case package {}", package.slug))
+            }
+            Err(error) => {
+                // A package whose recipe needs cards this instance does not
+                // have is a failed reproduction, not a different plan for the
+                // same question. Say that plainly.
+                return Ok(Some(json!({
+                    "status": "failed",
+                    "planner": "case",
+                    "plan": Value::Null,
+                    "report": Value::Null,
+                    "attempts": [],
+                    "questions": [],
+                    "notice": "case_recipe_unavailable",
+                    "caseMessage": error,
+                })));
+            }
+        }
+    } else {
+        return Ok(None);
+    };
+    let mut assumptions = Vec::new();
+    for note in notes {
+        if !assumptions.contains(&note) {
+            assumptions.push(note);
+        }
     }
     let plan = json!({
         "id": gh_core::new_id("p"),
+        "taskId": task.get("id"),
         "origin": "case",
         "caseId": case_id,
         "attempt": 1,
-        "assumptions": [],
+        "assumptions": assumptions,
         "steps": steps,
     });
     let validation = validator::validate_plan(store, &plan, Some(task));
-    Ok(Some(json!({
+    let ok = validation.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let attempts = json!([{
+        "n": 1,
+        "origin": "case",
         "plan": plan,
-        "checks": validation.get("checks").cloned().unwrap_or(json!([])),
-        "ready": validation.get("ok").cloned().unwrap_or(json!(false)),
-    })))
+        "report": validation,
+        "questions": [],
+        "repaired": [],
+        "note": note,
+    }]);
+    let mut view = json!({
+        "status": if ok { "ok" } else { "failed" },
+        "planner": "case",
+        "plan": plan,
+        "report": validation,
+        "attempts": attempts,
+        "questions": [],
+    });
+    if let Some(method) = readiness::plan_method(store, task) {
+        view["method"] = method;
+    }
+    view["readiness"] = readiness::review_with_geokg(store, task, &plan, user).await;
+    Ok(Some(view))
 }
 
 
@@ -2927,6 +2995,19 @@ async fn list_cases_live(
         })
         .collect();
     drop(names);
+    drop(state);
+    // solution-case/3 packages are published content, not user cards. They
+    // share the case list with run-published cases so the marketplace and the
+    // story route have one catalogue; the `kind` field tells clients which
+    // shape (and which reproduction path) an entry has.
+    let mut cases = cases;
+    for package in case_packages::list() {
+        let info = package.case_info();
+        let id = info.get("id").and_then(Value::as_str).unwrap_or("");
+        if !cases.iter().any(|case| case.get("id").and_then(Value::as_str) == Some(id)) {
+            cases.push(info);
+        }
+    }
     Ok(Json(json!(cases)))
 }
 
@@ -2943,6 +3024,13 @@ async fn case_task(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     caller(&store, &headers)?;
+    let overrides = body.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+    let lang = body.get("lang").and_then(Value::as_str).unwrap_or("zh-CN");
+    // solution-case/3 packages are not user cards; they are read from the
+    // published case-package directory and produce a normal TaskSpec.
+    if let Some(package) = case_packages::find(&id) {
+        return Ok(Json(json!({ "task": package.task(&overrides, lang) })));
+    }
     let card = {
         let state = store.lock();
         state
@@ -2960,7 +3048,6 @@ async fn case_task(
         .and_then(|e| e.get("case"))
         .cloned()
         .unwrap_or(Value::Null);
-    let overrides = body.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut area = case.get("area").cloned().unwrap_or(Value::Null);
     let mut time = case.get("time").cloned().unwrap_or(Value::Null);
     for (key, value) in &overrides {
@@ -2975,15 +3062,19 @@ async fn case_task(
             }
         }
     }
-    let task = json!({
-        "id": gh_core::new_id("t"),
-        "utterance": card
+    let (name, lang_value) = {
+        let name = card
             .get("discoverable")
             .and_then(|d| d.get("name"))
-            .and_then(|n| n.get("zh-CN"))
-            .or_else(|| card.get("discoverable").and_then(|d| d.get("name")).and_then(|n| n.get("en")))
+            .and_then(|n| n.get("zh-CN").or_else(|| n.get("en")))
             .cloned()
-            .unwrap_or(json!("case")),
+            .unwrap_or(json!("case"));
+        (name, lang.to_string())
+    };
+    let task = json!({
+        "id": gh_core::new_id("t"),
+        "lang": lang_value,
+        "utterance": name,
         "goal": case.get("goal").cloned().unwrap_or(json!({
             "value": Value::Null,
             "status": "assumption",
@@ -2992,11 +3083,48 @@ async fn case_task(
         "area": area,
         "time": time,
         "outputs": { "value": [], "status": "missing", "blocking": false },
+        "data": { "value": {}, "status": "assumption", "blocking": false },
+        "params": { "value": overrides, "status": "explicit", "blocking": false },
         "acceptance": [],
         "caseId": card.get("id"),
-        "params": overrides,
+        "createdAt": gh_core::now_iso(),
     });
     Ok(Json(json!({ "task": task })))
+}
+
+/// `GET /api/cases/{id}/story`: the package files the 3.1 reader needs.
+async fn case_story(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    caller(&store, &headers)?;
+    let package = case_packages::find(&id).ok_or_else(|| ApiError::not_found("unknown case"))?;
+    Ok(Json(package.story_payload()))
+}
+
+/// `GET /api/cases/{id}/file/{*path}`: evidence and data files of a package.
+///
+/// The package directory is fixed by the case id, not by the request path, and
+/// the path below it is confined to that package root. Sign-in is required,
+/// like the case list itself.
+async fn case_file(
+    State(store): State<Shared>,
+    headers: HeaderMap,
+    Path((id, path)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    caller(&store, &headers)?;
+    let package = case_packages::find(&id).ok_or_else(|| ApiError::not_found("unknown case"))?;
+    let (bytes, mime) = package.read_file(&path)?;
+    let mut response = Response::new(axum::body::Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    if let Ok(value) = mime.parse() {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = "private, max-age=300".parse() {
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    Ok(response)
 }
 
 

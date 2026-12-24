@@ -1,0 +1,23 @@
+{
+ "schema_version": "3.1",
+ "id": "mogan.case.oge-tdt-building-seg",
+ "kind": "workflow",
+ "version": "1.0.0",
+ "name": "建筑提取模型",
+ "description": "基于 OGE 算子 tdt_building_seg（tdt_multi_seg 镜像 0920，GPU），输入高分辨率影像瓦片，输出建筑轮廓 FeatureCollection；以 2026-08-06 真实运行记录为线索，展示样例区、参数与使用边界。",
+ "owner": "莫干数字地球",
+ "recipe_id": "recipe://mogan/oge-tdt-building-seg@1.0.0",
+ "inputs": [
+  "sample-image"
+ ],
+ "outputs": [
+  "n_seg"
+ ],
+ "components": [
+  {
+   "id": "tdt_building_seg",
+   "role": "skill",
+   "step": "n_seg"
+  }
+ ]
+}

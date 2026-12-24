@@ -2065,6 +2065,37 @@ pub fn review(store: &Shared, task: &Value, plan: &Value, user: Option<&User>) -
     })
 }
 
+/// The same acceptance review, plus the GeoKG node's rule check attached as
+/// `geokgCheck`. The check is advisory and sits outside the verdict, counts and
+/// key issues: a warning from an unreviewed GeoKG rule never becomes a failed
+/// acceptance criterion. When no GeoKG node is explicitly configured the
+/// response is exactly `review` — the field is omitted, not an empty stub.
+///
+/// This is async because `kg.check` is a blocking HTTP call: it runs on the
+/// blocking pool with the short timeout in `geokg_skills`.
+pub async fn review_with_geokg(
+    store: &Shared,
+    task: &Value,
+    plan: &Value,
+    user: Option<&User>,
+) -> Value {
+    let mut readiness = review(store, task, plan, user);
+    if !crate::geokg_skills::explicitly_configured() {
+        return readiness;
+    }
+    let lang = task.get("lang").and_then(Value::as_str).unwrap_or("en").to_string();
+    let task = task.clone();
+    let plan = plan.clone();
+    let check_lang = lang.clone();
+    let check = tokio::task::spawn_blocking(move || {
+        crate::geokg_skills::check_plan(&task, &plan, &check_lang)
+    })
+    .await
+    .unwrap_or_else(|_| crate::geokg_skills::check_unavailable(&lang));
+    readiness["geokgCheck"] = check;
+    readiness
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

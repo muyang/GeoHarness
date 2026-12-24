@@ -270,6 +270,12 @@ pub fn issues(cards: &[Value], steps: &[Value], task: Option<&Value>) -> Vec<Val
     }
 
     // ── temporal ───────────────────────────────────────────────────────
+    // A case recipe carries the exact period a real run used. Product
+    // catalogues often advertise only the current coverage window, so a case
+    // reproduces from an archived scene can sit outside that window; keep the
+    // mismatch visible as a warning but do not make the recorded recipe
+    // unplannable. Fresh (non-case) tasks still get the hard error.
+    let case_replay = task.and_then(|t| t.get("caseId")).and_then(Value::as_str).is_some();
     if let Some(period) = task
         .and_then(|t| t.get("time"))
         .and_then(|t| t.get("value"))
@@ -297,12 +303,18 @@ pub fn issues(cards: &[Value], steps: &[Value], task: Option<&Value>) -> Vec<Val
                 if !overlaps {
                     out.push(at(
                         json!({
-                            "severity": "error",
+                            "severity": if case_replay { "warning" } else { "error" },
                             "code": "TEMPORAL_MISMATCH",
                             "params": { "card": card_id, "have": format!("{have_start}…{have_end}"), "want": format!("{want_start}…{want_end}") },
-                            "message": format!(
-                                "{card_id} covers {have_start}…{have_end}, but the task asks for {want_start}…{want_end}."
-                            ),
+                            "message": if case_replay {
+                                format!(
+                                    "{card_id} advertises {have_start}…{have_end}; the case recipe records {want_start}…{want_end} (an archived scene). The recipe period is kept."
+                                )
+                            } else {
+                                format!(
+                                    "{card_id} covers {have_start}…{have_end}, but the task asks for {want_start}…{want_end}."
+                                )
+                            },
                         }),
                         step_id,
                         None,

@@ -1,0 +1,1 @@
+{"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"aoi_id": "sample-aoi", "name": "示例影像范围"}, "geometry": {"type": "Polygon", "coordinates": [[[114.480286, 30.641457], [114.492645, 30.641457], [114.492645, 30.649727], [114.480286, 30.649727], [114.480286, 30.641457]]]}}]}

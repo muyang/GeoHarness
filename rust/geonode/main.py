@@ -321,7 +321,15 @@ def start_oge() -> uvicorn.Server:
         c = ops[skill]
 
         def run(params, context):
-            r = oge.op_ref(c, (params or {}).get("inputs") or {}, (params or {}).get("params") or {})
+            p = params or {}
+            # The TypeScript executor nests card parameters under `params`; the
+            # Rust executor sends them at the top level beside `inputs` and
+            # `out_dir`. Accept both so card parameters (e.g. the NDWI bands)
+            # reach the operator instead of silently falling back to defaults.
+            card_params = p.get("params") if isinstance(p.get("params"), dict) else {}
+            flat = {k: v for k, v in p.items() if k not in ("inputs", "out_dir")}
+            merged = {**flat, **card_params}
+            r = oge.op_ref(c, p.get("inputs") or {}, merged)
             return {"outputs": {"output": r}, "checks": [{"name": "oge.composed", "ok": True, "detail": f"{c['extensions']['oge/1']['operator']} added to the OGE script (runs when the result is needed)"}]}
         return run
 

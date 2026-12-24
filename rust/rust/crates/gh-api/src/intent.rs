@@ -267,10 +267,96 @@ fn call_outputs(result: &Value) -> Value {
     }
 }
 
-/// GeoKG geo-entities named by the message (`kg.link`), none when the node is
-/// absent or down. Mirrors the reference server's shallow GEOKG call.
-fn geokg_mentions(utterance: &str) -> Vec<Value> {
-    let Some(geokg) = crate::node::find("geokg") else { return Vec::new() };
+/// Mentions from `kg.resolve` in the shape the answer already renders. Place
+/// and concept candidates both become entities; link-shaped mentions (the older
+/// skill's output, and what a stand-in node may answer) pass through.
+fn resolved_mentions(resolved: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for mention in resolved
+        .get("mentions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let text = mention.get("text").cloned().unwrap_or(Value::Null);
+        let candidates = mention
+            .get("candidates")
+            .and_then(Value::as_array)
+            .filter(|list| !list.is_empty());
+        if candidates.is_none() {
+            if let Some(entity) = mention.get("entity") {
+                if let Some(id) = entity.get("id").and_then(Value::as_str) {
+                    if seen.insert(id.to_string()) {
+                        out.push(mention.clone());
+                    }
+                }
+            }
+            if out.len() >= 6 {
+                break;
+            }
+            continue;
+        }
+        for candidate in candidates.into_iter().flatten() {
+            let Some(id) = candidate.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+            let name = candidate
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| candidate.get("name_zh").and_then(Value::as_str))
+                .unwrap_or(id);
+            let mut entity = json!({
+                "id": id,
+                "type": candidate.get("type").cloned().unwrap_or(Value::Null),
+                "name": name,
+                "country": candidate.get("country").cloned().unwrap_or(Value::Null),
+            });
+            if let Some(name_zh) = candidate.get("name_zh").and_then(Value::as_str) {
+                entity["names_zh"] = json!([name_zh]);
+            }
+            if let Some(population) = candidate.get("population").filter(|value| value.is_number()) {
+                entity["population"] = population.clone();
+            }
+            if let Some(path) = candidate.get("path").and_then(Value::as_array) {
+                let parts: Vec<Value> = path
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|name| json!({ "name": name }))
+                    .collect();
+                if !parts.is_empty() {
+                    entity["path"] = Value::Array(parts);
+                }
+            }
+            if let Some(point) = candidate.get("point").and_then(Value::as_array) {
+                let lon = point.first().and_then(Value::as_f64);
+                let lat = point.get(1).and_then(Value::as_f64);
+                if let (Some(lon), Some(lat)) = (lon, lat) {
+                    entity["lon"] = json!(lon);
+                    entity["lat"] = json!(lat);
+                }
+            }
+            out.push(json!({ "text": text, "entity": entity }));
+            if out.len() >= 6 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// GeoKG geo-entities and concepts named by the message, and whether the
+/// updated `kg.resolve` skill answered. An older node (no such skill) or a node
+/// that is down falls back to `kg.link`; `kg.context` is only asked when the
+/// updated skill answered, so a dead node costs one wait, not three.
+fn geokg_mentions(utterance: &str) -> (Vec<Value>, bool) {
+    if let Some(resolved) = crate::geokg_skills::resolve(utterance) {
+        return (resolved_mentions(&resolved), true);
+    }
+    let Some(geokg) = crate::node::find("geokg") else { return (Vec::new(), false) };
     let text: String = utterance.chars().take(1500).collect();
     let call = crate::node::execute_with_timeout(
         &geokg,
@@ -278,13 +364,16 @@ fn geokg_mentions(utterance: &str) -> Vec<Value> {
         3,
     );
     if !call.ok {
-        return Vec::new();
+        return (Vec::new(), false);
     }
-    call_outputs(&call.result)
-        .get("mentions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+    (
+        call_outputs(&call.result)
+            .get("mentions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        false,
+    )
 }
 
 fn geo_known(places: &[Value], text: &Value) -> bool {
@@ -707,13 +796,26 @@ pub fn answer(
     } else {
         Vec::new()
     };
-    let geo_all = geokg_mentions(utterance);
+    let zh = lang.starts_with("zh") || utterance.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    let context_lang = if zh { "zh" } else { lang };
+    let (geo_all, geokg_resolved) = geokg_mentions(utterance);
+    let geokg_context = if geokg_resolved {
+        let context_text = if topic.trim().is_empty() {
+            utterance.to_string()
+        } else {
+            format!("{utterance}\n{topic}")
+        };
+        crate::geokg_skills::context(&context_text, context_lang, &[], &[], &[], 1600)
+            .map(|context| crate::geokg_skills::context_brief(&context, context_lang, 1200))
+            .filter(|brief| !brief.is_empty())
+    } else {
+        None
+    };
     let geo: Vec<Value> = geo_all
         .into_iter()
         .filter(|mention| !geo_known(&places_found, mention))
         .take(4)
         .collect();
-    let zh = lang.starts_with("zh") || utterance.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
     let top_cards: Vec<Value> = cards.iter().take(8).cloned().collect();
     let mut hits: Vec<Value> = cards.iter().take(8).map(|c| card_hit(c, lang)).collect();
     hits.extend(resources.iter().cloned());
@@ -732,6 +834,11 @@ pub fn answer(
                 fact_text.push('\n');
             }
         }
+    }
+    if let Some(brief) = geokg_context.as_deref() {
+        fact_text.push_str("\n\n## GeoKG field guidance for this question (methods, cautions and cases — advisory; platform cards and sources still decide)\n");
+        fact_text.push_str(brief);
+        fact_text.push('\n');
     }
     if let Some(knowledge) = enrichment.as_ref() {
         if !knowledge.context.is_empty() {
@@ -780,6 +887,13 @@ pub fn answer(
             if !knowledge.rules.is_empty() {
                 prefix.push(knowledge.rules.clone());
             }
+        }
+        if let Some(brief) = geokg_context.as_deref() {
+            prefix.push(format!(
+                "{}\n{}",
+                if zh { "GeoKG 知识（供参考）" } else { "GeoKG knowledge (advisory)" },
+                brief
+            ));
         }
         if intent == "query" && places_found.is_empty() {
             let geo_lines: Vec<String> = geo
@@ -837,5 +951,66 @@ mod tests {
         assert_eq!(intent_of("What is population density?", &empty), "query");
         assert_eq!(intent_of("Population by district in Wuhan", &goal), "compute");
         assert_eq!(intent_of("Is there rainfall data for Kenya?", &empty), "retrieval");
+    }
+
+    #[test]
+    fn resolved_mentions_become_place_and_concept_hits() {
+        let resolved = json!({
+            "mentions": [
+                {
+                    "text": "Wuhan",
+                    "status": "resolved",
+                    "candidates": [{
+                        "id": "place.1791247", "type": "Place", "name": "Wuhan",
+                        "name_zh": "武汉", "population": 13739000,
+                        "path": ["Wuhan Shi", "Hubei", "China"], "point": [114.26667, 30.58333]
+                    }]
+                },
+                {
+                    "text": "flood exposure",
+                    "status": "resolved",
+                    "candidates": [{
+                        "id": "flood.exposure", "type": "Concept", "name": "flood exposure",
+                        "name_zh": "洪水暴露"
+                    }]
+                },
+                {
+                    "text": "Wuhan",
+                    "status": "resolved",
+                    "candidates": [{
+                        "id": "place.1791247", "type": "Place", "name": "Wuhan"
+                    }]
+                },
+                { "text": "nowhere", "status": "unknown", "candidates": [] }
+            ]
+        });
+        let mentions = resolved_mentions(&resolved);
+        assert_eq!(mentions.len(), 2, "a repeated candidate is not repeated: {mentions:?}");
+        assert_eq!(mentions[0]["entity"]["id"], "place.1791247");
+        assert_eq!(mentions[0]["entity"]["names_zh"][0], "武汉");
+        assert_eq!(mentions[0]["entity"]["lon"], 114.26667);
+        assert_eq!(mentions[0]["entity"]["path"][1]["name"], "Hubei");
+        assert_eq!(mentions[1]["entity"]["id"], "flood.exposure");
+        assert_eq!(mentions[1]["entity"]["type"], "Concept");
+    }
+
+    #[test]
+    fn link_shaped_resolve_mentions_pass_through() {
+        let resolved = json!({
+            "mentions": [{
+                "text": "Zzlandia",
+                "entity": { "id": "place.zz", "type": "Place", "name": "Zzlandia" }
+            }]
+        });
+        let mentions = resolved_mentions(&resolved);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0]["entity"]["id"], "place.zz");
+    }
+
+    #[test]
+    fn malformed_resolve_output_is_ignored_not_fatal() {
+        let resolved = json!({ "mentions": [{ "candidates": [{}] }, {}] });
+        assert!(resolved_mentions(&resolved).is_empty());
+        assert!(resolved_mentions(&Value::Null).is_empty());
     }
 }

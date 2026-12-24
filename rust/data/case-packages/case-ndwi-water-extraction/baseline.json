@@ -1,0 +1,92 @@
+{
+ "schema_version": "3.1",
+ "id": "ndwi-water-extraction-baseline",
+ "at": "2026-12-16T17:35:25.763+08:00",
+ "origin": "platform",
+ "parameters": {
+  "aoi": [
+   119.8468,
+   30.5074,
+   119.908,
+   30.5505
+  ],
+  "scene": "LC08_L1TP_119039_20210114_20210308_02_T1",
+  "green": "B3",
+  "nir": "B5"
+ },
+ "summary": {
+  "scene": "LC08_L1TP_119039_20210114_20210308_02_T1",
+  "scene_date": "2021-01-14",
+  "cloud_cover_pct": 6.9,
+  "valid_pixels": 124831,
+  "ndwi_mean": -0.134,
+  "ndwi_min": -0.381,
+  "ndwi_max": 0.154,
+  "water_fraction_at_0": 0.171
+ },
+ "steps": [
+  {
+   "step": "n_export",
+   "card_ref": "Coverage.export",
+   "execution_id": "52f74cd6e67c4a4a901969e65d9bbf26",
+   "at": "2026-12-16T17:35:25.730+08:00",
+   "status": "succeeded",
+   "input_bindings": {},
+   "note": "整张流图一次 executeModel 提交，按成果图层 n_export 导出；导出约 9 分钟。"
+  }
+ ],
+ "provenance": {
+  "engine": "workbench",
+  "task_id": "52f74cd6e67c4a4a901969e65d9bbf26",
+  "graph": "recipe.rerun.graph（导出文件名当次为 ndwi_v31probe4，其余相同）"
+ },
+ "geometry": {
+  "type": "FeatureCollection",
+  "features": [
+   {
+    "type": "Feature",
+    "properties": {
+     "aoi_id": "baseline-aoi",
+     "name": "基线研究范围"
+    },
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        119.8468,
+        30.5074
+       ],
+       [
+        119.908,
+        30.5074
+       ],
+       [
+        119.908,
+        30.5505
+       ],
+       [
+        119.8468,
+        30.5505
+       ],
+       [
+        119.8468,
+        30.5074
+       ]
+      ]
+     ]
+    }
+   }
+  ]
+ },
+ "outputs": {
+  "n_export.ndwi": {
+   "file": "evidence/ndwi_baseline.tif",
+   "crs": "EPSG:3857",
+   "width": 785,
+   "height": 789,
+   "dtype": "float32",
+   "sha256": "4058f3580e38f1049739351879057de3b9a96dd371fd3cd41959d017f9951fa8"
+  }
+ }
+}

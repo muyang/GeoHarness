@@ -155,6 +155,7 @@ One page: chat and canvas together.
   - Drafts are kept in the browser.
   - After a run, selecting a node shows that step's output.
 - **Cases & solutions** are GeoCards in the marketplace (`#/cases` opens that filter). A case card's page shows the study's question, chapters and parameters, the regions on a map, and *Reproduce on the GeoNode*, which plans the case in the workbench. A solution card's page has *Open on canvas*, which loads its steps.
+- **Case packages (`solution-case/3.0` and `3.1`)** are also served from `data/case-packages` (override with `GH_CASE_PACKAGES_DIR`): the API lists them in `/api/cases`, serves their manifest/story/recipe/baseline at `/api/cases/:id/story`, and serves their data and evidence at `/api/cases/:id/file/*`. The story reader (`#/story/:id/bench`) draws the package's map, compact grids and images, selectors, rerun panel and standard story blocks, and *Open in Workbench* turns the recipe into a TaskSpec and a plan. The recipe adapter maps OGE operator names to GeoHarness cards, pins data reads to the recorded period, and records omitted platform-only steps as plan assumptions. The sample `case-ndwi-water-extraction` package reproduces on the OGE node; `case-oge-tdt-building-seg` reports that this instance has no `tdt_building_seg` card rather than inventing a different plan.
 
 ### Runs: cache, jobs, reproducibility
 
@@ -360,6 +361,13 @@ node is down (the rest of the platform does not depend on it). It is used by:
   given to the model as facts ("GeoKG geo-entities the message names"); without a model the answer says where the place
   is and how many live there (GeoNames);
 - **API**: `GET /api/kg/geo/{status,search,entity/:id,within/:id,near,graph,link}` (signed in; 503 when the node is down).
+
+The updated node also has `kg.resolve`, `kg.context`, `kg.check`, `kg.supply`, `kg.concept`, `kg.changes` and
+`kg.propose`. The Rust server uses `kg.resolve` for chat mentions (places and concepts), `kg.context` to add the
+field guide, methods, cautions and cases to rules answers and the LLM planner prompt, and `kg.check` as an advisory
+`readiness.geokgCheck` beside plan reviews. The three calls are fail-open, bounded and engage when a GeoKG node is
+explicitly configured (`GH_PEERS` naming `geokg`, `GH_NODES`, or `GEOKG_NODE_URL`). See
+`docs/evidence/2026-12-24-geokg-updated-integration.md`.
 
 ### Search, products, knowledge and the chat: how they fit
 

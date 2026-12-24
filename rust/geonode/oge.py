@@ -23,7 +23,7 @@ import os
 import re
 import threading
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -187,9 +187,18 @@ def catalogue(refresh: bool = False) -> tuple[dict, dict]:
 
 def scenes(product: str, pid: int, bbox: list[float], start: str | None, end: str | None) -> int:
     """How many scenes of a product OGE holds in a bbox/period (public search)."""
+    # A one-day search misses scenes whose archived timestamp falls on the next
+    # UTC day (for example LC08_L1TP_119039_20210114 is found in a
+    # 2021-01-14..2021-01-15 window but not in 2021-01-14..2021-01-14).
+    query_end = end or date.today().isoformat()
+    if start and end and start == end:
+        try:
+            query_end = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+        except ValueError:
+            pass
     d = post_form("/data-product/getDataProductListBySpatioTemporalRange", {
         "type": 3, "productIds": pid, "minx": bbox[0], "miny": bbox[1], "maxx": bbox[2], "maxy": bbox[3],
-        "startTime": f"{start or '1970-01-01'} 00:00:00", "endTime": f"{end or date.today().isoformat()} 23:59:59",
+        "startTime": f"{start or '1970-01-01'} 00:00:00", "endTime": f"{query_end} 23:59:59",
         "useCloud": "false", "pageNum": 1, "pageSize": 20,
     })
     return sum(int(r.get("imageCount") or 0) for r in (d or {}).get("records", []) if r.get("name") == product or r.get("id") == pid)
@@ -209,6 +218,25 @@ def _years(frame: str | None) -> dict | None:
     (y0, m0), (y1, m1) = ms[0], ms[-1]
     import calendar
     return {"start": f"{y0}-{int(m0):02d}-01", "end": f"{y1}-{int(m1):02d}-{calendar.monthrange(int(y1), int(m1))[1]:02d}"}
+
+
+def _mission_span(name: str) -> dict | None:
+    """Archive coverage for a long-running mission.
+
+    OGE's catalogue timeFrame for the Landsat products currently says
+    2023–2024, but the archive and the scene search hold much older scenes. A
+    study that reproduces a recorded 2021 scene would otherwise be rejected by
+    the card contract before OGE is asked for the data.
+    """
+    upper = (name or "").upper()
+    starts = {
+        "LC08": "2013-02-11",
+        "LC09": "2021-10-31",
+    }
+    prefix = next((p for p in starts if upper.startswith(p)), None)
+    if not prefix:
+        return None
+    return {"start": starts[prefix], "end": date.today().isoformat()}
 
 
 # Product → meaning. Unknown products stay generic (semantic "imagery.optical" / "feature.generic").
@@ -234,6 +262,9 @@ def product_card(p: dict) -> dict:
     bbox = [p.get("minLon"), p.get("minLat"), p.get("maxLon"), p.get("maxLat")]
     bbox = [float(v) for v in bbox] if all(v is not None for v in bbox) else GLOBAL
     span = _years(p.get("timeFrame"))
+    mission = _mission_span(p.get("name") or "")
+    if mission:
+        span = mission
     multi = bool(span and span["start"][:7] != span["end"][:7])
     bands = [b.get("bandNum") for b in p.get("imageProductBands") or [] if b.get("bandNum")]
     res = re.match(r"([\d.]+)\s*m", p.get("resolutionEn") or "")

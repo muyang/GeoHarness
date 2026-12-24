@@ -1,0 +1,53 @@
+{
+ "schema_version": "3.1",
+ "id": "mogan.case.ndwi-water-extraction",
+ "kind": "workflow",
+ "version": "1.0.0",
+ "name": "Landsat 8 NDWI 水体提取工作流",
+ "description": "取数 → 范围裁切 → 转浮点 → Coverage.NDWI → 导出。",
+ "owner": "莫干数字地球",
+ "recipe_id": "recipe://mogan/ndwi-water-extraction@1.0.0",
+ "inputs": [
+  "landsat8-l1-119039-20210114"
+ ],
+ "outputs": [
+  "n_export"
+ ],
+ "components": [
+  {
+   "id": "Service.getCoverage",
+   "role": "data",
+   "step": "n_data"
+  },
+  {
+   "id": "Geometry.Polygon",
+   "role": "skill",
+   "step": "n_aoi"
+  },
+  {
+   "id": "Geometry.reproject",
+   "role": "skill",
+   "step": "n_reproj"
+  },
+  {
+   "id": "Coverage.clip",
+   "role": "skill",
+   "step": "n_clip"
+  },
+  {
+   "id": "Coverage.toFloat",
+   "role": "skill",
+   "step": "n_float"
+  },
+  {
+   "id": "Coverage.NDWI",
+   "role": "skill",
+   "step": "n_ndwi"
+  },
+  {
+   "id": "Coverage.export",
+   "role": "skill",
+   "step": "n_export"
+  }
+ ]
+}

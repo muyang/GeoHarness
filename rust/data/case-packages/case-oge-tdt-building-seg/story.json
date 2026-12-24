@@ -1,0 +1,145 @@
+{
+ "schema_version": "3.1",
+ "page": {
+  "kind": "standard",
+  "landing": "bench"
+ },
+ "texts": {
+  "footer": "建筑提取模型 · OGE tdt_building_seg",
+  "limitation": "模型面向约 0.5–1 m 的高分辨率影像；示例影像为底图瓦片拼接，色彩与原始卫星影像不同，结果只作演示。"
+ },
+ "hero": [
+  {
+   "value": {
+    "summary": "features"
+   },
+   "unit": "count",
+   "digits": 0,
+   "label": "基线提取图斑数"
+  }
+ ],
+ "datasets": {
+  "result": {
+   "kind": "geometry",
+   "from": {
+    "file": "data/result.geojson"
+   },
+   "crs": "EPSG:4326"
+  },
+  "aoi_geom": {
+   "kind": "geometry",
+   "from": {
+    "file": "data/aoi.geojson"
+   },
+   "key": "aoi_id",
+   "label_field": "name",
+   "crs": "EPSG:4326"
+  }
+ },
+ "map_defaults": {
+  "view": "2d",
+  "basemap": "imagery"
+ },
+ "chapters": [
+  {
+   "id": "bench",
+   "number": "01",
+   "short": "复现工作台",
+   "title": "上传影像，在线复现建筑提取模型",
+   "description": "适用于高分辨率影像底图的建筑提取模型。输入为影像瓦片（Coverage，TIF）：影像瓦片输入；参数为 min-area（最小过滤面积），输出为 FeatureCollection（geojson）。模型以 python work_predict.py building 在 tdt_multi_seg 镜像上运行（版本 0920），sourceType 为 GPU。",
+   "defaults": {
+    "tab": "rerun"
+   },
+   "stage": {
+    "map": {
+     "type": "map",
+     "label": "结果上图",
+     "sublabel": "基线：示例影像 · 2026-12-16 OGE 运行",
+     "fit": [
+      114.479286,
+      30.640456999999998,
+      114.493645,
+      30.650727
+     ],
+     "picker": "none",
+     "layers": [
+      {
+       "type": "vector",
+       "data": "result",
+       "geom": "polygon",
+       "colour": "#ff7f0e",
+       "label": "基线图斑"
+      },
+      {
+       "type": "vector",
+       "data": "result",
+       "geom": "polygon",
+       "colour": "#22c3ee",
+       "label": "复现图斑",
+       "rerun": "r_geom",
+       "visible": false
+      },
+      {
+       "type": "vector",
+       "data": "aoi_geom",
+       "geom": "line",
+       "colour": "#ffd84d",
+       "label": "示例影像范围"
+      }
+     ]
+    },
+    "side": [
+     {
+      "id": "rerun",
+      "tab": "复现参数",
+      "blocks": [
+       {
+        "type": "rerun",
+        "display": "panel",
+        "figures": [
+         {
+          "label": "提取图斑数",
+          "rerun": {
+           "step": "n_seg",
+           "output": "features"
+          },
+          "baseline": {
+           "summary": "features"
+          },
+          "unit": "count",
+          "digits": 0
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "about",
+      "tab": "算子说明",
+      "blocks": [
+       {
+        "type": "text",
+        "format": "markdown",
+        "text": "**建筑提取模型**：适用于高分辨率影像底图的建筑提取模型。输入为影像瓦片（Coverage，TIF）：影像瓦片输入；参数为 min-area（最小过滤面积），输出为 FeatureCollection（geojson）。模型以 python work_predict.py building 在 tdt_multi_seg 镜像上运行（版本 0920），sourceType 为 GPU。\n\n**输入**\n- coverage：影像瓦片输入（Coverage（TIF））\n\n**参数**\n- 最小过滤面积（m2）（min-area，默认 0）：最小过滤面积（平方米）小于此参数的对象将被去除。\n\n**输出**\n- output_geojson：输出结果为 FeatureCollection（geojson） 输出为 FeatureCollection（geojson）建筑图斑，可直接上图；面积小于 min-area 的对象已在模型内去除。\n\n**注意**\n- 输入须是高分辨率影像底图瓦片；库中描述限定「适用于高分辨率影像底图」，换数据源要重新评估精度。\n- min-area 默认 0，等于不做面积过滤；建筑碎片多时适当调大，但调过大会把附属房、小棚删掉。\n- 这是 GPU 推理模型（sourceType: GPU），不是纯 CPU 的 Coverage 算子，排期要按 GPU 资源算。\n\n原教程（.138）记录的运行输入是天地图 18 级瓦片（需要天地图密钥，本平台未配置）；3.1 版改为上传影像，示例影像取自本平台影像底图的同一区域。"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "reproduce": {
+  "datasets": {
+   "r_geom": {
+    "kind": "geometry",
+    "from": {
+     "artifact": {
+      "step": "n_seg",
+      "name": "n_seg.geojson"
+     }
+    }
+   }
+  },
+  "blocks": []
+ }
+}

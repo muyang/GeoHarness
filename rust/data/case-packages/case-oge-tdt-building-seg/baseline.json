@@ -1,0 +1,81 @@
+{
+ "schema_version": "3.1",
+ "id": "oge-tdt-building-seg-baseline",
+ "at": "2026-12-16T19:19:03+08:00",
+ "origin": "platform",
+ "parameters": {
+  "image": "Personal:MyData:myData/mogan_build_20261216191903_22657.tif",
+  "minArea": 0
+ },
+ "summary": {
+  "features": 113,
+  "image_bbox": [
+   114.480286,
+   30.641457,
+   114.492645,
+   30.649727
+  ]
+ },
+ "steps": [
+  {
+   "step": "n_seg",
+   "card_ref": "tdt_building_seg",
+   "execution_id": "job-62c5eb77-cf23-4174-9800-f8cb8a51a45e",
+   "at": "2026-12-16T19:19:03+08:00",
+   "status": "succeeded",
+   "input_bindings": {}
+  }
+ ],
+ "provenance": {
+  "operator": "tdt_building_seg",
+  "job": "job-62c5eb77-cf23-4174-9800-f8cb8a51a45e",
+  "via": "/mogan/case/reproduce/building/upload（同一算子、同一参数格式）"
+ },
+ "geometry": {
+  "type": "FeatureCollection",
+  "features": [
+   {
+    "type": "Feature",
+    "properties": {
+     "aoi_id": "sample-aoi",
+     "name": "示例影像范围"
+    },
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        114.480286,
+        30.641457
+       ],
+       [
+        114.492645,
+        30.641457
+       ],
+       [
+        114.492645,
+        30.649727
+       ],
+       [
+        114.480286,
+        30.649727
+       ],
+       [
+        114.480286,
+        30.641457
+       ]
+      ]
+     ]
+    }
+   }
+  ]
+ },
+ "outputs": {
+  "n_seg.output_geojson": {
+   "file": "evidence/result-3857.geojson",
+   "crs": "EPSG:3857",
+   "features": 113,
+   "sha256": "f26d5d671c82b0f1fa4187927ab9fc717448840bcf68b49ffacc8cfa3868d72c"
+  }
+ }
+}

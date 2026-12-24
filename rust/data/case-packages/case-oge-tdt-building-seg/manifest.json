@@ -1,0 +1,113 @@
+{
+ "schema_version": "3.1",
+ "profile": "solution-case/3",
+ "id": "mogan.case.oge-tdt-building-seg",
+ "geocard_ref": "mogan.case.oge-tdt-building-seg",
+ "version": "1.0.1",
+ "title": "建筑提取模型",
+ "subtitle": "同一套 GPU 建筑提取模型，在高分辨率影像上能提取出哪些建筑？最小过滤面积（min-area）改变后，结果会怎么变？换城市或换数据源时，这套流程还成立吗？",
+ "region": "湖北武汉 · 建筑提取样例区（复现可上传任意影像）",
+ "question": "同一套 GPU 建筑提取模型，在高分辨率影像上能提取出哪些建筑？最小过滤面积（min-area）改变后，结果会怎么变？换城市或换数据源时，这套流程还成立吗？",
+ "method": "基于 OGE 算子 tdt_building_seg（tdt_multi_seg 镜像 0920，GPU），输入高分辨率影像瓦片，输出建筑轮廓 FeatureCollection；以 2026-08-06 真实运行记录为线索，展示样例区、参数与使用边界。",
+ "subcategory": [
+  "单算子"
+ ],
+ "trust": {
+  "level": "platform-verified",
+  "note": "基线为 2026-12-16 在 OGE 上的真实运行（tdt_building_seg，作业 job-62c5eb77），输入是本平台影像底图的示例影像；输出图斑作为证据随包保存并核对摘要。"
+ },
+ "catalog": {
+  "title": "建筑提取模型",
+  "question": "同一套 GPU 建筑提取模型，在高分辨率影像上能提取出哪些建筑？最小过滤面积（min-area）改变后，结果会怎么变？换城市或换数据源时，这套流程还成立吗？",
+  "region": "湖北武汉 · 建筑提取样例区（复现可上传任意影像）",
+  "summary": "基于 OGE 算子 tdt_building_seg（tdt_multi_seg 镜像 0920，GPU），输入高分辨率影像瓦片，输出建筑轮廓 FeatureCollection；以 2026-08-06 真实运行记录为线索，展示样例区、参数与使用边界。"
+ },
+ "en": {
+  "title": "Building extraction model",
+  "purpose": "What buildings can one GPU building-extraction model recover from high-resolution imagery? How does the minimum filter area (min-area) change the result, and does the workflow hold when the city or data source changes?",
+  "summary": "The OGE operator tdt_building_seg (tdt_multi_seg image 0920, GPU) takes high-resolution imagery tiles and returns building-footprint GeoJSON; a real run on 2026-08-06 anchors the sample area, parameters and limits."
+ },
+ "x-origin": {
+  "source": ".138:80 公开教程包与目录记录（2026-12-16 只读抓取）",
+  "tutorial": "oge-tdt-building-seg",
+  "profile": "operator-tutorial/1"
+ },
+ "files": [
+  {
+   "path": "geocard.json",
+   "role": "core",
+   "sha256": "ce3d000e8309f707d04e087e6f25309d8da9c1f13d884b847eb58b43ee160212",
+   "bytes": 647,
+   "media_type": "application/json"
+  },
+  {
+   "path": "recipe.json",
+   "role": "core",
+   "sha256": "23c3636ede44a70222de8b424c8eb65af45e4496aa2da26c0963765dadb8cae5",
+   "bytes": 1664,
+   "media_type": "application/json"
+  },
+  {
+   "path": "lock.json",
+   "role": "core",
+   "sha256": "dfe599a85ee4bfb16cd6eb92884b56973258b83991bfdbbbdfa897d908b222a0",
+   "bytes": 1179,
+   "media_type": "application/json"
+  },
+  {
+   "path": "story.json",
+   "role": "core",
+   "sha256": "493be754763ac997ee207263f0e3c311e0c85534e0e7dcb04011064e0948e266",
+   "bytes": 4433,
+   "media_type": "application/json"
+  },
+  {
+   "path": "baseline.json",
+   "role": "core",
+   "sha256": "395433afb506449d1422421807adaab308e34b585cfb21cbe91374cfe1e6bc86",
+   "bytes": 1566,
+   "media_type": "application/json"
+  },
+  {
+   "path": "data/aoi.geojson",
+   "role": "data",
+   "sha256": "d0f60317f6b8e1bc469e25360106929f2c00eabb1a404c823bb6345035da10ae",
+   "bytes": 312,
+   "media_type": "application/geo+json",
+   "origin": {
+    "kind": "authored",
+    "note": "示例影像的范围"
+   }
+  },
+  {
+   "path": "data/result.geojson",
+   "role": "data",
+   "sha256": "f59778d0b6f1d80747d2eaeb2b684927ab7b8f54015e431f0ac64814c1088e93",
+   "bytes": 415549,
+   "media_type": "application/geo+json",
+   "origin": {
+    "kind": "derived",
+    "from": [
+     "lock:mogan.case.oge-tdt-building-seg.baseline"
+    ],
+    "tool": "case-package/scripts/derive/geojson_4326.py (case-package 2026.11.18-v3)",
+    "config": "case-package/examples/solution-case-3-1-operator/case-oge-tdt-building-seg/build.json#/derive/0",
+    "note": "基线运行输出的 113 个面要素，由 EPSG:3857 换算为 EPSG:4326（8 位小数）"
+   }
+  },
+  {
+   "path": "evidence/result-3857.geojson",
+   "role": "evidence",
+   "sha256": "f26d5d671c82b0f1fa4187927ab9fc717448840bcf68b49ffacc8cfa3868d72c",
+   "bytes": 590511,
+   "media_type": "application/geo+json",
+   "origin": {
+    "kind": "run-output",
+    "step": "n_seg",
+    "output": "output_geojson",
+    "execution_id": "job-62c5eb77-cf23-4174-9800-f8cb8a51a45e",
+    "note": "基线运行输出的图斑（EPSG:3857）"
+   }
+  }
+ ]
+}

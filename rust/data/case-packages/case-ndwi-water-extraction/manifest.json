@@ -1,0 +1,120 @@
+{
+ "schema_version": "3.1",
+ "profile": "solution-case/3",
+ "id": "mogan.case.ndwi-water-extraction",
+ "geocard_ref": "mogan.case.ndwi-water-extraction",
+ "version": "1.0.0",
+ "title": "Landsat 8 数据集 NDWI 水体提取",
+ "subtitle": "Coverage.NDWI 单算子案例 · 自选范围与影像，在线复现",
+ "region": "浙江德清 · 对河口水库一带（复现可换范围与影像）",
+ "question": "用 Landsat 8 的绿光与近红外波段，能否稳定地把水体从山地与林地中分出来？换一景影像或换一块范围，结果是否一致？",
+ "method": "归一化水体指数 NDWI = (Green − NIR) / (Green + NIR)。在 OGE 上按景号读取 Landsat 8 C02 L1 影像，按研究范围裁切、转浮点后计算 NDWI 并导出 GeoTIFF；页面按阈值（默认 0）把 NDWI ≥ 阈值的像元标为水体。",
+ "subcategory": [
+  "单算子"
+ ],
+ "trust": {
+  "level": "platform-verified",
+  "note": "基线为 2026-12-16 在 OGE 上的真实运行（工作台执行器，任务 52f74cd6），导出文件作为证据随包保存并核对摘要。"
+ },
+ "catalog": {
+  "title": "Landsat 8 数据集 NDWI 水体提取",
+  "question": "用绿光与近红外波段，能否稳定地把水体分出来？",
+  "region": "浙江德清 · 对河口水库一带",
+  "summary": "Coverage.NDWI 单算子案例：左图右参的迷你工作台，自选研究范围与 Landsat 8 影像，在 OGE 上真实重算，并与基线并排对照。"
+ },
+ "en": {
+  "title": "Landsat 8 NDWI Water Extraction",
+  "purpose": "For extracting water body features",
+  "summary": "The Normalized Difference Water Index (NDWI) subtracts the near-infrared band from the green band and divides by their sum: (Green - NIR) / (Green + NIR). On Landsat 8 it is computed using green band B3 and near-infrared band B5, and the result is rendered with a five-level color ramp from min -1 to max 1, for extracting water body features.",
+  "subtitle": "Single-operator case (Coverage.NDWI) · pick your own area and scene, re-run online"
+ },
+ "x-origin": {
+  "source": ".138:80 公开教程包与目录记录（2026-12-16 只读抓取）",
+  "tutorial": "oge-ndwi-water-extraction",
+  "profile": "operator-tutorial/1"
+ },
+ "files": [
+  {
+   "path": "geocard.json",
+   "role": "core",
+   "sha256": "4f6b20abf63a69a361caeaa4fc3ab90e36fcad48c2e01c0c069a8066df43f1e5",
+   "bytes": 991,
+   "media_type": "application/json"
+  },
+  {
+   "path": "recipe.json",
+   "role": "core",
+   "sha256": "6e87c200cd1c59dd4f0bda6a78004b00d6abc018f1eca3ec6d73689b5dab2fb7",
+   "bytes": 5509,
+   "media_type": "application/json"
+  },
+  {
+   "path": "lock.json",
+   "role": "core",
+   "sha256": "a2375dd6d016d3b0742b8b5230ea2e78421d369473e712f7d17faf80afb4c69b",
+   "bytes": 1069,
+   "media_type": "application/json"
+  },
+  {
+   "path": "story.json",
+   "role": "core",
+   "sha256": "b3dfc11bfc46b6818e676048f74fc1f39ff1d1d7442664073509088aed215266",
+   "bytes": 5061,
+   "media_type": "application/json"
+  },
+  {
+   "path": "baseline.json",
+   "role": "core",
+   "sha256": "23051b6850ea2ab0c18ed425cd02ddcad7c14a1877672a460111fe3e7e78d724",
+   "bytes": 1877,
+   "media_type": "application/json"
+  },
+  {
+   "path": "data/aoi.geojson",
+   "role": "data",
+   "sha256": "f444e7708c96a2dd00df98225db68c0770d6ace77f6cf01350538fe28369a8c2",
+   "bytes": 292,
+   "media_type": "application/geo+json",
+   "origin": {
+    "kind": "derived",
+    "from": [
+     "baseline:parameters"
+    ],
+    "tool": "case-package/scripts/derive/ndwi_grid.py (case-package 2026.11.18-v3)",
+    "config": "case-package/examples/solution-case-3-1-operator/case-ndwi-water-extraction/build.json#/derive/0",
+    "note": "基线运行的研究范围（bbox）"
+   }
+  },
+  {
+   "path": "data/grids/ndwi.bin",
+   "role": "data",
+   "sha256": "f10712c21cbe24137f34841393ebc7a26e69c55c176218d83d770f1f7cf2a004",
+   "bytes": 235008,
+   "media_type": "application/octet-stream",
+   "origin": {
+    "kind": "derived",
+    "from": [
+     "lock:mogan.case.ndwi-water-extraction.baseline"
+    ],
+    "tool": "case-package/scripts/derive/ndwi_grid.py (case-package 2026.11.18-v3)",
+    "config": "case-package/examples/solution-case-3-1-operator/case-ndwi-water-extraction/build.json#/derive/0",
+    "note": "OGE NDWI 导出（EPSG:3857 COG）双线性重投影到 WGS84 0.00015° 规则格网 408×288，int16，scale=10000，nodata=-32768；有效像元 117286"
+   }
+  },
+  {
+   "path": "evidence/ndwi_baseline.tif",
+   "role": "evidence",
+   "sha256": "4058f3580e38f1049739351879057de3b9a96dd371fd3cd41959d017f9951fa8",
+   "bytes": 592707,
+   "media_type": "image/tiff",
+   "origin": {
+    "kind": "run-output",
+    "step": "n_export",
+    "output": "ndwi",
+    "artifact": "n_export.tif",
+    "execution_id": "52f74cd6e67c4a4a901969e65d9bbf26",
+    "note": "基线运行导出的 NDWI（OGE 导出，后端转 COG）"
+   }
+  }
+ ]
+}

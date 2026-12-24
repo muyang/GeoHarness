@@ -1,0 +1,30 @@
+{
+ "schema_version": "3.1",
+ "recipe_id": "recipe://mogan/ndwi-water-extraction@1.0.0",
+ "locked_at": "2026-12-16T09:35:25Z",
+ "sources": [
+  {
+   "id": "landsat8-l1-119039-20210114",
+   "card_ref": "LC08_C02_L1",
+   "title": "Landsat 8 C02 L1 影像（景号 LC08_L1TP_119039_20210114_20210308_02_T1）",
+   "provenance": "OGE 数据产品 LC08_C02_L1，景号 LC08_L1TP_119039_20210114_20210308_02_T1（2021-01-14 过境，云量 6.9%）；2026-12-16 经 OGE 影像检索按研究范围检出。",
+   "licence": "USGS Landsat Public Domain"
+  },
+  {
+   "id": "ndwi-baseline-export",
+   "card_ref": "mogan.case.ndwi-water-extraction.baseline",
+   "title": "基线运行导出的 NDWI GeoTIFF",
+   "provenance": "2026-12-16 OGE 运行（任务 52f74cd6）导出、后端转 COG 的结果文件。",
+   "licence": "运行成果，归案例基线记录",
+   "snapshot": {
+    "files": [
+     {
+      "path": "evidence/ndwi_baseline.tif",
+      "bytes": 592707,
+      "sha256": "4058f3580e38f1049739351879057de3b9a96dd371fd3cd41959d017f9951fa8"
+     }
+    ]
+   }
+  }
+ ]
+}

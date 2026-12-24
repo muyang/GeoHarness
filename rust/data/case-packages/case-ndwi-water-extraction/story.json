@@ -1,0 +1,244 @@
+{
+ "schema_version": "3.1",
+ "page": {
+  "kind": "standard",
+  "landing": "bench"
+ },
+ "texts": {
+  "footer": "Landsat 8 NDWI 水体提取 · OGE Coverage.NDWI · 2026-12-16 基线运行",
+  "limitation": "NDWI 对阴影、湿润裸地和部分城镇表面也会给出偏高值；阈值 0 适合大部分开阔深水与清洁湖泊，浑浊或浅水需调阈值或改用 MNDWI（B6）。"
+ },
+ "hero": [
+  {
+   "value": {
+    "summary": "water_fraction_at_0"
+   },
+   "unit": "fraction",
+   "digits": 1,
+   "label": "基线水体占比（阈值 0）"
+  },
+  {
+   "value": {
+    "summary": "ndwi_mean"
+   },
+   "unit": "number",
+   "digits": 3,
+   "label": "基线 NDWI 均值"
+  }
+ ],
+ "datasets": {
+  "g_ndwi": {
+   "kind": "grid",
+   "from": {
+    "file": "data/grids/ndwi.bin"
+   },
+   "encoding": {
+    "dtype": "int16",
+    "byte_order": "little",
+    "scale": 10000,
+    "nodata": -32768
+   },
+   "x": {
+    "name": "lon",
+    "start": 119.846875,
+    "step": 0.00015,
+    "n": 408
+   },
+   "y": {
+    "name": "lat",
+    "start": 30.507475,
+    "step": 0.00015,
+    "n": 288
+   }
+  },
+  "aoi_geom": {
+   "kind": "geometry",
+   "from": {
+    "file": "data/aoi.geojson"
+   },
+   "key": "aoi_id",
+   "label_field": "name",
+   "crs": "EPSG:4326"
+  }
+ },
+ "selectors": [
+  {
+   "id": "threshold",
+   "label": "水体判定阈值",
+   "ui": "slider",
+   "options": {
+    "range": {
+     "min": -0.2,
+     "max": 0.2,
+     "step": 0.01
+    }
+   },
+   "default": 0
+  }
+ ],
+ "metrics": {
+  "ndwi": {
+   "label": "NDWI",
+   "short": "NDWI",
+   "unit": "number",
+   "digits": 3,
+   "grid": {
+    "dataset": "g_ndwi",
+    "ramp": {
+     "stops": [
+      "#b2182b",
+      "#ef8a62",
+      "#f7f7f7",
+      "#67a9cf",
+      "#2166ac"
+     ]
+    },
+    "min": -0.5,
+    "max": 0.5,
+    "label": "NDWI（−0.5 … 0.5）"
+   }
+  },
+  "water": {
+   "label": "水体掩膜",
+   "short": "水体",
+   "unit": "number",
+   "digits": 3,
+   "grid": {
+    "dataset": "g_ndwi",
+    "ramp": {
+     "stops": [
+      "#f7f7f7",
+      "#2166ac"
+     ]
+    },
+    "min": -0.5,
+    "max": 0.5,
+    "label": "NDWI ≥ 阈值 = 水体",
+    "classes": {
+     "breaks": [
+      "$threshold"
+     ],
+     "colours": [
+      "transparent",
+      "#1d6fe0"
+     ],
+     "labels": [
+      "非水体",
+      "水体"
+     ]
+    }
+   }
+  }
+ },
+ "map_defaults": {
+  "view": "2d",
+  "basemap": "imagery"
+ },
+ "chapters": [
+  {
+   "id": "bench",
+   "number": "01",
+   "short": "复现工作台",
+   "title": "检索影像与范围，在线复现 NDWI",
+   "description": "在地图上框选研究范围，按日期检索并选取一景 Landsat 8 影像，换绿光 / 近红外波段，点「开始复现」即在 OGE 上用同一张流图重算 NDWI，结果直接上图并与基线并排。阈值滑块只改变页面上的水体判定，不需要重算。",
+   "insight": "复现工作台支持自主检索影像：换一景汛期或枯水期的影像重算，可直观看到水库水面的季节变化。",
+   "defaults": {
+    "metric": "ndwi",
+    "tab": "rerun"
+   },
+   "stage": {
+    "map": {
+     "type": "map",
+     "label": "结果上图",
+     "sublabel": "基线：2021-01-14 Landsat 8 · 2026-12-16 OGE 运行",
+     "fit": [
+      119.835,
+      30.5,
+      119.92,
+      30.558
+     ],
+     "picker": "none",
+     "metrics": [
+      "ndwi",
+      "water"
+     ],
+     "layers": [
+      {
+       "type": "grid",
+       "metric": "ndwi",
+       "label": "基线 NDWI"
+      },
+      {
+       "type": "grid",
+       "metric": "water",
+       "label": "基线水体掩膜",
+       "visible": false
+      },
+      {
+       "type": "grid",
+       "metric": "ndwi",
+       "label": "复现 NDWI",
+       "rerun": "r_ndwi",
+       "visible": false
+      },
+      {
+       "type": "grid",
+       "metric": "water",
+       "label": "复现水体掩膜",
+       "rerun": "r_ndwi",
+       "visible": false
+      },
+      {
+       "type": "vector",
+       "data": "aoi_geom",
+       "geom": "line",
+       "colour": "#ffd84d",
+       "label": "基线研究范围"
+      }
+     ]
+    },
+    "side": [
+     {
+      "id": "rerun",
+      "tab": "复现参数",
+      "blocks": [
+       {
+        "type": "rerun",
+        "display": "panel"
+       },
+       {
+        "type": "selector",
+        "selector": "threshold"
+       }
+      ]
+     },
+     {
+      "id": "about",
+      "tab": "算子说明",
+      "blocks": [
+       {
+        "type": "text",
+        "format": "markdown",
+        "text": "**Coverage.NDWI**：(Green − NIR) / (Green + NIR)，值域 [−1, 1]，正值多为水体。\n\n- 输入：Landsat 8 C02 L1 影像（OGE 产品 LC08_C02_L1）\n- 参数：greenBandName（默认 B3）、nirBandName（默认 B5；换 B6 即 MNDWI）\n- 注意：波段先转浮点再计算；研究范围须先重投影到影像所在 UTM 带再裁切。"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "reproduce": {
+  "datasets": {
+   "r_ndwi": {
+    "kind": "grid",
+    "from": {
+     "artifact": {
+      "step": "n_export",
+      "name": "n_export.tif"
+     }
+    }
+   }
+  },
+  "blocks": []
+ }
+}

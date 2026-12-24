@@ -38,6 +38,10 @@ export interface MapTip { title: string; value: string; sub?: string }
 
 const BASEMAPS: Record<string, { tiles: string[]; attribution: string }> = {
   osm: { tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], attribution: '© OpenStreetMap contributors' },
+  imagery: {
+    tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+    attribution: '© Esri, Maxar, Earthstar Geographics',
+  },
 };
 
 const RAMP = ['#FDE7D6', '#F7B98C', '#EC8A4F', '#C9531A', '#86300E'];
@@ -84,7 +88,7 @@ const FIT_PAD = { top: 52, bottom: 30, left: 28, right: 28 };
  * Linked views: `selected` zones are outlined, the `hovered` one too; pointing at a zone calls `onHover` and shows
  * `describe` as a tooltip, clicking calls `onPick` (null on empty map). `children` float over the map (a time bar).
  */
-export function MapView({ layers, bbox, onMove, height = 360, legend = true, cooperative = false, drawBox = false, onBox, selected, hovered, onHover, onPick, describe, children }: { layers: MapLayer[]; bbox?: number[]; onMove?: (bbox: [number, number, number, number]) => void; height?: number | string; legend?: boolean; cooperative?: boolean; drawBox?: boolean; onBox?: (bbox: [number, number, number, number]) => void; selected?: string[]; hovered?: string | null; onHover?: (id: string | null) => void; onPick?: (id: string | null) => void; describe?: (props: Record<string, unknown>, layer: MapLayer) => MapTip | null; children?: ReactNode }) {
+export function MapView({ layers, bbox, onMove, height = 360, legend = true, cooperative = false, drawBox = false, onBox, selected, hovered, onHover, onPick, describe, basemap = 'osm', children }: { layers: MapLayer[]; bbox?: number[]; onMove?: (bbox: [number, number, number, number]) => void; height?: number | string; legend?: boolean; cooperative?: boolean; drawBox?: boolean; onBox?: (bbox: [number, number, number, number]) => void; selected?: string[]; hovered?: string | null; onHover?: (id: string | null) => void; onPick?: (id: string | null) => void; describe?: (props: Record<string, unknown>, layer: MapLayer) => MapTip | null; basemap?: 'osm' | 'imagery' | 'vector' | 'global-vector'; children?: ReactNode }) {
   const { t } = useI18n();
   const el = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<(MapTip & { x: number; y: number }) | null>(null);
@@ -155,10 +159,21 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
   }, [drawBox]);
 
   useEffect(() => {
-    const b = BASEMAPS.osm;
+    const b = BASEMAPS[basemap === 'imagery' ? 'imagery' : 'osm'];
     const m = new maplibregl.Map({
       container: el.current!,
-      style: { version: 8, sources: { base: { type: 'raster', tiles: b.tiles, tileSize: 256, attribution: b.attribution } }, layers: [{ id: 'base', type: 'raster', source: 'base', paint: { 'raster-saturation': -1, 'raster-contrast': -0.25, 'raster-brightness-min': 0.18, 'raster-opacity': 0.9 } }] },
+      style: {
+        version: 8,
+        sources: { base: { type: 'raster', tiles: b.tiles, tileSize: 256, attribution: b.attribution } },
+        layers: [{
+          id: 'base',
+          type: 'raster',
+          source: 'base',
+          paint: basemap === 'imagery'
+            ? { 'raster-opacity': 0.95 }
+            : { 'raster-saturation': -1, 'raster-contrast': -0.25, 'raster-brightness-min': 0.18, 'raster-opacity': 0.9 },
+        }],
+      },
       bounds: (bbox as LngLatBoundsLike) ?? [114.2, 30.5, 114.4, 30.66],
       fitBoundsOptions: { padding: FIT_PAD, maxZoom: 13 },
       renderWorldCopies: false,
@@ -217,7 +232,7 @@ export function MapView({ layers, bbox, onMove, height = 360, legend = true, coo
     });
     ro.observe(el.current!);
     return () => { ro.disconnect(); m.remove(); map.current = null; ready.current = false; };
-  }, []);
+  }, [basemap]);
 
   useEffect(() => {
     pending.current = layers;

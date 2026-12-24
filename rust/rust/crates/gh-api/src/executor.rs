@@ -40,9 +40,13 @@ fn request_temporal(task: &Value, pinned: Option<&str>) -> Option<Value> {
         if period.len() == 4 && period.chars().all(|c| c.is_ascii_digit()) {
             return Some(json!({ "start": format!("{period}-01-01"), "end": format!("{period}-12-31") }));
         }
-        // `YYYY-MM-DD..YYYY-MM-DD` or a single year-like token: let the node read it as a period if it can.
-        if let Some((a, b)) = period.split_once("..") {
+        // `YYYY-MM-DD..YYYY-MM-DD` (internal) or the reference form
+        // `YYYY-MM-DD/YYYY-MM-DD` (a pinned card ref): both carry a period.
+        if let Some((a, b)) = period.split_once("..").or_else(|| period.split_once('/')) {
             return Some(json!({ "start": a, "end": b }));
+        }
+        if period.len() == 10 && period.as_bytes().get(4) == Some(&b'-') {
+            return Some(json!({ "start": period, "end": period }));
         }
         return None;
     }
@@ -808,6 +812,120 @@ pub(crate) fn runs_root() -> std::path::PathBuf {
                 .join("data")
                 .join("runs")
         })
+}
+
+/// Materialise OGE references that are final results.
+///
+/// OGE operators compose scripts lazily: until `oge.export` is called the
+/// output is only an expression. The reference TypeScript executor runs that
+/// export for a final result so a case/story can actually show the map and the
+/// report can list it. Rust used to leave the expression in evidence, which
+/// made an otherwise successful case run look empty outside the canvas.
+/// Returns false when a final result could not be materialised.
+fn materialise_final_oge(
+    run_id: &str,
+    steps: &[Value],
+    evidence: &mut [Value],
+) -> bool {
+    let consumed: std::collections::HashSet<String> = steps
+        .iter()
+        .filter_map(|step| step.get("inputs").and_then(Value::as_object))
+        .flat_map(|inputs| inputs.values())
+        .filter_map(Value::as_str)
+        .filter_map(|reference| reference.strip_prefix("step:"))
+        .filter_map(|rest| rest.split_once('.').map(|(step, _)| step.to_string()))
+        .collect();
+    let Some(oge) = crate::node::find("oge") else {
+        return true;
+    };
+    let runs = runs_root();
+    let mut all_ok = true;
+    for entry in evidence.iter_mut() {
+        let step_id = entry
+            .get("stepId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if step_id.is_empty()
+            || consumed.contains(&step_id)
+            || entry.get("status").and_then(Value::as_str) != Some("ok")
+        {
+            continue;
+        }
+        let Some(outputs) = entry.get("outputs").and_then(Value::as_object).cloned() else { continue };
+        let out_dir = runs.join(run_id).join(&step_id).join("oge");
+        let mut checks: Vec<Value> = Vec::new();
+        for (port, value) in outputs {
+            let lazy = value.get("oge").is_some()
+                && value.get("path").is_none()
+                && value.get("keptOn").is_none();
+            if !lazy {
+                continue;
+            }
+            let payload = json!({
+                "skill": "oge.export",
+                "params": {
+                    "inputs": { "value": value },
+                    "params": { "name": format!("{step_id}_{port}") },
+                    "out_dir": out_dir.to_string_lossy(),
+                },
+            });
+            let call = crate::node::execute_with_timeout(&oge, payload, 600);
+            if call.ok {
+                let mut ports = node_outputs(&call.result);
+                let _ = std::fs::create_dir_all(&out_dir);
+                let transferred = bring_back_ports(&mut ports, &oge, &out_dir);
+                match transferred {
+                    Ok(mut trailer) if ports.values().next().is_some() => {
+                        let mut materialised = ports.values().next().cloned().unwrap_or(Value::Null);
+                        if let Some(obj) = materialised.as_object_mut() {
+                            if let Some(semantic) = value.get("semantic") {
+                                obj.insert("semantic".into(), semantic.clone());
+                            }
+                            if let Some(outputs) = entry.get_mut("outputs").and_then(Value::as_object_mut) {
+                                outputs.insert(port.clone(), materialised.clone());
+                            }
+                        }
+                        checks.append(&mut trailer);
+                        checks.push(json!({
+                            "name": "oge.executed",
+                            "ok": true,
+                            "detail": materialised.get("summary").cloned().unwrap_or(json!("OGE result materialised")),
+                        }));
+                    }
+                    Ok(_) => {
+                        all_ok = false;
+                        checks.push(json!({
+                            "name": "oge.executed",
+                            "ok": false,
+                            "detail": "OGE export returned no materialised value",
+                        }));
+                    }
+                    Err(error) => {
+                        all_ok = false;
+                        checks.push(json!({
+                            "name": "oge.executed",
+                            "ok": false,
+                            "detail": error,
+                        }));
+                    }
+                }
+            } else {
+                all_ok = false;
+                checks.push(json!({
+                    "name": "oge.executed",
+                    "ok": false,
+                    "detail": call.error.unwrap_or_else(|| "OGE export failed".into()),
+                }));
+            }
+        }
+        if !checks.is_empty() {
+            if let Some(list) = entry.get_mut("checks").and_then(Value::as_array_mut) {
+                list.extend(checks);
+            }
+        }
+    }
+    all_ok
 }
 
 /// Pull result files a node kept on its own host into our run folder, and
@@ -3376,6 +3494,13 @@ pub fn execute_plan(
             .unwrap_or(f64::MAX);
         ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // OGE composes lazily. A final OGE result is evaluated now so the run has
+    // a real artifact to show and to report, just as the reference executor
+    // does. A failed materialisation means there is no final result.
+    if !failed && !materialise_final_oge(&run_id, &steps, &mut evidence) {
+        failed = true;
+    }
 
     let wall_ms = began.elapsed().as_millis() as u64;
     let acceptance = if failed { json!({}) } else { run_auto_acceptance(store, task, &evidence) };

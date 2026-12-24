@@ -65,7 +65,10 @@ export const Plan = z
   .object({
     id: z.string(),
     taskId: z.string().optional(),
-    origin: z.enum(['llm', 'template', 'manual']),
+    /** `case` replays a published case's recipe; it is not a fresh planner output. */
+    origin: z.enum(['llm', 'template', 'manual', 'case']),
+    /** The case whose recipe this plan replays (set when origin is `case`). */
+    caseId: z.string().optional(),
     attempt: z.number().int().positive().default(1),
     steps: z.array(PlanStep),
     /** Assumptions the planner made, carried into the evidence chain. */

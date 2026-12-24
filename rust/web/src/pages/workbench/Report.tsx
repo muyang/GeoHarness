@@ -3,6 +3,7 @@ import { type ReactNode } from 'react';
 import type { Run, TaskSpec } from '../../../../shared/schema/index.ts';
 import { useI18n } from '../../i18n/index.ts';
 import { useCards } from '../../lib/data.ts';
+import { href } from '../../lib/router.ts';
 import { Icon } from '../../components/Icon.tsx';
 import type { Plan } from '../../../../shared/schema/index.ts';
 import type { ReadinessView } from '../../lib/store.ts';
@@ -15,6 +16,8 @@ export interface ReportView {
   method: { name: string }[];
   citations: { n: number; cardId: string; name: string; provider: string; doi?: string }[];
   caveats: string[]; assumptions: string[]; review?: ReadinessView;
+  /** The published case this run reproduced, when there is one. */
+  case?: { kind?: string; id: string; title: string; packageId?: string; schemaVersion?: string };
 }
 
 /** What a report holds, counted: maps, charts, tables, text (story, caveats, assumptions), data sources, references. */
@@ -67,6 +70,7 @@ export function ReportDetails({ task, plan, run, rep, concept, onResults }: { ta
     <div className="stack-s">
       <p className="xs muted">{t(rep ? 'cv.reportHint' : 'cv.reportPlannedHint')}</p>
       {sect('cv.rep.question', <p className="small">{rep?.question ?? task?.utterance ?? '—'}{(rep?.area ?? task?.area.value?.name) ? <span className="muted"> · {rep?.area ?? task?.area.value?.name}</span> : null}</p>)}
+      {rep?.case && <div className="xs"><span className="lbl">{t('cv.rep.case')}</span> <a href={href(rep.case.kind === 'package' ? 'story' : 'card', rep.case.id)}>{rep.case.title}</a>{rep.case.packageId && <span className="muted"> · {rep.case.packageId}</span>}</div>}
       {sect('cv.rep.data', <ul className="xs">{data.map((id) => <li key={id}>{name(id)}</li>)}</ul>)}
       {sect('cv.rep.method', <span className="xs">{t('cv.rep.methodN', { n: plan?.steps.length ?? 0 })}</span>)}
       {sect('cv.rep.results', rep

@@ -1443,11 +1443,134 @@ async fn favorites_round_trip_per_user() {
 
 #[tokio::test]
 async fn no_case_node_means_an_empty_list_not_a_fake_card() {
+    let _guard = lock_secrets();
     let f = fixture();
     let cookie = sign_in(&f.app, "ann").await;
     let (status, _, body) = send(&f.app, with_cookie("GET", "/api/cases", &cookie, None)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, serde_json::json!([]));
+}
+
+/// A solution-case/3 package is published content on disk, not a user card, and
+/// still serves through the same case list/task endpoints as a run-published
+/// case. The story and file routes are the case reader's data plane.
+#[tokio::test]
+async fn a_solution_case_package_is_listed_with_its_story_task_and_files() {
+    let _guard = lock_secrets();
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("case-test");
+    std::fs::create_dir_all(package.join("data")).unwrap();
+    std::fs::write(
+        package.join("manifest.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": "3.1",
+            "profile": "solution-case/3",
+            "id": "mogan.case.test",
+            "title": "水体现状",
+            "subtitle": "单算子案例",
+            "question": "水体在哪里？",
+            "region": "浙江德清",
+            "method": "NDWI",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("story.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": "3.1",
+            "page": { "kind": "standard", "landing": "bench" },
+            "chapters": [{ "id": "bench", "title": "复现", "stage": { "side": [{ "id": "rerun", "tab": "复现", "blocks": [{ "type": "rerun", "display": "panel" }] }] } }],
+            "hero": [{ "label": "图斑数", "value": { "summary": "features" } }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("recipe.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version": "3.1",
+            "rerun": {
+                "engine": "workbench",
+                "params": [
+                    { "key": "aoi", "type": "aoi", "default": [119.8, 30.5, 119.9, 30.55] },
+                    { "key": "scene", "type": "scene", "default": "LC08_L1TP_119039_20210114_20210308_02_T1" }
+                ],
+                "graph": { "nodes": [], "edges": [] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("baseline.json"),
+        br#"{"summary":{"features":113},"at":"2026-12-16"}"#,
+    )
+    .unwrap();
+    std::fs::write(package.join("data/result.geojson"), br#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+
+    let previous = std::env::var("GH_CASE_PACKAGES_DIR").ok();
+    std::env::set_var("GH_CASE_PACKAGES_DIR", dir.path());
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("GH_CASE_PACKAGES_DIR", value),
+                None => std::env::remove_var("GH_CASE_PACKAGES_DIR"),
+            }
+        }
+    }
+    let _restore = Restore(previous);
+
+    let f = fixture();
+    let cookie = sign_in(&f.app, "ann").await;
+
+    let (status, _, cases) = send(&f.app, with_cookie("GET", "/api/cases", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{cases}");
+    let listed = cases.as_array().unwrap().iter().find(|case| case["id"] == "case-test").expect("the package is listed");
+    assert_eq!(listed["kind"], "package");
+    assert_eq!(listed["title"]["zh-CN"], "水体现状");
+    assert_eq!(listed["package"]["schemaVersion"], "3.1");
+    assert_eq!(listed["package"]["landing"], "bench");
+    assert_eq!(listed["package"]["rerunEngine"], "workbench");
+
+    let (status, _, story) = send(
+        &f.app,
+        with_cookie("GET", "/api/cases/case-test/story", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{story}");
+    assert_eq!(story["id"], "case-test");
+    assert_eq!(story["schemaVersion"], "3.1");
+    assert_eq!(story["story"]["chapters"][0]["id"], "bench");
+    assert_eq!(story["manifest"]["title"], "水体现状");
+    assert_eq!(story["assetBase"], "/api/cases/case-test/file/");
+
+    let (status, _, task) = send(
+        &f.app,
+        with_cookie("POST", "/api/cases/case-test/task", &cookie, Some(serde_json::json!({"params": {"scene": "changed"}, "lang": "en"}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    assert_eq!(task["task"]["caseId"], "case-test");
+    assert_eq!(task["task"]["lang"], "en");
+    assert_eq!(task["task"]["area"]["value"]["bbox"], serde_json::json!([119.8, 30.5, 119.9, 30.55]));
+    assert_eq!(task["task"]["params"]["value"]["scene"], "changed");
+
+    let (status, headers, _) = send(
+        &f.app,
+        with_cookie("GET", "/api/cases/case-test/file/data/result.geojson", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers[header::CONTENT_TYPE].to_str().unwrap().contains("geo+json"));
+
+    let (status, _, _) = send(
+        &f.app,
+        with_cookie("GET", "/api/cases/case-test/file/data", &cookie, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a directory is not a package file");
 }
 
 #[tokio::test]

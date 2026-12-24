@@ -16,6 +16,23 @@ export interface CaseInfo {
   chapters: { id: string; title: L10n; steps: string[]; reruns: boolean }[];
   node: { id: string; url: string; status: string; cards: number };
   panels: { crop: string; region: string }[];
+  /** solution-case/3 packages share this list with cases published from runs. */
+  kind?: 'package' | string;
+  package?: {
+    slug: string;
+    id?: string;
+    schemaVersion?: string;
+    profile?: string;
+    storyVersion?: string;
+    landing?: string;
+    rerunEngine?: string;
+    region?: unknown;
+    method?: unknown;
+    trust?: { level?: string; note?: string } | null;
+    tags?: unknown;
+    hero?: unknown[];
+    hasStory?: boolean;
+  };
 }
 
 let casesCache: Promise<CaseInfo[]> | null = null;

@@ -7,9 +7,10 @@ import { update, useApp } from '../lib/store.ts';
 import { go, href } from '../lib/router.ts';
 import { LevelBar, TypeTag } from '../components/bits.tsx';
 import { Icon } from '../components/Icon.tsx';
-import { loadCases } from '../components/CaseRun.tsx';
+import { loadCases, type CaseInfo } from '../components/CaseRun.tsx';
 import { Pager } from '../components/Pager.tsx';
 import { toggleFavorite, useFavorites } from '../lib/favorites.ts';
+import './case.css';
 
 const TYPES: (GeoCardType | 'all')[] = ['all', 'data', 'operator', 'model', 'workflow', 'skill', 'agent', 'knowledge'];
 const THEMES = ['all', 'geospatial', 'environmental', 'social', 'economic'] as const;
@@ -30,7 +31,8 @@ export function Marketplace({ initialType }: { initialType?: GeoCardType | 'all'
   const [favOnly, setFavOnly] = useState(false);
   const shown = res ? (favOnly ? res.cards.filter((c) => favs.includes(c.id)) : res.cards) : [];
   const [caseIds, setCaseIds] = useState<Set<string>>(new Set());
-  useEffect(() => { loadCases().then((cs) => setCaseIds(new Set(cs.map((c) => c.workflowId)))); }, []);
+  const [cases, setCases] = useState<CaseInfo[]>([]);
+  useEffect(() => { loadCases().then((cs) => { setCaseIds(new Set(cs.map((c) => c.workflowId))); setCases(cs); }); }, []);
   useEffect(() => setPage(1), [q, type, source, level, favOnly, theme, size]);
   const pages = Math.max(1, Math.ceil(shown.length / size));
   const cur = Math.min(page, pages);
@@ -48,6 +50,15 @@ export function Marketplace({ initialType }: { initialType?: GeoCardType | 'all'
   }, [q, type, source, level, theme]);
 
   const label = (id: string) => pick(kg.get(id)?.label).text || id;
+  const packageCases = cases.filter((item) => item.kind === 'package' && item.package?.hasStory);
+  const shownPackages = packageCases.filter((item) => {
+    const query = q.trim().toLowerCase();
+    if (!query) return true;
+    return [item.title?.en, item.title?.['zh-CN'], item.subtitle?.en, item.subtitle?.['zh-CN'], item.question?.en, item.question?.['zh-CN'], item.package?.profile, item.package?.region]
+      .filter(Boolean)
+      .some((text) => String(text).toLowerCase().includes(query));
+  });
+  const packagesVisible = shownPackages.length > 0 && (type === 'workflow' || type === 'all') && !favOnly;
 
   function useInCanvas(c: CardMeta) {
     update((st) => ({ canvasAdd: [...(st.canvasAdd ?? []), c.id] }));
@@ -99,6 +110,47 @@ export function Marketplace({ initialType }: { initialType?: GeoCardType | 'all'
           )}
         </div>
       </section>
+
+      {packagesVisible && (
+        <section className="case-market" aria-label={t('mk.casePackages')}>
+          <div className="row between">
+            <div>
+              <h2>{t('mk.casePackages')} <span className="case-pkg-count">{t('mk.casePackagesCount', { n: shownPackages.length })}</span></h2>
+              <p className="small muted">{t('mk.casePackagesHint')}</p>
+            </div>
+          </div>
+          <div className="case-pkg-grid">
+            {shownPackages.map((item) => {
+              const pkg = item.package!;
+              const title = pick(item.title).text;
+              const subtitle = pick(item.subtitle).text;
+              const question = pick(item.question).text;
+              const tags = Array.isArray(pkg.tags) ? pkg.tags.filter((tag): tag is string => typeof tag === 'string') : [];
+              const benchHref = href('story', item.id, pkg.landing || item.chapters[0]?.id || 'bench');
+              return (
+                <article key={item.id} className="case-pkg-card">
+                  <div className="row between">
+                    <span className="tag info">{t('mk.casePackage')} {pkg.schemaVersion ?? pkg.storyVersion ?? ''}</span>
+                    {pkg.trust?.level && <span className="tag ok">{String(pkg.trust.level)}</span>}
+                  </div>
+                  <h3>{title}</h3>
+                  {subtitle && <p className="small muted">{subtitle}</p>}
+                  {question && <p className="case-pkg-question small">{question}</p>}
+                  <div className="case-pkg-tags">
+                    {!!pkg.region && <span className="tag">{String(pkg.region)}</span>}
+                    {tags.slice(0, 3).map((tag) => <span key={tag} className="tag">{tag}</span>)}
+                    {pkg.rerunEngine && <span className="tag">{pkg.rerunEngine}</span>}
+                  </div>
+                  <footer className="row" style={{ gap: 6, marginTop: 'auto' }}>
+                    <a className="btn sm" href={href('story', item.id)}>{t('mk.openStory')}</a>
+                    <a className="btn sm pri" href={benchHref}>{t('mk.openBench')}</a>
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="market solo">
         <div className="stack">

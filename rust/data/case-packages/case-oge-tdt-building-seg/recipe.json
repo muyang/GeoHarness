@@ -1,0 +1,71 @@
+{
+ "schema_version": "3.1",
+ "id": "recipe://mogan/oge-tdt-building-seg@1.0.0",
+ "version": "1.0.0",
+ "steps": [
+  {
+   "id": "n_seg",
+   "skill": "tdt_building_seg",
+   "depends_on": [],
+   "inputs": {}
+  }
+ ],
+ "rerun": {
+  "engine": "workbench",
+  "graph": {
+   "schema_version": 1,
+   "id": "oge-tdt-building-seg",
+   "title": "建筑提取模型",
+   "nodes": [
+    {
+     "id": "n_seg",
+     "type": "platform:tdt_building_seg",
+     "card_id": "tdt_building_seg",
+     "node_id": "oge",
+     "position": {
+      "x": 200,
+      "y": 160
+     },
+     "params": {
+      "input_tif": "Personal:MyData:myData/mogan_build_20261216191903_22657.tif",
+      "min-area": 0,
+      "output_geojson": "case_seg"
+     }
+    }
+   ],
+   "edges": []
+  },
+  "params": [
+   {
+    "key": "image",
+    "type": "file",
+    "step": "n_seg",
+    "sends_as": "input_tif",
+    "accept": [
+     ".tif",
+     ".tiff"
+    ],
+    "max_mb": 50,
+    "default": "Personal:MyData:myData/mogan_build_20261216191903_22657.tif",
+    "label": "输入影像",
+    "hint": "上传高分辨率 GeoTIFF（约 0.5–1 m，RGB）；不上传则用示例影像。上传后会转为 8 位并设无数据值 0。"
+   },
+   {
+    "key": "minArea",
+    "type": "number",
+    "step": "n_seg",
+    "sends_as": "min-area",
+    "default": 0,
+    "min": 0,
+    "max": 10000,
+    "step_size": 100,
+    "unit": "m²",
+    "label": "最小图斑面积",
+    "hint": "最小过滤面积（平方米）小于此参数的对象将被去除。"
+   }
+  ],
+  "timeout_seconds": 1800,
+  "start_label": "最小图斑面积 {minArea}",
+  "note": "在 OGE 上按同一算子重算；只能改这里列出的参数。"
+ }
+}

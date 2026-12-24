@@ -70,8 +70,8 @@ fn catalogue_brief(store: &Shared, limit: usize) -> (Vec<String>, Vec<String>) {
     (ids, lines)
 }
 
-fn system_prompt(catalogue: &[String]) -> String {
-    format!(
+fn system_prompt(catalogue: &[String], guidance: &str) -> String {
+    let mut prompt = format!(
         r#"You plan a geospatial analysis with the cards below. Answer with one JSON object, nothing else.
 
 Shape:
@@ -87,7 +87,15 @@ Rules:
 Cards:
 {}"#,
         catalogue.join("\n")
-    )
+    );
+    if !guidance.trim().is_empty() {
+        prompt.push_str(
+            "\n\nGeoKG field guidance for this task (advisory: use it to choose the method and avoid pitfalls; \
+             the rules above and the catalogue still decide, and no card outside the list may be used):\n",
+        );
+        prompt.push_str(guidance.trim());
+    }
+    prompt
 }
 
 fn user_prompt(task: &Value) -> String {
@@ -172,7 +180,9 @@ pub fn plan(store: &Shared, task: &Value, task_id: &str) -> Result<Value, String
     let provider = llm::provider(&provider_id).ok_or_else(|| format!("unknown provider {provider_id}"))?;
     let model = llm::model_of(store, provider);
     let (known, lines) = catalogue_brief(store, 60);
-    let reply = llm::chat(store, &provider_id, &model, &system_prompt(&lines), &user_prompt(task))?;
+    let lang = task.get("lang").and_then(Value::as_str).unwrap_or("en");
+    let guidance = crate::geokg_skills::task_brief(task, lang, 1800);
+    let reply = llm::chat(store, &provider_id, &model, &system_prompt(&lines, &guidance), &user_prompt(task))?;
     let answer = parse_reply(&reply).ok_or_else(|| "the model did not answer with a JSON object".to_string())?;
     structurally_plausible(&answer, &known)?;
 
@@ -243,5 +253,19 @@ mod tests {
             { "id": "s2", "cardId": "gc:operator/b", "inputs": { "in": "step:s1.out" } }
         ]});
         assert!(structurally_plausible(&plan, &known).is_ok());
+    }
+
+    #[test]
+    fn the_planner_prompt_carries_geokg_guidance_only_when_present() {
+        let cards = vec!["- gc:data/a [data] in() out()".to_string()];
+        let bare = system_prompt(&cards, "");
+        assert!(!bare.contains("GeoKG field guidance"), "{bare}");
+        let guided = system_prompt(
+            &cards,
+            "Methods:\n- Exposure overlay: people where the hazard reaches.",
+        );
+        assert!(guided.contains("GeoKG field guidance"), "{guided}");
+        assert!(guided.contains("Exposure overlay"), "{guided}");
+        assert!(guided.contains("gc:data/a"), "the card catalogue stays in the prompt");
     }
 }

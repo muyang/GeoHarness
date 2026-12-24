@@ -126,6 +126,11 @@ export const TaskSpec = z
     /** Single-indicator tasks: keep only some zones ("the 10 lowest", "top 5"). Multi-criteria tasks use composite.select. */
     select: z.object({ rule: z.enum(['top_n', 'bottom_n']), value: z.number().int().positive() }).optional(),
     /**
+     * The case this task is reproducing. A case is a recipe, not a TaskSpec: when this is set the planner replays
+     * the case instead of reading the question afresh, and the Workbench/report keep the link back to the story.
+     */
+    caseId: z.string().optional(),
+    /**
      * Assets the user chose for this session (favourite cards selected in the chat or on the canvas): the planner
      * prefers them where their contract fits, and says which it used and which it could not.
      */

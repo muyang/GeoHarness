@@ -398,17 +398,21 @@ export function PlanInfo({ r }: { r: PlanResult }) {
   const plan = r.plan;
   const report = r.report;
   const workflow = r.attempts.find((a) => a.note?.startsWith('workflow '))?.note?.slice(9);
+  const casePackage = r.attempts.find((a) => a.note?.startsWith('case package '))?.note?.slice(13);
+  const caseMessage = (r as PlanResult & { caseMessage?: string }).caseMessage;
   return (
     <section className="stack-s">
       <span className="lbl">{t('wb.planning')}</span>
       <div className="row" style={{ gap: 6 }}>
-        <span className="tag info">{workflow ? t('wb.planner.workflow') : r.planner === 'llm' ? t('wb.planner.llm', { model: r.attempts.find((a) => a.note)?.note ?? 'LLM' }) : r.planner === 'manual' ? t('wb.planner.manual') : t('wb.planner.template')}</span>
+        <span className="tag info">{workflow ? t('wb.planner.workflow') : casePackage || r.planner === 'case' ? t('wb.planner.casePackage') : r.planner === 'llm' ? t('wb.planner.llm', { model: r.attempts.find((a) => a.note)?.note ?? 'LLM' }) : r.planner === 'manual' ? t('wb.planner.manual') : t('wb.planner.template')}</span>
         {report && <span className={`tag ${report.ok ? 'ok' : 'bad'}`}>{report.ok ? t('wb.valid') : t('wb.invalid')}</span>}
       </div>
       {workflow && <a className="mono xs" href={href('card', workflow)}>{workflow}</a>}
+      {casePackage && <a className="mono xs" href={href('story', casePackage)}>{casePackage}</a>}
       {r.notice && <div className="notice warn small">{t(`wb.llmNotice.${r.notice}`) === `wb.llmNotice.${r.notice}` ? t('wb.llmNotice.llm_error', { code: r.notice }) : t(`wb.llmNotice.${r.notice}`)}</div>}
+      {caseMessage && <div className="notice bad small">{caseMessage}</div>}
       {r.status === 'needs_input' && <div className="notice warn small"><b>{t('wb.questions')}</b> {r.questions.join(' ')}</div>}
-      {r.attempts.length > 0 && !workflow && (
+      {r.attempts.length > 0 && !workflow && !casePackage && (
         <ol className="row" style={{ listStyle: 'none', margin: 0, padding: 0, gap: 4 }} aria-label={t('wb.attempts')}>
           {r.attempts.map((a) => (
             <li key={a.n} className={`tag ${a.report?.ok ? 'ok' : 'warn'}`}>
