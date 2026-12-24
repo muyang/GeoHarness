@@ -16,9 +16,36 @@ export interface Gap {
   /** What the user could upload instead. */
   requirement?: { semantic: string; kind: string; geometry?: string; area?: string; bbox?: number[]; period?: string };
 }
+/** A satellite scene returned by the 240 capability node. */
+export interface SatelliteFeatureProperties {
+  title?: string; satellite?: string; platform?: string; sensor?: string; acquisitionDate?: string;
+  cloudCover?: number; resolution?: number | string; quicklook?: string; provider?: string; providerId?: string;
+  productLevel?: string; size?: string | number; storageStatus?: string; nameZh?: string; nameEn?: string; nameEs?: string;
+  [key: string]: unknown;
+}
+export interface SatelliteFeature { id?: string; collection?: string | null; properties?: SatelliteFeatureProperties }
+export interface SatelliteRecommendation {
+  type?: string; features?: SatelliteFeature[]; totalFeatures?: number; truncated?: boolean;
+  search_backend?: string | null; search_error?: unknown; coverage_warning?: unknown; disclaimer?: unknown;
+}
+export interface AgentCardView {
+  type: string; title?: string;
+  /** `satellite_recommendation` cards carry a compact 240 recommendation. */
+  data?: SatelliteRecommendation;
+  /** `table` cards (the 239 query tool) carry rows in a stable order. */
+  rows?: Record<string, unknown>[]; rowsTotal?: number;
+  items?: unknown[];
+}
+export interface AgentAnswerView {
+  id: string; name?: string; kind?: string; capability?: string; status?: string; route?: string | null;
+  interrupted?: boolean; conversationId?: string; baseUrl?: string; cards?: AgentCardView[];
+  error?: { code?: string; message?: string };
+}
+export interface AgentUnavailableView { family: 'satellite' | 'sdg' | string; node?: string; name?: string; missing?: string[] }
+
 /** A question or a search answered without a TaskSpec (server/planner/intent.ts). */
 export interface AnswerView {
-  intent: 'query' | 'retrieval'; text: string; by: 'llm' | 'rules';
+  intent: 'query' | 'retrieval' | 'agent'; text: string; by: 'llm' | 'rules' | 'agent';
   places: { key: string; kind: string; name: string; bbox: [number, number, number, number]; parent?: string; members?: { iso3: string; name: string }[]; source?: string; as_of?: string }[];
   /** What the platform's search found for the message (cards, open sources, geo-entities). */
   hits?: Hit[];
@@ -28,6 +55,10 @@ export interface AnswerView {
   followUps: string[];
   /** GeoKG knowledge the answer rests on (server/kg): published case studies with their papers, GIS methods and pitfalls. */
   kg?: KgAnswerView;
+  /** The external capability node that produced this answer. */
+  agent?: AgentAnswerView;
+  /** A recognised capability request whose node is missing credentials. */
+  agentUnavailable?: AgentUnavailableView;
 }
 export interface KgPaper { doi: string; title: string; authors?: string; year?: number; url?: string; venue?: string; cited_by?: number }
 export interface KgAnswerView {
