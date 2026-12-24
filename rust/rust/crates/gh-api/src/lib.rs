@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod agents;
 pub mod agent_tasks;
+pub mod sdg;
 pub mod cards;
 pub mod acquire;
 mod answer_kg;
@@ -215,6 +216,7 @@ pub fn app(store: Shared) -> Router {
         )
         .merge(agents::router())
         .merge(agent_tasks::router())
+        .merge(sdg::router())
         .fallback(unported)
         .with_state(store)
 }

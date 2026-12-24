@@ -4,29 +4,33 @@ GeoHarness is a decentralized platform for collaborating on geospatial data and 
 
 > **Delivery baseline (2026-12-17).** The supported server is the **Rust** implementation (`rust/`, cargo) with the React app and the Python GeoNodes. `npm run dev` builds and runs it; a Rust toolchain (cargo) is required. The TypeScript server (`server/`) is kept as the reference implementation — use `npm run dev:ts` / `npm run start:ts` for it. Scope, verification, benchmark results and open parity gaps: [docs/DELIVERY.md](docs/DELIVERY.md); deployment: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Current status:** the Rust planner covers indicator plans and composite `ratio` / `change` / `trend` / `score` chains, period groups, fallbacks, honest gap refusals, and a model-first interpreter for new tasks, in-session new questions, follow-ups, multi-task parts, questions/searches, clarifications, view-only changes and previous-selected zones (the LLM reading is validated by the rule parser, catalogue and gazetteer; when no model is configured or a configured model fails to settle on a usable reading, the rules route question/search intents). Question and search answers now carry GeoKG case studies with their papers, curated GIS principles/methods and unreviewed discovery leads. The 30-case plan-only benchmark is **30/30 discovery and 30/30 composability** (TypeScript reference 24/30 each). The phase-6 build's full 30-case `--run` (2026-12-19) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (expected-gap case excluded; evidence `docs/evidence/bench-rust-2026-12-19-run-phase6.json`, plan-only `docs/evidence/bench-rust-2026-12-19-plan-phase6.json`); the phase-5 and phase-3 full runs also recorded 29/29. The phase-7 build's full 30-case `--run` (2026-12-20) completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (evidence `docs/evidence/bench-rust-2026-12-20-run-phase7.json`; plan-only `docs/evidence/bench-rust-2026-12-19-plan-phase7.json`). The phase-8 build's plan-only run (2026-12-20) is **30/30 discovery and 30/30 composability** (evidence `docs/evidence/bench-rust-2026-12-20-plan-phase8.json`) and its full 30-case `--run` completed **discovery 30/30, composability 30/30, execution 29/29, acceptance 29/29** (evidence `docs/evidence/bench-rust-2026-12-20-run-phase8.json`). The phase-4 intermediate 27/29 and the streaming artifact fix are recorded in their evidence notes. The executor expands loops/gathers, selects failure-triggered fallbacks, applies node checks and partial coverage, computes automatic acceptance, runs async batch/sweep jobs, uses card timeouts and retries, long-polls node jobs, replans failed steps with another public source, runs every ready dependency level concurrently (including triggered fallback chains), runs authorized workspace-private steps concurrently, rejects cyclic fallback wiring like the TypeScript validator, serializes concurrent reads of the same data card, streams remote artifact downloads under per-read timeouts and retries them, writes returned artifacts atomically, forwards the resolved `place`, and keeps China study areas as the four-part `iso:CHN,TWN,HKG,MAC` group. Tests are **372 passing**. Phase 8 closes the three requested limits: workflow cards are expanded before placement and execution, runtime alternative-source steps are re-placed, GeoKG answer retrieval uses graph activation over cards, concepts, peer case studies, GIS knowledge and candidates and adds resource-directory hits and geo-entity mentions, peer knowledge is refreshed from `catalog.knowledge` on node import/reload, and the real local-workspace connector loads its inventory into cards, reads files through the resource tool, persists and restores its node key and keeps or releases restricted outputs (`scripts/movement-scenario.mjs` passes 32/32). Remaining parity gaps: the chain planner's specialised shapes; workflow-internal fallback metadata and placement of steps downstream of a runtime alternative; the GeoKG answer graph still lacks the TypeScript goal/provider/licence node types; and registry write/migration tests. Unauthorized workspace-private steps stay on the guarded path so they carry their refusal evidence. The local raster adapter, storage quota, guest node/key persistence, board reports from parts, board run/accept coverage and the placement approximations are closed. The TypeScript reference (`npm run dev:ts`) remains the comparison target. A follow-up fix (2026-12-20) makes the July 2026 Wuhan flood-exposure question use the gazetteer's true Wuhan boundary and its 13 ADM3 districts, connects and fraction-aligns the Sentinel-1 flood mask, and plans and runs it successfully; the plan states that the available mask covers Central Wuhan only. The seven Wuhan benchmark cases were re-run at 7/7 for discovery, composability, execution and acceptance. An acceptance-readiness follow-up (2026-12-20) now attaches a review to every plan and report: it searches the curated public event registry, visible data catalogue and peer knowledge for event records, audits scientific validity, reproducibility, economy and credibility, checks data space, time, resolution, source and quality, and lists alternative sources plus an upload control for gaps. For the Wuhan flood task it finds seven public event records and the derived Sentinel-1 card, but returns `not_ready` because the mask covers about 1.7% of Wuhan's bbox, the population vintage is 2020, and there is no independently validated full-Wuhan flood footprint; the event registry is curated, with external catalogues listed but not queried online. Evidence: `docs/evidence/2026-12-20-wuhan-readiness-review.md` and `docs/evidence/wuhan-readiness-2026-12-20.json`.
 
-## Geo-SDG agents (Rust, 2026-12-23)
+## Geo-SDG agents (Rust, 2026-12-24)
 
-The Rust server can connect to Geo-SDG 239 Agent nodes through the API-key sidecar in
-`rust/crates/gh-sdg-gateway`, and exposes `/api/agents`, `/api/agent/chat`,
-`/api/agent/query` and a persisted multi-step task API at `/api/agent/tasks`. The sidecar runs on
-the 239 host, calls 239's existing Agent endpoints over loopback, and is the only component that
-holds the 239 integration key; the 138 browser never calls 239 directly. The Rust GeoHarness
+The Rust server connects natively to Geo-SDG 239 using `X-API-Key` plus a short-lived
+138 SSO bearer token (currently 24 hours). It exposes `/api/agents`, `/api/agent/chat`,
+`/api/agent/query`, a persisted multi-step task API at `/api/agent/tasks`, and a
+whitelisted capability mirror under `/api/sdg/*` for the 239 Agent, evaluation, analysis,
+chart, spatial, knowledge, compatibility, user-memory and report APIs. The in-process
+`sdg_239` adapter composes the 239 Agent routes without a separate sidecar; the
+`gh-sdg-gateway` sidecar remains available for legacy deployments. The Rust GeoHarness
 control plane owns authentication, session namespace isolation, multi-node health/failover,
 async task scheduling, retries, cancellation and crash recovery. The TypeScript reference
 server does not have these agent routes yet.
 
-Node configuration, the 239 gateway deployment contract, task workflows and known limits:
-[docs/agents/SDG_AGENT_INTEGRATION.md](docs/agents/SDG_AGENT_INTEGRATION.md). March 2027 launch
-resource estimate and upgrade roadmap: [docs/MARCH_2027_DEPLOYMENT.md](docs/MARCH_2027_DEPLOYMENT.md).
-The 239 production deployment plan is [docs/agents/DEPLOY_239_SIDECAR.md](docs/agents/DEPLOY_239_SIDECAR.md).
+Direct connection, SSO token acquisition, capability contracts, settings-page configuration
+and limits: [docs/agents/SDG_239_DIRECT_INTEGRATION.md](docs/agents/SDG_239_DIRECT_INTEGRATION.md).
+Live verification notes: [docs/evidence/2026-12-24-sdg-direct-integration.md](docs/evidence/2026-12-24-sdg-direct-integration.md).
+March 2027 launch resource estimate and upgrade roadmap: [docs/MARCH_2027_DEPLOYMENT.md](docs/MARCH_2027_DEPLOYMENT.md).
+The legacy sidecar deployment plan is [docs/agents/DEPLOY_239_SIDECAR.md](docs/agents/DEPLOY_239_SIDECAR.md).
 The 240 satellite observation agent can join the same task runtime through a direct Adapter node
 (`kind: "satellite_external"`); see
 [docs/agents/SATELLITE_240_INTEGRATION.md](docs/agents/SATELLITE_240_INTEGRATION.md).
 Startup peer-catalog imports now skip no-op state rewrites, and `/api/health` has a lock-free
 liveness snapshot so a long import or save cannot hold it open.
-Admins can also configure both external agent systems directly from **Settings → Network**
-(`#/network`), with write-only credentials stored in a 0600 server-side file.
-The workspace suite is **401 passing** as of 2026-12-23 (the earlier 372-test baseline is unchanged).
+Admins can also configure both external agent systems from **Settings → Network**
+(`#/network`); for Geo-SDG the card acquires the 24-hour 239 SSO token through the SSO138
+popup. Credentials are write-only in a 0600 server-side file.
+The workspace suite is **406 passing** as of 2026-12-24 (the earlier 372-test baseline is unchanged).
 
 ## Setup
 

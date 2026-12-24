@@ -1,21 +1,19 @@
-//! A small, authenticated gateway in front of the 239 Geo-SDG Agent API.
+//! A small, authenticated gateway and in-process client for the 239 Geo-SDG
+//! Agent API.
 //!
 //! Why this exists
 //! ---------------
-//! The 239 platform exposes its Agents only to same-origin browser sessions
-//! (`sdgplat_sso` cookie). It has no CORS and no machine auth. Making the
-//! browser on 138 call 239 directly therefore does not work: the cookie is
-//! `HttpOnly` and `SameSite=Lax`, and the POST fails the CORS preflight.
+//! The original 239 platform exposed its Agents only to same-origin browser
+//! sessions (`sdgplat_sso` cookie), with no CORS and no machine auth. This
+//! crate was first written as a gateway sidecar for that environment.
 //!
-//! The recommended integration is a server-side gateway on 239 with an API key.
-//! This crate is that gateway. It calls the 239 Agent endpoints over loopback
-//! (where 239 intentionally runs in local mode), composes their answers, and
-//! exposes one stable API to 138 behind `X-SDG-Integration-Key`.
-//!
-//! It is intentionally a sidecar rather than an endpoint added to the 239
-//! application: the 239 service remains unmodified, and the gateway can be
-//! upgraded or replaced without touching it. Deploy it on the 239 host and
-//! expose only the gateway port to the 138 backend (or a private network).
+//! 239 now supports CORS and a two-credential integration path:
+//! `X-API-Key: <239 Agent API Key>` plus
+//! `Authorization: Bearer <short-lived SSO token>`. Rust GeoHarness uses this
+//! crate's `GatewayConfig::direct`/`direct_chat` API in-process with those two
+//! credentials, so no separate sidecar is required. The original HTTP gateway
+//! remains available for deployments that still need a sidecar; its upstream
+//! supports the same dual-credential headers.
 //!
 //! The composition implemented here uses the interfaces that the 239 platform
 //! actually serves today:
@@ -28,7 +26,8 @@
 //!
 //! It deliberately does not claim to reproduce the full browser workbench UI:
 //! rich charts, the Explore session and workflow cards live in the 239 frontend
-//! and are not exposed by any single HTTP endpoint yet.
+//! and are exposed through Rust GeoHarness's explicit `/api/sdg/*` capability
+//! routes rather than through this chat composition.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +65,12 @@ pub struct GatewayConfig {
     /// 239 host. On the 239 host this must stay unset: loopback calls use 239's
     /// local mode, so the gateway never needs the user's SSO cookie.
     pub upstream_cookie: Option<String>,
+    /// 239 Agent API key sent as `X-API-Key`. Used by the current dual-credential
+    /// integration; the original sidecar could leave this unset and rely on
+    /// loopback local mode.
+    pub upstream_api_key: Option<String>,
+    /// Short-lived 239 SSO bearer token sent as `Authorization: Bearer ...`.
+    pub upstream_bearer_token: Option<String>,
     pub request_budget: Duration,
     pub orchestrate_timeout: Duration,
     pub health_timeout: Duration,
@@ -237,10 +242,22 @@ impl GatewayConfig {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
-        if upstream_cookie.is_none() && !upstream_host_is_loopback(&parsed) {
+        let upstream_api_key = std::env::var("SDG_UPSTREAM_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let upstream_bearer_token = std::env::var("SDG_UPSTREAM_BEARER_TOKEN")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        if upstream_cookie.is_none()
+            && upstream_api_key.is_none()
+            && upstream_bearer_token.is_none()
+            && !upstream_host_is_loopback(&parsed)
+        {
             tracing::warn!(
                 %upstream,
-                "SDG_UPSTREAM_BASE is not loopback and no SDG_UPSTREAM_COOKIE is configured; 239 will require an authenticated session"
+                "SDG_UPSTREAM_BASE is not loopback and no SDG_UPSTREAM_(API_KEY|BEARER_TOKEN|COOKIE) is configured; 239 will reject upstream calls"
             );
         }
 
@@ -256,6 +273,8 @@ impl GatewayConfig {
             client,
             api_keys: keys,
             upstream_cookie,
+            upstream_api_key,
+            upstream_bearer_token,
             request_budget: env_secs_ms("SDG_GATEWAY_BUDGET_MS", DEFAULT_BUDGET_MS),
             orchestrate_timeout: env_secs_ms(
                 "SDG_ORCHESTRATE_TIMEOUT_MS",
@@ -265,6 +284,112 @@ impl GatewayConfig {
             bind: std::env::var("SDG_GATEWAY_BIND").unwrap_or_else(|_| DEFAULT_BIND.into()),
             max_message_chars: MAX_MESSAGE_CHARS,
         })
+    }
+
+    /// Build an in-process client for the current 239 dual-credential contract.
+    /// Rust GeoHarness uses this instead of deploying the HTTP sidecar: the
+    /// caller supplies the currently active short-lived SSO bearer token, so the
+    /// token can be refreshed without restarting any process.
+    pub fn direct(
+        upstream: &str,
+        api_key: &str,
+        bearer_token: &str,
+        request_budget: Duration,
+    ) -> Result<Self, String> {
+        let upstream = upstream.trim().trim_end_matches('/').to_string();
+        let parsed = reqwest::Url::parse(&upstream)
+            .map_err(|error| format!("SDG upstream is not a URL: {error}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("SDG upstream must be http or https".into());
+        }
+        let api_key = api_key.trim();
+        let bearer_token = bearer_token.trim();
+        if api_key.is_empty() {
+            return Err("a 239 Agent API key is required".into());
+        }
+        if bearer_token.is_empty() {
+            return Err("a 239 SSO bearer token is required".into());
+        }
+        if api_key.chars().any(char::is_control) || bearer_token.chars().any(char::is_control) {
+            return Err("the 239 credentials contain invalid control characters".into());
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|error| format!("could not build the HTTP client: {error}"))?;
+        let request_budget = request_budget.max(Duration::from_millis(100));
+        Ok(Self {
+            upstream,
+            client,
+            api_keys: Vec::new(),
+            upstream_cookie: None,
+            upstream_api_key: Some(api_key.to_string()),
+            upstream_bearer_token: Some(bearer_token.to_string()),
+            request_budget,
+            orchestrate_timeout: Duration::from_secs(15).min(request_budget),
+            health_timeout: Duration::from_secs(3).min(request_budget),
+            bind: DEFAULT_BIND.into(),
+            max_message_chars: MAX_MESSAGE_CHARS,
+        })
+    }
+
+    fn apply_upstream_auth(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(key) = &self.upstream_api_key {
+            request = request.header("X-API-Key", key);
+        }
+        if let Some(token) = &self.upstream_bearer_token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        if let Some(cookie) = &self.upstream_cookie {
+            request = request.header("Cookie", cookie);
+        }
+        request
+    }
+
+    /// Compose one Agent answer in-process. This is the entry point used by
+    /// Rust GeoHarness's native `sdg_239` Agent node; it has no inbound gateway
+    /// key because the GeoHarness API layer already authenticated the caller.
+    /// The returned JSON is the same unified response shape as the sidecar's
+    /// `/api/integrations/agent/chat`.
+    pub async fn direct_chat(&self, body: &Value) -> (StatusCode, Value) {
+        let started = Instant::now();
+        let request_id = request_id_of(body).unwrap_or_else(generated_request_id);
+        let input = match parse_chat_input(body, None) {
+            Ok(input) => input,
+            Err(message) => {
+                let failure = Failure::new(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message);
+                let status = failure.status;
+                let body = failure_body(
+                    &failure,
+                    &request_id,
+                    None,
+                    false,
+                    started.elapsed(),
+                );
+                return (status, body);
+            }
+        };
+        let include_trace = input.include_trace;
+        let session_id = input.session_id.clone();
+        match compose(self, &input).await {
+            Ok(answer) => (
+                StatusCode::OK,
+                success_body(&input, answer, started.elapsed()),
+            ),
+            Err(failure) => {
+                let status = failure.status;
+                let body = failure_body(
+                    &failure,
+                    &request_id,
+                    session_id.as_deref(),
+                    include_trace,
+                    started.elapsed(),
+                );
+                (status, body)
+            }
+        }
     }
 
     fn authorized(&self, headers: &HeaderMap) -> bool {
@@ -285,16 +410,14 @@ impl GatewayConfig {
         body: &Value,
         timeout: Duration,
     ) -> Result<Value, UpstreamError> {
-        let mut request = self
+        let request = self
             .client
             .post(format!("{}{}", self.upstream, path))
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .timeout(timeout)
             .body(body.to_string());
-        if let Some(cookie) = &self.upstream_cookie {
-            request = request.header("Cookie", cookie);
-        }
+        let request = self.apply_upstream_auth(request);
         let response = request.send().await.map_err(|error| {
             if error.is_timeout() {
                 UpstreamError {
@@ -339,14 +462,12 @@ impl GatewayConfig {
     }
 
     async fn health_upstream(&self) -> Result<Value, UpstreamError> {
-        let mut request = self
+        let request = self
             .client
             .get(format!("{}/api/llm/status", self.upstream))
             .header("Accept", "application/json")
             .timeout(self.health_timeout);
-        if let Some(cookie) = &self.upstream_cookie {
-            request = request.header("Cookie", cookie);
-        }
+        let request = self.apply_upstream_auth(request);
         let response = request.send().await.map_err(|error| UpstreamError {
             kind: if error.is_timeout() {
                 UpstreamKind::Timeout
@@ -818,7 +939,7 @@ fn upstream_failure(
         UpstreamKind::Unauthorized => (
             StatusCode::BAD_GATEWAY,
             "UPSTREAM_UNAVAILABLE",
-            "The SDG gateway could not authenticate to the 239 platform. Check its loopback upstream or session configuration."
+            "The SDG client could not authenticate to the 239 platform. Check the 239 API key and SSO bearer token."
                 .to_string(),
         ),
         UpstreamKind::RateLimited => (
@@ -1490,7 +1611,7 @@ async fn compose(cfg: &GatewayConfig, input: &ChatInput) -> Result<UnifiedAnswer
     }
 }
 
-fn success_response(input: &ChatInput, answer: UnifiedAnswer, elapsed: Duration) -> Response {
+fn success_body(input: &ChatInput, answer: UnifiedAnswer, elapsed: Duration) -> Value {
     let mut body = json!({
         "ok": true,
         "request_id": input.request_id,
@@ -1518,17 +1639,24 @@ fn success_response(input: &ChatInput, answer: UnifiedAnswer, elapsed: Duration)
     if let Some(engine) = answer.engine {
         body["engine"] = json!(engine);
     }
-    json_response(StatusCode::OK, body)
+    body
 }
 
-fn failure_response(
-    failure: Failure,
+fn success_response(input: &ChatInput, answer: UnifiedAnswer, elapsed: Duration) -> Response {
+    json_response(
+        StatusCode::OK,
+        success_body(input, answer, elapsed),
+    )
+}
+
+fn failure_body(
+    failure: &Failure,
     request_id: &str,
     session_id: Option<&str>,
     include_trace: bool,
     elapsed: Duration,
-) -> Response {
-    let body = json!({
+) -> Value {
+    json!({
         "ok": false,
         "request_id": request_id,
         "session_id": session_id,
@@ -1539,11 +1667,28 @@ fn failure_response(
         "cards": [],
         "actions": [],
         "references": [],
-        "trace": if include_trace { failure.trace } else { Vec::new() },
+        "trace": if include_trace { failure.trace.clone() } else { Vec::new() },
         "elapsed_ms": elapsed.as_millis() as u64,
         "error": { "code": failure.code, "message": failure.message },
-    });
-    json_response(failure.status, body)
+    })
+}
+
+fn failure_response(
+    failure: Failure,
+    request_id: &str,
+    session_id: Option<&str>,
+    include_trace: bool,
+    elapsed: Duration,
+) -> Response {
+    let status = failure.status;
+    let body = failure_body(
+        &failure,
+        request_id,
+        session_id,
+        include_trace,
+        elapsed,
+    );
+    json_response(status, body)
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -1648,7 +1793,9 @@ async fn healthz(State(cfg): State<Arc<GatewayConfig>>) -> Response {
                 "service": SERVICE_NAME,
                 "upstream": {
                     "ok": true,
-                    "local_mode": cfg.upstream_cookie.is_none(),
+                    "local_mode": cfg.upstream_cookie.is_none()
+                        && cfg.upstream_api_key.is_none()
+                        && cfg.upstream_bearer_token.is_none(),
                 },
             });
             if let Some(model) = model {
@@ -1750,6 +1897,8 @@ mod tests {
             client,
             api_keys: vec![KEY.into()],
             upstream_cookie: None,
+            upstream_api_key: None,
+            upstream_bearer_token: None,
             request_budget: Duration::from_secs(5),
             orchestrate_timeout: Duration::from_secs(2),
             health_timeout: Duration::from_secs(2),

@@ -390,6 +390,7 @@ dependencies = [
  "fancy-regex",
  "geonexus-core",
  "gh-core",
+ "gh-sdg-gateway",
  "gh-store",
  "http-body-util",
  "rand",

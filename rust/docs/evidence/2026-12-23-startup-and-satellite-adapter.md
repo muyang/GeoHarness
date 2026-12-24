@@ -1,5 +1,10 @@
 # 2026-12-23 启动导入优化、239 部署方案与 240 卫星 Adapter
 
+> **2026-12-24 更新：** 这里的 239 sidecar 不再是主路径；GeoHarness 现在用
+> API Key + 138 SSO Token 原生直连 239。见
+> [`2026-12-24-sdg-direct-integration.md`](2026-12-24-sdg-direct-integration.md)。
+> 240 卫星 Adapter 与启动性能测量仍然有效。
+
 ## 范围
 
 在 Rust GeoHarness 的既有 239 多智能体接入之上，完成：

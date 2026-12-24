@@ -1,8 +1,13 @@
 # 2026-12-23 Geo-SDG Agent and multi-agent task integration
 
+> **Superseded 2026-12-24:** The primary 239 path is now the native direct
+> dual-credential integration and the `/api/sdg/*` capability mirror. See
+> [`2026-12-24-sdg-direct-integration.md`](2026-12-24-sdg-direct-integration.md).
+> This note records the 2026-12-23 sidecar design and test run.
+
 > 后续同日工作（启动导入优化、239 部署方案和 240 卫星 Adapter）记录在
 > [`2026-12-23-startup-and-satellite-adapter.md`](2026-12-23-startup-and-satellite-adapter.md)；
-> 当前工作区测试为 401 项；设置页配置实现见 [`2026-12-23-agent-settings-ui.md`](2026-12-23-agent-settings-ui.md)。
+> 该次测试为 401 项；设置页配置实现见 [`2026-12-23-agent-settings-ui.md`](2026-12-23-agent-settings-ui.md)。
 
 ## Scope
 
