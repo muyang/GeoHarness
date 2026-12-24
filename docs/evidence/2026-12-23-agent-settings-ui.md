@@ -1,5 +1,11 @@
 # 2026-12-23 Settings page configuration for SDG and satellite agents
 
+> **Updated 2026-12-24:** The Geo-SDG card now configures a direct `sdg_239`
+> integration with a 239 Agent API Key and a short-lived SSO token acquired
+> through the SSO138 popup, and `/api/sdg/*` exposes the workbench APIs. See
+> [`2026-12-24-sdg-direct-integration.md`](2026-12-24-sdg-direct-integration.md).
+> The SDG sidecar-specific statements below are the 2026-12-23 baseline.
+
 ## Scope
 
 Added admin-editable configuration cards for the two external agent systems on

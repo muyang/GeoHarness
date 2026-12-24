@@ -3,10 +3,12 @@
 //! A GeoHarness deployment can speak to one or more agent services through a
 //! small, uniform HTTP contract derived from the Geo-SDG 239 integration: a
 //! JSON POST with `message`, `context`, `history` and `options`, returning
-//! `answer`, optional cards/actions and a tool trace. The first adapter is the
-//! `gh-sdg-gateway` sidecar in this workspace, which sits on the 239 host and
-//! composes the 239 Supervisor, evaluation and spatial agents behind one
-//! API-key-protected endpoint.
+//! `answer`, optional cards/actions and a tool trace. The Geo-SDG 239 adapter
+//! (`sdg_239`) runs in-process in Rust GeoHarness: it composes the 239
+//! Supervisor, evaluation, spatial, knowledge and web routes using the current
+//! `X-API-Key` + `Authorization: Bearer <SSO token>` dual-credential contract.
+//! The `gh-sdg-gateway` crate still supplies the composition and remains
+//! available as a standalone sidecar for older deployments.
 //!
 //! Nodes are configured through `GH_AGENT_NODES` (multiple entries), the
 //! single-node convenience `GH_SDG_GATEWAY_URL` / `GH_SDG_GATEWAY_KEY` pair,
@@ -24,6 +26,7 @@
 //!   * `/api/agents`, `/api/agent/chat`, `/api/agent/query` and
 //!     `/api/agents/{id}/check`,
 //!   * `/api/agent/config/{slot}` for the two settings-page integrations.
+//!   * the low-level 239 capability mirror is in `crate::sdg`.
 //!
 //! Persisted multi-step agent work lives in `agent_tasks`.
 
@@ -58,6 +61,7 @@ const DEFAULT_MAX_ATTEMPTS: usize = 2;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MESSAGE_CHARS: usize = 20_000;
 
+const SDG_DIRECT_KIND: &str = "sdg_239";
 const SDG_CAPABILITIES: &[&str] = &[
     "agent.chat",
     "sdg.chat",
@@ -111,7 +115,7 @@ impl AgentSlot {
 
     fn kind(self) -> &'static str {
         match self {
-            Self::Sdg => "sdg_gateway",
+            Self::Sdg => SDG_DIRECT_KIND,
             Self::Satellite => "satellite_external",
         }
     }
@@ -131,6 +135,13 @@ struct AgentSecret {
     api_key: Option<String>,
     #[serde(default, rename = "bearerToken", alias = "bearer_token")]
     bearer_token: Option<String>,
+    /// Expiry (Unix seconds) and display identity reported by the 239 SSO
+    /// authorization popup. They are metadata for the settings page, not
+    /// credentials; the file itself remains 0600.
+    #[serde(default, rename = "bearerExpiresAt", alias = "bearer_expires_at")]
+    bearer_expires_at: Option<i64>,
+    #[serde(default, rename = "bearerUser", alias = "bearer_user")]
+    bearer_user: Option<String>,
 }
 
 /// Credentials and topology for one remote agent service.
@@ -230,9 +241,14 @@ impl AgentNode {
         self.kind == "satellite_external"
     }
 
+    pub fn is_sdg_direct(&self) -> bool {
+        self.kind == SDG_DIRECT_KIND
+    }
+
     /// Resolve the SSO bearer token for adapters that need one. A token file is
     /// read on each call so a rotating-token helper can replace it without a
-    /// restart; an environment variable wins when both are configured.
+    /// restart; an environment variable wins when both are configured. Both the
+    /// 239 direct adapter and the 240 satellite adapter use this token.
     pub fn bearer_token(&self) -> Option<String> {
         if let Some(variable) = &self.bearer_token_env {
             if let Ok(value) = std::env::var(variable) {
@@ -375,7 +391,7 @@ fn normalize_capabilities(mut capabilities: Vec<String>, kind: &str) -> Vec<Stri
         .filter(|value| !value.is_empty())
         .collect();
     if capabilities.is_empty() {
-        if kind == "sdg_gateway" {
+        if kind == "sdg_gateway" || kind == SDG_DIRECT_KIND {
             capabilities = SDG_CAPABILITIES
                 .iter()
                 .map(|value| (*value).to_string())
@@ -424,15 +440,20 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
         other => other.to_string(),
     };
     let satellite = kind == "satellite_external";
+    let sdg_direct = kind == SDG_DIRECT_KIND;
     let chat_path = raw.chat_path.unwrap_or_else(|| {
-        if satellite {
+        if sdg_direct {
+            "/api/agent/query".into()
+        } else if satellite {
             "/api/v1/agent/external/chat".into()
         } else {
             "/api/integrations/agent/chat".into()
         }
     });
     let health_path = raw.health_path.unwrap_or_else(|| {
-        if satellite {
+        if sdg_direct {
+            "/api/agent/status".into()
+        } else if satellite {
             "/api/v1/agent/external/openapi.json".into()
         } else {
             "/healthz".into()
@@ -444,6 +465,8 @@ fn parse_node(raw: RawAgentNode) -> Result<AgentNode, String> {
         .unwrap_or_else(|| {
             if satellite {
                 "x-external-app-key".to_string()
+            } else if sdg_direct {
+                "x-api-key".to_string()
             } else {
                 NODE_KEY_HEADER.to_string()
             }
@@ -720,7 +743,7 @@ fn build_slot_node(
         region: None,
         tags: vec![slot.key().to_string()],
         description: Some(match slot {
-            AgentSlot::Sdg => "Geo-SDG 239 API-key gateway".into(),
+            AgentSlot::Sdg => "Geo-SDG 239 direct integration".into(),
             AgentSlot::Satellite => "Earth-satellite observation agent (240)".into(),
         }),
     };
@@ -779,7 +802,7 @@ pub(crate) fn step_deadline() -> Duration {
     env_ms("GH_AGENT_STEP_DEADLINE_MS", DEFAULT_STEP_DEADLINE_MS)
 }
 
-fn client() -> &'static reqwest::Client {
+pub(crate) fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -1428,6 +1451,92 @@ fn satellite_response(
     result
 }
 
+async fn call_sdg_direct_node(
+    node: &AgentNode,
+    body: &Value,
+    timeout: Duration,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> CallOutcome {
+    let started = Instant::now();
+    let (Some(api_key), Some(bearer_token)) = (node.api_key(), node.bearer_token()) else {
+        return failure_outcome(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UPSTREAM_UNAVAILABLE",
+            format!(
+                "agent node {} needs both a 239 Agent API key and an SSO bearer token; configure them in Settings → Network",
+                node.id
+            ),
+            false,
+        )
+        .with_node(node);
+    };
+    let cfg = match gh_sdg_gateway::GatewayConfig::direct(
+        &node.base_url,
+        &api_key,
+        &bearer_token,
+        timeout,
+    ) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            return failure_outcome(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "UPSTREAM_UNAVAILABLE",
+                format!(
+                    "agent node {} could not use the 239 direct integration: {error}",
+                    node.id
+                ),
+                false,
+            )
+            .with_node(node);
+        }
+    };
+    let call = cfg.direct_chat(body);
+    let (status, body) = if let Some(receiver) = cancel.as_mut() {
+        tokio::select! {
+            _ = wait_for_cancel(receiver) => return cancelled_outcome(),
+            result = call => result,
+        }
+    } else {
+        call.await
+    };
+    let latency = started.elapsed().as_millis() as u64;
+    let body_ok = body.get("ok").and_then(Value::as_bool);
+    let ok = status.is_success() && body_ok.unwrap_or(false);
+    let detail = body
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .map(|message| message.chars().take(240).collect::<String>());
+    if ok {
+        update_health(&node.id, true, latency, None);
+    } else if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
+        update_health(
+            &node.id,
+            false,
+            latency,
+            Some(detail.unwrap_or_else(|| format!("HTTP {}", status.as_u16()))),
+        );
+    }
+    let retryable = !status.is_success()
+        && matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::INTERNAL_SERVER_ERROR
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        );
+    CallOutcome {
+        status,
+        body,
+        node_id: Some(node.id.clone()),
+        node_name: Some(node.name.clone()),
+        retryable,
+        cancelled: false,
+    }
+}
+
 async fn call_node(
     node: &AgentNode,
     body: &Value,
@@ -1436,6 +1545,9 @@ async fn call_node(
 ) -> CallOutcome {
     let started = Instant::now();
     let satellite = node.is_satellite();
+    if node.is_sdg_direct() {
+        return call_sdg_direct_node(node, body, timeout, cancel).await;
+    }
     let input_session = body
         .get("session_id")
         .or_else(|| body.get("sessionId"))
@@ -1881,7 +1993,7 @@ async fn probe_node(node: &AgentNode) -> NodeHealth {
     if let Some(key) = node.api_key() {
         request = request.header(&node.header, key);
     }
-    if node.is_satellite() {
+    if node.is_satellite() || node.is_sdg_direct() {
         if let Some(token) = node.bearer_token() {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
@@ -2283,6 +2395,54 @@ fn requested_credential(
     }
 }
 
+fn requested_timestamp(
+    body: &Value,
+    field: &str,
+    label: &str,
+    current: Option<i64>,
+) -> Result<Option<i64>, ApiError> {
+    match body.get(field) {
+        None => Ok(current),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => value
+            .as_i64()
+            .filter(|seconds| *seconds > 0)
+            .map(Some)
+            .ok_or_else(|| {
+                ApiError::bad_request(format!("{label} must be a positive Unix timestamp"))
+            }),
+        Some(_) => Err(ApiError::bad_request(format!(
+            "{field} must be a Unix timestamp or null"
+        ))),
+    }
+}
+
+fn requested_metadata(
+    body: &Value,
+    field: &str,
+    label: &str,
+    current: Option<String>,
+    max_len: usize,
+) -> Result<Option<String>, ApiError> {
+    match body.get(field) {
+        None => Ok(current),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => {
+            let value = value.trim();
+            if value.is_empty() {
+                return Ok(None);
+            }
+            if value.len() > max_len || value.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(format!(
+                    "that {label} is invalid or too long"
+                )));
+            }
+            Ok(Some(value.to_string()))
+        }
+        Some(_) => Err(ApiError::bad_request(format!("{field} must be a string"))),
+    }
+}
+
 fn requested_agent_id(body: &Value, current: Option<&str>) -> Result<Option<String>, ApiError> {
     let fallback = || {
         current
@@ -2330,6 +2490,7 @@ async fn slot_config_view(store: &Shared, slot: AgentSlot) -> Result<Value, ApiE
         Some(node) => Some(probe_node(node).await),
         None => None,
     };
+    let secret = load_slot_secrets(slot.id());
     Ok(json!({
         "slot": slot.key(),
         "configured": node.is_some(),
@@ -2341,6 +2502,8 @@ async fn slot_config_view(store: &Shared, slot: AgentSlot) -> Result<Value, ApiE
         "agentId": node.as_ref().and_then(|node| node.upstream_agent.clone()),
         "apiKeyConfigured": node.as_ref().map(|node| node.api_key().is_some()).unwrap_or(false),
         "bearerTokenConfigured": node.as_ref().map(|node| node.bearer_token().is_some()).unwrap_or(false),
+        "bearerTokenExpiresAt": secret.bearer_expires_at,
+        "bearerUser": secret.bearer_user,
         "health": health.as_ref().map(slot_health_value),
     }))
 }
@@ -2393,25 +2556,45 @@ async fn agent_config_put(
     };
     let existing_key = current_node.as_ref().and_then(AgentNode::api_key);
     let api_key = requested_credential(&body, "apiKey", "API key", existing_key, 4096)?;
-    let bearer_token = if slot == AgentSlot::Satellite {
-        let existing_bearer = current_node.as_ref().and_then(AgentNode::bearer_token);
-        requested_credential(
-            &body,
-            "bearerToken",
-            "SSO bearer token",
-            existing_bearer,
-            16_384,
-        )?
-    } else {
+    let supplied_bearer = body
+        .get("bearerToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
+    let existing_bearer = current_node.as_ref().and_then(AgentNode::bearer_token);
+    let bearer_token = requested_credential(
+        &body,
+        "bearerToken",
+        "SSO bearer token",
+        existing_bearer,
+        16_384,
+    )?;
+    let current_secret = load_slot_secrets(slot.id());
+    let expiry_fallback = if supplied_bearer {
         None
+    } else {
+        current_secret.bearer_expires_at
     };
+    let bearer_expires_at = requested_timestamp(
+        &body,
+        "bearerTokenExpiresAt",
+        "SSO token expiry",
+        expiry_fallback,
+    )?;
+    let user_fallback = if supplied_bearer {
+        None
+    } else {
+        current_secret.bearer_user.clone()
+    };
+    let bearer_user = requested_metadata(&body, "bearerUser", "SSO user", user_fallback, 256)?;
     if api_key.is_none() {
         return Err(ApiError::bad_request("an API key is required"));
     }
-    if slot == AgentSlot::Satellite && bearer_token.is_none() {
-        return Err(ApiError::bad_request(
-            "an SSO bearer token is required for the satellite integration",
-        ));
+    if bearer_token.is_none() {
+        return Err(ApiError::bad_request(match slot {
+            AgentSlot::Sdg => "an SSO bearer token is required for the Geo-SDG integration",
+            AgentSlot::Satellite => "an SSO bearer token is required for the satellite integration",
+        }));
     }
 
     replace_slot_secret(
@@ -2419,6 +2602,8 @@ async fn agent_config_put(
         AgentSecret {
             api_key,
             bearer_token,
+            bearer_expires_at,
+            bearer_user,
         },
     )
     .map_err(|error| ApiError::new(500, format!("could not save agent credentials: {error}")))?;

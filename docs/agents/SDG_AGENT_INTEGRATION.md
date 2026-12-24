@@ -1,20 +1,29 @@
 # Geo-SDG 239 接入与多智能体任务（Rust GeoHarness）
 
-状态：2026-12-23  
+> **2026-12-24 更新：** 239 已支持 CORS 和
+> `X-API-Key` + `Authorization: Bearer <短时 SSO Token>` 双凭据。当前主路径是
+> Rust GeoHarness 进程内的 `sdg_239` 原生直连，以及 `/api/sdg/*` 工作台能力镜像；
+> 见 [`SDG_239_DIRECT_INTEGRATION.md`](SDG_239_DIRECT_INTEGRATION.md)。
+> 本文件保留为 2026-12-23 的 sidecar 方案和多智能体任务设计记录；第 2、3.1、4、5、6、7
+> 节中的部署、拓扑、配置、安全与“未完成”结论均为 sidecar 时代假设，不能作为当前部署说明。
+
+状态：2026-12-23（历史记录；2026-12-24 主路径见上）
 适用：Rust GeoHarness（`rust/` 工作区）；239 Geo-SDG 工作台。  
 相关接口说明：`Geo-SDG工作台Agent接口与138接入说明.md`（2026-12-23）。
 
 ## 0. 结论
 
-1. **138 浏览器不能直接调用 239。** 239 的 `/api/agent/*` 目前只认 `sdgplat_sso`
-   HttpOnly Cookie，没有 CORS，Cookie 是 `SameSite=Lax`；直接跨域 fetch 会 401 或预检失败。
-2. **本仓库实现了推荐的 239 API Key sidecar 网关。** 它部署在 239 主机上，从本机
-   `127.0.0.1:8093` 调用现有的 239 Agent 接口，统一组织答案，并用
-   `X-SDG-Integration-Key` 对 138 的后端认证。239 本身不需要改动。
+1. **2026-12-24 起，主路径是原生直连。** 239 已启用 CORS 和双凭据认证，GeoHarness
+   使用 239 API Key + 138 SSO 短期 Token 直接调用 239，不再依赖 sidecar。
+   当前认证、设置页、Agent 和完整能力 API 见
+   [`SDG_239_DIRECT_INTEGRATION.md`](SDG_239_DIRECT_INTEGRATION.md)。
+2. **本文件保留 2026-12-23 的 239 API Key sidecar 方案。** 它曾部署在 239 主机上，
+   从本机 loopback 调用 239，并用 `X-SDG-Integration-Key` 向 138 认证；旧部署仍可
+   作为降级方案使用，但不是当前默认部署。
 3. **Rust GeoHarness 是 138 侧的后端代理和多智能体控制面。** 它支持
    `/api/agent/chat`、`/api/agent/query`、多节点 Agent 注册与健康检查、
    异步多步骤 Agent 任务、取消/恢复、幂等重放和持久化。
-4. **该实现使用文档中当下可直接调用的 239 接口**：
+4. **sidecar 方案当时使用可直接调用的 239 接口**：
    `/api/agent/orchestrate`、`/api/agent/query`、`/api/agent/chat`、`/api/kb/ask`、
    `/api/web/answer`。239 的完整浏览器工作台（图表、Explore 会话、工作流卡）
    仍由 239 前端组合，当前统一网关不冒充提供完整工作台 UI。

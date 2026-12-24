@@ -255,6 +255,117 @@ async fn spawn_agent(agent: MockAgent) -> String {
     format!("http://{addr}")
 }
 
+#[derive(Clone, Debug)]
+struct RecordedSdgCall {
+    path: String,
+    header: HeaderMap,
+    body: Value,
+}
+
+#[derive(Clone)]
+struct MockSdg239 {
+    label: String,
+    calls: Arc<Mutex<Vec<RecordedSdgCall>>>,
+}
+
+impl MockSdg239 {
+    fn new(label: &str) -> Self {
+        Self {
+            label: label.into(),
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls_for(&self, path: &str) -> Vec<RecordedSdgCall> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.path == path)
+            .cloned()
+            .collect()
+    }
+}
+
+/// A tiny stand-in for the authenticated 239 Agent endpoints used by the native
+/// `sdg_239` adapter: status, Supervisor and query.
+async fn spawn_sdg_239(agent: MockSdg239) -> String {
+    let status = agent.clone();
+    let orchestrate = agent.clone();
+    let query = agent.clone();
+    let router = axum::Router::new()
+        .route(
+            "/api/agent/status",
+            get(move |headers: HeaderMap| {
+                let agent = status.clone();
+                async move {
+                    agent.calls.lock().unwrap().push(RecordedSdgCall {
+                        path: "/api/agent/status".into(),
+                        header: headers,
+                        body: Value::Null,
+                    });
+                    Json(json!({ "enabled": true, "model": "mock-sdg-239" }))
+                }
+            }),
+        )
+        .route(
+            "/api/agent/orchestrate",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let agent = orchestrate.clone();
+                async move {
+                    agent.calls.lock().unwrap().push(RecordedSdgCall {
+                        path: "/api/agent/orchestrate".into(),
+                        header: headers,
+                        body,
+                    });
+                    Json(json!({
+                        "ok": true,
+                        "intent": "evaluate",
+                        "route": "evaluate",
+                        "country": "墨西哥",
+                        "goal": "3",
+                        "from": 2024,
+                        "to": 2024,
+                        "codes": [],
+                        "reply": ""
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/agent/query",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let agent = query.clone();
+                async move {
+                    let question = body
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    agent.calls.lock().unwrap().push(RecordedSdgCall {
+                        path: "/api/agent/query".into(),
+                        header: headers,
+                        body,
+                    });
+                    Json(json!({
+                        "ok": true,
+                        "tool": "database.summary",
+                        "slots": { "country": "墨西哥", "goal": "3", "year": 2024 },
+                        "rows": [{ "goal": "3", "score": 73.7 }],
+                        "summary": format!("{}: {question}", agent.label),
+                        "sources": ["mock 239"]
+                    }))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    format!("http://{addr}")
+}
+
 fn node(id: &str, base: &str, capabilities: &[&str]) -> Value {
     json!({
         "id": id,
@@ -976,8 +1087,8 @@ async fn a_satellite_step_can_feed_a_later_sdg_step_in_a_complex_task() {
 
 #[tokio::test]
 async fn settings_can_configure_sdg_and_persists_credentials_outside_state() {
-    let agent = MockAgent::new("SDGSET");
-    let base = spawn_agent(agent.clone()).await;
+    let agent = MockSdg239::new("SDGSET");
+    let base = spawn_sdg_239(agent.clone()).await;
     let secrets = tempfile::tempdir().unwrap();
     let _env = EnvGuard::new()
         .clear("GH_AGENT_NODES")
@@ -1027,17 +1138,48 @@ async fn settings_can_configure_sdg_and_persists_credentials_outside_state() {
         ),
     )
     .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("SSO bearer token"));
+
+    let (status, body) = send(
+        &f.app,
+        with_cookie(
+            method_json(
+                "PUT",
+                "/api/agent/config/sdg",
+                json!({
+                    "url": base,
+                    "apiKey": "admin-sdg-secret-key",
+                    "bearerToken": "admin-sdg-sso-token",
+                    "bearerTokenExpiresAt": 1893456000_i64,
+                    "bearerUser": "SDG Tester (17)"
+                }),
+            ),
+            &admin,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["configured"], true);
     assert_eq!(body["source"], "settings");
     assert_eq!(body["url"], base);
     assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
+    assert_eq!(body["bearerTokenExpiresAt"], 1893456000_i64);
+    assert_eq!(body["bearerUser"], "SDG Tester (17)");
     assert_eq!(body["health"]["ok"], true);
     assert!(!body.to_string().contains("admin-sdg-secret-key"));
+    assert!(!body.to_string().contains("admin-sdg-sso-token"));
 
     let slots_path = f._dir.path().join("agent-slots.json");
     let slots_raw = std::fs::read_to_string(&slots_path).unwrap();
-    assert!(slots_raw.contains("\"sdg\""), "slot config persisted beside the store");
+    assert!(
+        slots_raw.contains("\"sdg\""),
+        "slot config persisted beside the store"
+    );
     assert!(slots_raw.contains("\"url\""), "{slots_raw}");
     assert!(!slots_raw.contains("admin-sdg-secret-key"));
     let state_raw = std::fs::read_to_string(f._dir.path().join("store.json")).unwrap();
@@ -1046,10 +1188,15 @@ async fn settings_can_configure_sdg_and_persists_credentials_outside_state() {
     let secret_path = secrets.path().join("agent-node-credentials.json");
     let secret_raw = std::fs::read_to_string(&secret_path).unwrap();
     assert!(secret_raw.contains("admin-sdg-secret-key"));
+    assert!(secret_raw.contains("admin-sdg-sso-token"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&secret_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
         let slots_mode = std::fs::metadata(&slots_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(slots_mode, 0o600);
@@ -1071,22 +1218,39 @@ async fn settings_can_configure_sdg_and_persists_credentials_outside_state() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["configured"], true);
     assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
+    assert_eq!(body["bearerTokenExpiresAt"], 1893456000_i64);
     assert_eq!(body["source"], "settings");
 
     let (status, body) = send(
         &f.app,
-        with_cookie(post_json("/api/agent/chat", json!({ "message": "settings smoke" })), &admin),
+        with_cookie(
+            post_json("/api/agent/chat", json!({ "message": "settings smoke" })),
+            &admin,
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["answer"], "SDGSET: settings smoke");
-    assert_eq!(
-        agent.calls()[0]
-            .header
-            .get("x-sdg-integration-key")
-            .and_then(|value| value.to_str().ok()),
-        Some("admin-sdg-secret-key")
-    );
+    for path in ["/api/agent/orchestrate", "/api/agent/query"] {
+        let calls = agent.calls_for(path);
+        assert_eq!(calls.len(), 1, "{path}");
+        assert_eq!(
+            calls[0]
+                .header
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok()),
+            Some("admin-sdg-secret-key")
+        );
+        assert_eq!(
+            calls[0]
+                .header
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer admin-sdg-sso-token")
+        );
+        assert_eq!(calls[0].body["question"], "settings smoke");
+    }
 
     let (status, body) = send(
         &f.app,
@@ -1196,15 +1360,16 @@ async fn settings_can_configure_the_satellite_agent_with_its_two_credentials() {
 
 #[tokio::test]
 async fn settings_override_an_environment_agent_without_losing_its_credentials() {
-    let agent = MockAgent::new("ENVSRC");
-    let base = spawn_agent(agent.clone()).await;
+    let agent = MockSdg239::new("ENVSRC");
+    let base = spawn_sdg_239(agent.clone()).await;
     let secrets = tempfile::tempdir().unwrap();
     let env_nodes = json!([{
         "id": "sdg-239",
         "name": "Environment SDG",
-        "kind": "sdg_gateway",
+        "kind": "sdg_239",
         "url": base,
         "apiKey": "from-environment-key",
+        "bearerTokenEnv": "GH_TEST_SDG_BEARER",
         "capabilities": ["sdg.evaluate"],
         "timeoutMs": 5000
     }])
@@ -1213,6 +1378,7 @@ async fn settings_override_an_environment_agent_without_losing_its_credentials()
         .set("GH_AGENT_NODES", &env_nodes)
         .clear("GH_SDG_GATEWAY_URL")
         .clear("GH_AGENT_INTEGRATION_KEY")
+        .set("GH_TEST_SDG_BEARER", "from-environment-bearer")
         .set("GH_SECRETS_DIR", secrets.path().to_str().unwrap());
     let f = fixture();
     let admin = sign_in(&f.app, "admin").await;
@@ -1231,6 +1397,7 @@ async fn settings_override_an_environment_agent_without_losing_its_credentials()
     assert_eq!(body["configured"], true);
     assert_eq!(body["source"], "environment");
     assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
 
     let (status, body) = send(
         &f.app,
@@ -1243,23 +1410,40 @@ async fn settings_override_an_environment_agent_without_losing_its_credentials()
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["source"], "settings");
     assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
 
     let (status, body) = send(
         &f.app,
         with_cookie(
-            post_json("/api/agent/chat", json!({ "message": "env credential check" })),
+            post_json(
+                "/api/agent/chat",
+                json!({ "message": "env credential check" }),
+            ),
             &admin,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        agent.calls()[0]
-            .header
-            .get("x-sdg-integration-key")
-            .and_then(|value| value.to_str().ok()),
-        Some("from-environment-key")
-    );
+    assert_eq!(body["answer"], "ENVSRC: env credential check");
+    for path in ["/api/agent/orchestrate", "/api/agent/query"] {
+        let calls = agent.calls_for(path);
+        assert_eq!(calls.len(), 1, "{path}");
+        assert_eq!(
+            calls[0]
+                .header
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok()),
+            Some("from-environment-key")
+        );
+        assert_eq!(
+            calls[0]
+                .header
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer from-environment-bearer")
+        );
+        assert_eq!(calls[0].body["question"], "env credential check");
+    }
 
     let (status, body) = send(
         &f.app,
@@ -1276,4 +1460,5 @@ async fn settings_override_an_environment_agent_without_losing_its_credentials()
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["source"], "environment");
     assert_eq!(body["apiKeyConfigured"], true);
+    assert_eq!(body["bearerTokenConfigured"], true);
 }

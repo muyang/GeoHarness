@@ -20,7 +20,8 @@ Python geonode 的接口兼容：**React 前端不用改，geonode 协议不动*
 | `POST /api/diagnose`（失败诊断，规则子集） | ⚠️ 只覆盖本构建会产生的失败，无 LLM |
 | `GET /api/nodes`（配置节点 + 实时健康探测） | ✅ |
 | `GET /api/agents`、`POST /api/agents/:id/check`（外部 Agent 节点） | ✅ |
-| `POST /api/agent/chat`、`POST /api/agent/query`（用户 Cookie 或服务密钥） | ✅ 经 239 API Key 网关 |
+| `POST /api/agent/chat`、`POST /api/agent/query`（用户 Cookie 或服务密钥） | ✅ 原生 `sdg_239` 直连（239 API Key + 138 SSO Token） |
+| `GET /api/sdg/capabilities`、`/api/sdg/*` | ✅ 白名单镜像 239 Agent/工作台 22 项能力 |
 | `POST /api/agent/tasks`、`GET`/`cancel`/`resume`（持久化多步任务） | ✅ 独立任务文件，队列/重试/恢复 |
 | GeoMCP 执行（`geo.execute` 到真实节点） | ✅ 需要节点凭证（`GH_NODE_KEY`） |
 | `POST /api/cards/validate`（平台方言 + GeoNexus 方言） | ✅ |
@@ -93,10 +94,13 @@ cargo test --workspace           # 工作区测试
 环境变量：`PORT`、`HOST`、`GH_STORE`（状态文件路径，默认 `data/store.json`）、
 `GH_AREA`（`/api/health` 里的研究区名）、`GH_ADAPTER`。
 
-Geo-SDG Agent 节点：`GH_AGENT_NODES`（或 `GH_SDG_GATEWAY_URL` + `GH_SDG_GATEWAY_KEY`）；
-任务队列/超时和 `GH_AGENT_TASKS_FILE` 见
-[docs/agents/SDG_AGENT_INTEGRATION.md](../docs/agents/SDG_AGENT_INTEGRATION.md)。239 生产部署
-方案见 [docs/agents/DEPLOY_239_SIDECAR.md](../docs/agents/DEPLOY_239_SIDECAR.md)。
+Geo-SDG Agent 节点：推荐在 **Settings → Network** 中配置 239 地址、Agent API Key，
+并用 “通过 SSO138 获取 Token” 获取当前约 24 小时有效的 SSO Token；也可通过
+`GH_AGENT_NODES` 配置 `kind: "sdg_239"` 节点（API Key 与 `bearerTokenFile`/`bearerTokenEnv`）。
+直连、认证、能力镜像和任务队列见
+[docs/agents/SDG_239_DIRECT_INTEGRATION.md](../docs/agents/SDG_239_DIRECT_INTEGRATION.md)；
+旧的 sidecar 方案保留在 [docs/agents/SDG_AGENT_INTEGRATION.md](../docs/agents/SDG_AGENT_INTEGRATION.md)
+和 [docs/agents/DEPLOY_239_SIDECAR.md](../docs/agents/DEPLOY_239_SIDECAR.md)。
 240 卫星观测智能体使用 `kind: "satellite_external"` 的 Adapter 节点，配置和凭证见
 [docs/agents/SATELLITE_240_INTEGRATION.md](../docs/agents/SATELLITE_240_INTEGRATION.md)。
 这两类接入也可以在 Web 的 **Settings → Network** 页面直接编辑（管理员；密钥只写不读，
@@ -124,7 +128,7 @@ crates/
 ├── gh-store/   状态文件：加载、原子保存、用户与项目操作
 ├── gh-api/     HTTP：axum 路由、认证、错误体
 ├── gh-server/  二进制入口（geoharness）
-└── gh-sdg-gateway/  部署在 239 的 API Key sidecar（geoharness-sdg-gateway）
+└── gh-sdg-gateway/  旧版/可选 239 API Key sidecar（geoharness-sdg-gateway）
 ```
 
 ## 设计取舍

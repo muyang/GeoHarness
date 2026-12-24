@@ -17,11 +17,12 @@ Browser ──HTTPS──▶ Nginx ──/api/*──▶ GeoHarness API :8787  (
                                           ├─ OGE bridge         :8793 (optional)
                                           ├─ GGPG / GeoKG / Nino nodes (external, optional)
                                           ├─ LLM provider (optional; rules planner when absent)
-                                          └─ 239 Geo-SDG gateway (optional; runs on the 239 host)
+                                          └─ 239 Geo-SDG platform (optional; direct API, X-API-Key + 138 SSO token)
 ```
 
 All Python GeoNodes are loopback-only. Only Nginx is exposed. Data stays in `data/` beside the app:
-`store.json` (accounts, projects, cards in projects, sessions, settings), `registry.json` (catalogue),
+`store.json` (accounts, projects, cards in projects, sessions, settings), `agent-slots.json`
+(optional 239/240 endpoint settings), `registry.json` (catalogue),
 `runs/`, `workspaces/`, `uploads/`, `published/`, `merges/`, `registry.json`, and
 `agent-tasks.json` (async Geo-SDG agent task progress; separate from `store.json`).
 
@@ -74,14 +75,17 @@ another machine's LAN address and fails on a different host.
 Systemd reference units: `deploy/geoharness-nodes.service`, `deploy/geoharness-api.service`; start order is
 nodes → API. The first registered account becomes site admin; admin can set roles and plans.
 
-For the optional Geo-SDG 239 integration, deploy `deploy/sdg-gateway.service` on the 239 host and
-configure `GH_AGENT_NODES` on the API; see
-[agents/SDG_AGENT_INTEGRATION.md](agents/SDG_AGENT_INTEGRATION.md). The gateway needs its own
-`/etc/geoharness/sdg-gateway.env`; the two API keys are independent.
+For the optional Geo-SDG 239 integration, an admin configures the 239 URL, Agent API Key and
+SSO token in **Settings → Network** (the token is acquired through the SSO138 popup; it
+currently expires after 24 hours). Alternatively configure a `kind: "sdg_239"` node via
+`GH_AGENT_NODES` or use the legacy sidecar; see
+[agents/SDG_239_DIRECT_INTEGRATION.md](agents/SDG_239_DIRECT_INTEGRATION.md). The old
+sidecar deployment is [agents/DEPLOY_239_SIDECAR.md](agents/DEPLOY_239_SIDECAR.md).
 The satellite observation agent at 240 uses an in-process Adapter node
 (`kind: "satellite_external"`), requiring `X-External-App-Key` and an SSO bearer token;
 see [agents/SATELLITE_240_INTEGRATION.md](agents/SATELLITE_240_INTEGRATION.md).
-The step-by-step 239 deployment plan is [agents/DEPLOY_239_SIDECAR.md](agents/DEPLOY_239_SIDECAR.md).
+The legacy step-by-step 239 sidecar deployment plan is
+[agents/DEPLOY_239_SIDECAR.md](agents/DEPLOY_239_SIDECAR.md).
 
 ## 4. Configuration
 
@@ -97,7 +101,7 @@ Environment variables used by the server (selected):
 | `GH_STORE` | `data/store.json` | accounts/projects/conversations/jobs store |
 | `GH_DATA_DIR` | `data` | run/cache/data root (peer catalogue cache lives under `data/cache`) |
 | `GH_WORKSPACE_DIR`, `GH_UPLOAD_DIR`, `GH_PUBLISHED_DIR`, `GH_MERGES_DIR` | under `data/` | files owned by projects and runs |
-| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys, guest-node keys (`guest-node-keys.json`, 0600) and workspace-node keys (`workspace-node-keys.json`, 0600) |
+| `GH_SECRETS_DIR` | `~/.config/geoharness` | provider keys, per-project LLM keys, guest-node keys (`guest-node-keys.json`, 0600), workspace-node keys (`workspace-node-keys.json`, 0600) and agent credentials/token metadata (`agent-node-credentials.json`, 0600) |
 | `GH_RASTER_PYTHON` | `.venv/bin/python`, else `python3` | Python interpreter with rasterio for local raster reads |
 | `GH_RASTER_HELPER` | `scripts/raster_io.py` beside the app | path to the raster helper when the deployment moves it |
 | `OGE_ACCOUNT_FILE` | `~/.config/geonexus/oge-account.json` | OGE account (0600) |
@@ -110,8 +114,8 @@ Environment variables used by the server (selected):
 | `GH_RETRY_BASE_MS` | 2000 | retry backoff base |
 | `GH_PEERS` | — | extra peers (name=url,…) |
 | `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` / … | — | LLM provider key (or use Settings → LLM) |
-| `GH_AGENT_NODES` | — | JSON array of external Agent nodes (e.g. the 239 gateway) |
-| `GH_SDG_GATEWAY_URL`, `GH_SDG_GATEWAY_KEY` | — | single-node convenience for the 239 gateway |
+| `GH_AGENT_NODES` | — | JSON array of external Agent nodes (e.g. `kind: "sdg_239"` or `satellite_external`) |
+| `GH_SDG_GATEWAY_URL`, `GH_SDG_GATEWAY_KEY` | — | legacy single-node convenience for the old 239 sidecar; the current direct path is the settings page or a `sdg_239` node |
 | `GH_SAT_APP_KEY`, `GH_SAT_SSO_TOKEN` | — | 240 external satellite Agent app key and SSO bearer token (or use a token file) |
 | `GH_AGENT_INTEGRATION_KEY` | — | service key for server-to-server calls to `/api/agent/*` and task routes |
 | `GH_AGENT_TASKS_FILE` | sibling `agent-tasks.json` | persisted agent task state; independent of `store.json` |
@@ -128,13 +132,17 @@ project (project settings, 0600). A project key/model overrides the server-level
 - `GET /api/nodes` — peers with live health and which cards they host. The UI's *Settings → GeoNodes* also
   shows health, latency, skill counts, and lets an admin disable/reload/remove a peer.
 - `GET /api/agents` and `POST /api/agents/:id/check` — configured 239/HTTP Agent nodes, key presence and
-  latest health. The gateway exposes `GET /healthz` on 239 (503 when 239 is unreachable).
+  latest health. The native `sdg_239` node probes 239 `/api/agent/status` with both credentials.
+- `GET /api/sdg/capabilities` — callable 239 workbench capability mirror and configured state;
+  `/api/sdg/*` exposes the whitelisted 239 APIs (evaluation, analysis, KB, spatial, compatibility,
+  user memory, reports).
 - The *Settings → Network* page has *Geo-SDG evaluation system (239)* and
   *Earth-satellite observation service (240)* cards. They call
   `GET/PUT/DELETE /api/agent/config/{sdg|satellite}`; only an admin can save. The
   non-secret endpoint config goes to `agent-slots.json` beside the state file
-  (0600); the integration key and SSO token are write-only and go to
+  (0600); the API keys and short-lived SSO tokens are write-only and go to
   `~/.config/geoharness/agent-node-credentials.json` (0600), not into `store.json`.
+  For Geo-SDG the card uses the SSO138 popup to obtain/refresh the 24-hour SSO token.
 - `GET /api/agent/tasks` and `GET /api/agent/tasks/:id` — async multi-agent task queue/progress; queued,
   running, succeeded, failed, cancelled and interrupted tasks are recorded. Cancelled/failed/interrupted
   tasks can be resumed.
@@ -179,6 +187,10 @@ new host — the manifests still record what was used.
   `~/.config/geoharness/agent-node-credentials.json` and `~/.config/geonexus/oge-account.json`
   at mode 0600; do not commit them. `data/` contains users' sessions and private workspace cards.
 - Disable/rotate provider keys if a host is shared; remove OGE credentials when not needed.
+- Treat the 239 Agent API Key and 138 SSO Token as secrets: store them only via Settings → Network
+  or server environment/token files, rotate the API key, and refresh the token before/after its
+  24-hour TTL. The SSO token is bound to the 138 account; its user-memory/reports are readable only
+  with a GeoHarness admin session or service key.
 - Limit request size at the proxy (uploads are bounded in the API too); set timeouts above the longest
   expected run.
 - Backups are the recovery plan; there is no built-in scheduled backup.

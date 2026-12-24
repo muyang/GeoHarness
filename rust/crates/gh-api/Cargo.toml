@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 gh-core = { path = "../gh-core" }
 gh-store = { path = "../gh-store" }
+gh-sdg-gateway = { path = "../gh-sdg-gateway" }
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true

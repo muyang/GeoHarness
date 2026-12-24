@@ -1,12 +1,19 @@
 # 239 Geo-SDG API Key sidecar 部署方案
 
+> **2026-12-24 更新：** 239 已支持 CORS 与双凭据认证，当前主路径是 GeoHarness
+> 原生直连（`sdg_239` + `/api/sdg/*`），不再要求部署本 sidecar。见
+> [`SDG_239_DIRECT_INTEGRATION.md`](SDG_239_DIRECT_INTEGRATION.md)。本文保留为旧部署
+> 的维护说明；sidecar 仍可使用，并新增了 `SDG_UPSTREAM_API_KEY` /
+> `SDG_UPSTREAM_BEARER_TOKEN` 两个上游双凭据环境变量。
+
 状态：2026-12-23  
 适用：将 Rust GeoHarness（138 后端）接入 239 Geo-SDG 工作台。  
 实现：`rust/crates/gh-sdg-gateway`；接入契约：`docs/agents/SDG_AGENT_INTEGRATION.md`。
 
-## 0. 结论
+## 0. 历史结论（2026-12-23）
 
-推荐方案仍然是**在 239 主机部署已经实现的 `geoharness-sdg-gateway`**：
+本文最初编写时（239 只有 Cookie、无 CORS、无机器认证），推荐的方案是**在 239
+主机部署已经实现的 `geoharness-sdg-gateway`**：
 
 ```text
 138 浏览器
@@ -15,17 +22,17 @@
   → 239 本机 127.0.0.1:8093 (/api/agent/orchestrate、query、chat、kb、web，local-mode)
 ```
 
-原因：
+当时的原因：
 
-1. 239 当前除本机 local-mode 外只接受 `sdgplat_sso` HttpOnly Cookie；
+1. 239 除本机 local-mode 外只接受 `sdgplat_sso` HttpOnly Cookie；
 2. 没有机器 API Key、没有 CORS；
-3. 239 文档明确 local-mode 只对 `Host: 127.0.0.1 / localhost / ::1` 生效；
-4. 因此 138 后端不能直接用自己的身份调用 239；**在 239 上部署一个只绑定私网的
-   小型 API-Key gateway，是现有条件下最小、最可靠的改动**。
+3. 因此 138 后端不能直接用自己的身份调用 239。
 
-GeoMCP 或 Adapter 不能凭空解决这一步：协议不能代替 239 本机身份。直接
-Adapter 只能在以下情况使用：239 团队另外发布一个带 API Key/mTLS 的外部接口，
-或者 GeoHarness 被部署在 239 本机并直接使用 local-mode。
+这些条件已于 2026-12-24 改变：239 发布跨域双凭据后，主路径改为 GeoHarness 原生
+直连；sidecar 只在需要旧部署兼容或作为额外网关进程时使用。sidecar 的上游
+现在可以通过 `SDG_UPSTREAM_API_KEY` + `SDG_UPSTREAM_BEARER_TOKEN` 调用 239；
+如果两者都不设置，仍会退回到旧的 loopback local-mode 假定，新版本 239 未解除
+该限制时不要这样部署。
 
 ## 1. 前置条件
 
@@ -114,6 +121,10 @@ SDG_GATEWAY_BIND=192.168.100.239:8099
 - `SDG_INTEGRATION_KEY` 必须是 138 与 239 共用的随机密钥；138 保存到它自己的
   环境文件，不在浏览器或响应中出现；
 - 239 侧如果后续改用 192.168.103.x，`SDG_GATEWAY_BIND` 和防火墙地址同步更新；
+- 239 双凭据模式下，可选设置 `SDG_UPSTREAM_API_KEY` 和
+  `SDG_UPSTREAM_BEARER_TOKEN`（当前 SSO Token 24 小时，轮换后需重启 sidecar）；
+  设置后 gateway 会在每个上游请求中发送 `X-API-Key` 与 `Authorization: Bearer`；
+- `SDG_UPSTREAM_COOKIE` 仅用于受控迁移；不要再依赖“伪造 Host 即 local-mode”。
 - 如果 239 平台不是 systemd 服务，去掉注释中的 `sdgplat.service` 依赖，并在
   239 服务启动完成后再启动 gateway。
 

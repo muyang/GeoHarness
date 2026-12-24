@@ -159,12 +159,13 @@ Each issue carries a `code` and `params`: the UI localizes them, and the LLM rec
 
 Project-scoped calls send the `x-gh-project` header; the server checks membership and role.
 
-## Geo-SDG Agent integration (Rust, 2026-12-23)
+## Geo-SDG Agent integration (Rust, 2026-12-24)
 
 Rust-only routes that connect the 138 GeoHarness backend to the 239 Geo-SDG platform through
-the API-key sidecar (`rust/crates/gh-sdg-gateway`). The TypeScript reference server does not
-have these routes. The full contract, security model and deployment instructions are in
-[agents/SDG_AGENT_INTEGRATION.md](agents/SDG_AGENT_INTEGRATION.md).
+the native `sdg_239` adapter (`X-API-Key` + 138 SSO bearer token). The TypeScript reference
+server does not have these routes. The full contract, security model and token/refresh flow
+are in [agents/SDG_239_DIRECT_INTEGRATION.md](agents/SDG_239_DIRECT_INTEGRATION.md); the old
+API-key sidecar path is retained as an optional legacy design.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -180,10 +181,13 @@ have these routes. The full contract, security model and deployment instructions
 | GET | `/api/agent/tasks/:id` | Full task, per-step requests, nodes, statuses and results |
 | POST | `/api/agent/tasks/:id/cancel` | Cancel a queued/running task cooperatively |
 | POST | `/api/agent/tasks/:id/resume` | Resume unfinished steps after failure/cancel/restart |
+| GET | `/api/sdg/capabilities` | List the native 239 capability mirror, method/path, admin-only flags and configured state |
+| GET/POST | `/api/sdg/*` | Whitelisted path mirror of 239 `/api/*` using the settings-page 239 credentials; e.g. `eval/score`, `analysis/run`, `kb/ask`, `compat/overview`, `spatial/render` |
 
 Agent tasks are stored in a sibling `agent-tasks.json` (override with
-`GH_AGENT_TASKS_FILE`), not in `store.json`. The gateway env, node configuration,
-session namespace and error codes are documented in the integration guide.
+`GH_AGENT_TASKS_FILE`), not in `store.json`. The direct node configuration,
+settings-page SSO token flow, capability whitelist, session namespace and error codes
+are documented in the integration guide.
 
 The settings-page slots `sdg` and `satellite` manage fixed node ids `sdg-239` and
 `sat-240`. Their non-secret endpoint/`agentId` values are stored in
