@@ -162,12 +162,95 @@ pub struct CallResult {
     pub job: Option<Value>,
 }
 
+/// Whether the node's TCP endpoint accepts a connection within `budget`.
+///
+/// `execute_with_timeout` sets read/write timeouts on the SDK transport, but
+/// that transport uses `TcpStream::connect` without a timeout. A node whose
+/// address is routed nowhere (an unreachable private network) can therefore
+/// hold a short advisory call for a minute or more. Optional knowledge calls
+/// check this fast preflight first and fail open instead.
+pub fn reachable_within(node: &Node, budget: std::time::Duration) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Some(rest) = node.url.strip_prefix("http://") else {
+        // The bundled SDK has no TLS; an https endpoint would fail anyway.
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or(rest).trim();
+    if authority.is_empty() {
+        return false;
+    }
+    let host_port = if authority.starts_with('[') {
+        if authority.ends_with(']') {
+            format!("{authority}:80")
+        } else {
+            authority.to_string()
+        }
+    } else if authority
+        .rsplit_once(':')
+        .map(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false)
+    {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let Ok(addresses) = host_port.to_socket_addrs() else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + budget;
+    for address in addresses {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        if TcpStream::connect_timeout(
+            &address,
+            remaining.max(std::time::Duration::from_millis(50)),
+        )
+        .is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn require_reachable(node: &Node, budget: Duration) -> Result<(), String> {
+    if !node.url.starts_with("http://") {
+        // The bundled SDK has no TLS; let its normal unsupported-scheme error
+        // be the one the caller sees.
+        return Ok(());
+    }
+    if reachable_within(node, budget) {
+        Ok(())
+    } else {
+        Err(format!("node {} is not reachable", node.id))
+    }
+}
+
 /// `geo.execute` on one node, with a caller-chosen wait limit.
 ///
 /// The TypeScript client waits up to card.timeoutS or 600 s for a call; a 60 s
 /// limit cut off legitimate zonal operations. Retries are handled by the
 /// executor, which knows the card's retry policy.
 pub fn execute_with_timeout(node: &Node, params: Value, timeout_s: u64) -> CallResult {
+    // The bundled SDK's TcpStream::connect has no connect timeout. A dead or
+    // unrouted node would otherwise hold every caller for the OS connect
+    // timeout (often 60+ s), including the optional GeoKG calls and the
+    // gazetteer lookup in the chat parser. Fail fast on an unreachable endpoint;
+    // a node that accepts TCP keeps its own read/write timeout below.
+    if let Err(error) = require_reachable(
+        node,
+        Duration::from_millis(timeout_s.saturating_mul(1000).clamp(250, 1500)),
+    ) {
+        return CallResult {
+            ok: false,
+            result: Value::Null,
+            error: Some(error),
+            job: None,
+        };
+    }
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(timeout_s.max(1)));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
@@ -198,6 +281,7 @@ pub fn execute_with_timeout(node: &Node, params: Value, timeout_s: u64) -> CallR
 }
 
 fn send_call(node: &Node, payload: Value, timeout: Duration) -> Result<Value, String> {
+    require_reachable(node, Duration::from_millis(1200))?;
     let transport = StdHttpTransport::with_timeout(timeout);
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
@@ -481,6 +565,7 @@ pub fn fetch_artifact(node: &Node, path: &str, dest: &std::path::Path) -> Result
 
 /// `geo.capabilities`: what this node can do (skills, and the cards it publishes).
 pub fn capabilities(node: &Node) -> Result<Value, String> {
+    require_reachable(node, Duration::from_millis(1200))?;
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(15));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
@@ -497,6 +582,7 @@ pub fn capabilities(node: &Node) -> Result<Value, String> {
 /// Public: a node answers this without a credential, which is what lets a peer's
 /// catalogue be browsed before anyone decides to run it.
 pub fn describe(node: &Node) -> Result<Value, String> {
+    require_reachable(node, Duration::from_millis(1200))?;
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(30));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
@@ -510,6 +596,7 @@ pub fn describe(node: &Node) -> Result<Value, String> {
 
 /// `geo.capabilities`: liveness and the node's self-checks.
 pub fn health(node: &Node) -> Result<Value, String> {
+    require_reachable(node, Duration::from_millis(1200))?;
     let transport = StdHttpTransport::with_timeout(Duration::from_secs(10));
     let client = match &node.key {
         Some(key) => GeoMcpClient::new(&node.url, &transport).with_api_key(key.clone()),
@@ -1145,5 +1232,22 @@ mod tests {
         std::env::remove_var("GH_PEERS");
         std::env::remove_var("GH_NODES");
         std::env::remove_var("GH_NODE_KEY_GGPG");
+    }
+
+    #[test]
+    fn reachability_preflight_accepts_a_listening_node_and_refuses_a_closed_port() {
+        use std::net::TcpListener;
+        use std::time::Duration;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let node = Node {
+            id: "reachable".into(),
+            url: format!("http://{address}"),
+            label: "reachable".into(),
+            key: None,
+        };
+        assert!(reachable_within(&node, Duration::from_millis(500)));
+        drop(listener);
+        assert!(!reachable_within(&node, Duration::from_millis(300)));
     }
 }

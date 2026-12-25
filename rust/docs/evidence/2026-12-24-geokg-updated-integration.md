@@ -140,14 +140,15 @@ integrations to compile. The HTTP-level test
 
 ## Verification
 
-Run on 2026-12-24 with `DEVELOPER_DIR=/Volumes/mac/Library/Developer/CommandLineTools`:
+Run on 2026-12-24 with `DEVELOPER_DIR=/Volumes/mac/Library/Developer/CommandLineTools`
+(the lib count was refreshed by the 2026-12-25 full workspace run):
 
 ```text
 cargo test -p gh-api --lib geokg_skills
   9 passed; 0 failed
 
 cargo test -p gh-api --lib
-  175 passed; 0 failed
+  178 passed; 0 failed
 
 cargo test -p gh-api --test geokg_skills
   10 passed; 0 failed
@@ -168,15 +169,46 @@ Test coverage added:
   prompt receiving `kg.context` guidance through a mock model.
 
 The existing complete `gh-api` suite was run after the change; see the final
-workspace run for the exact counts: after the case-package integration the
-full `cargo test --workspace` passes **443 tests, 0 failed**.
+workspace run for the exact counts: after the case-package integration and
+the reachability preflight the full `cargo test --workspace` passes **444
+tests, 0 failed**.
+
+## 2026-12-25 live smoke test: unreachable GeoKG
+
+On 2026-12-25 the remote GeoKG node (`100.83.183.86:9871`) and GGPG node
+(`:9861`) were not reachable from the test machine. A case plan through
+`POST /api/plan` then took **102.8 s** even though the plan itself validates in
+milliseconds: `execute_with_timeout` sets the SDK transport's read/write
+timeouts but the bundled transport uses `TcpStream::connect` without a connect
+timeout, so an address routed nowhere held `kg.check` for the operating
+system's connect timeout.
+
+The node client now runs a short TCP preflight (`node::reachable_within`,
+clamped to 1.5 s) before `execute_with_timeout` and fails fast when the
+endpoint cannot be reached. The chat parser's gazetteer lookup uses
+`node::capabilities` directly, which had the same problem; the preflight is
+now also applied to `capabilities`, `describe`, `health` and `send_call`.
+That covers the optional GeoKG skills, the `kg.link` fallback and the
+gazetteer lookup. On the same machine:
+
+```text
+POST /api/plan (first call after restart)  27.8 s  -> /api/plan (warm) 1.65 s
+POST /api/plan/review                       1.48 s
+readiness.geokgCheck: {"available": false, ...}; verdict/counts unchanged
+```
+
+The later `kg.check` timeout itself remains advisory and bounded. This is a
+network failure in the test environment, not a GeoKG response; the fail-open
+contract is what the change preserves.
 
 ## Operational notes
 
 - No credentials were written to the repository; tests and examples use an
   in-process mock.
-- `data/store.json` was not read or modified.
-- The main dev server was not restarted and the running app state was not
-  changed.
+- The integration work itself did not read or modify `data/store.json`. The
+  2026-12-25 live smoke test registered a temporary QA account and created
+  test runs in the running app's store.
+- The dev server was restarted for the 2026-12-25 smoke test and is running
+  again (API :8787, web :8188).
 - The node's `kg.changes`/`kg.supply`/`kg.concept`/`kg.propose` skills were
   verified in `geo.describe` but are not called by this change.

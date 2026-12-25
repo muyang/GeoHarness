@@ -114,11 +114,11 @@ cargo check -p gh-api           -> ok
 Tests:
 
 ```text
-cargo test -p gh-api --lib                       -> 177 passed
+cargo test -p gh-api --lib                       -> 178 passed
 cargo test -p gh-api --test geokg_skills         -> 10 passed
 cargo test -p gh-api --test http                 -> 155 passed
 cargo test -p gh-api --lib case_packages         -> 6 passed (included above)
-cargo test --workspace                           -> 443 passed, 0 failed
+cargo test --workspace                           -> 444 passed, 0 failed
 ```
 
 HTTP integration coverage added for a solution-case/3 package: listing, story
@@ -194,3 +194,32 @@ POST /api/tasks/parse "洪水暴露分析在 GeoKG 里是怎样定义的？"
 - The building-seg 3.1 example cannot run in this deployment because the
   `tdt_building_seg` OGE operator/card is absent; the story and plan report that
   honestly.
+
+## 2026-12-25 restart smoke test
+
+The dev stack was stopped and started again on 2026-12-25 (`npm run dev`,
+API :8787, web :8188, OGE :8793, built after the previous commits):
+
+- `GET /api/cases` returned both packages; NDWI story JSON and package files
+  were served; the `gc:data/oge.lc08-c02-l1` card advertised
+  `2013-02-11…2026-12-24`.
+- The NDWI case plan validated (`n_float` + `n_ndwi`, readiness present) and a
+  new run `run_494fb74e` finished **succeeded in 18.3 s**. Its OGE script used
+  `2021-01-14…2021-01-15` with `CoverageCollection.mosaic -> toFloat -> NDWI`;
+  the report carried the case title and baseline.
+- The marketplace and NDWI story rendered in headless Chrome (grid and AOI
+  layers loaded, no stuck loading states, no JS errors).
+- At the same time the remote GeoKG/GGPG hosts were unreachable, so the GeoKG
+  `kg.check` returned `available: false` and the plan/review endpoints needed
+  the reachability preflight documented in the GeoKG note.
+- A live `/api/tasks/parse` smoke call initially hung because
+  `places::gazetteer_node` probes peers through `node::capabilities`, whose
+  direct SDK client also had no connect timeout while the GGPG host was
+  unreachable. After the node preflight was applied to the direct clients too,
+  the simple question returned in **10.6 s** with `llmError` (the configured
+  Qwen quota is exhausted) and `placeError` (no reachable gazetteer); the
+  goal still came from the rules. The complex question returned in **11.3 s**
+  using the Central Wuhan study-area fallback for its two-criteria composite;
+  `POST /api/plan` validated it in **2.1 s**, and the run finished
+  **succeeded in 35.3 s** (steps s8/s10 replaced failed s1/s3 through runtime
+  replanning). `readiness.geokgCheck.available` was `false` throughout.
